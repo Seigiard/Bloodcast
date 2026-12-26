@@ -5,11 +5,13 @@ Build a small launcher in Blood for Apple silicon Macs running macOS 15 and late
 ## 1. Ship one app for both systems
 
 - [x] Build with a recent SDK and a macOS 15 deployment target. Use native Liquid Glass when available and the existing Blood controls otherwise.
-- [x] Run the same executable on macOS 15 and 27. All 57 UI checks passed on 15. Six checks failed on a locked macOS 27 session on both the base and the patch.
-- [ ] Repeat with the newer Mac unlocked. Check focus, menus, paste, the keyboard shortcut and native glass. Keep the upstream patch independent of the fork.
+- [x] Run the same executable on macOS 15 and 27. All 57 UI checks passed on both systems with the screens unlocked.
+- [ ] Verify real paste permissions and global shortcut registration outside the self-check sandbox.
 - [ ] Give the fork its own bundle identifier, settings directory and update source before distributing builds. Disable upstream update prompts until fork releases exist.
 
 ![Bloodcast calculator on macOS 15](sequoia-calculator.png)
+
+![Bloodcast calculator on macOS 27](macos-27-calculator.png)
 
 ## 2. Make daily shortcuts work
 
