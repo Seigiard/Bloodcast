@@ -6,7 +6,7 @@ Keep currency conversion and AI independent. The launcher owns input, result ren
 
 ## Upstream candidates
 
-Start with configurable application folders. Discuss each new feature in an upstream issue before submitting a focused PR, as requested in CONTRIBUTING.md. Propose script arguments and output separately. Keep personal commands and provider choices in the fork.
+Discuss each new feature in an upstream issue before submitting a focused PR, as requested in CONTRIBUTING.md. Propose script arguments and output separately. Keep personal commands and provider choices in the fork.
 
 ## 1. Ship one app for both systems
 
@@ -21,7 +21,7 @@ Start with configurable application folders. Discuss each new feature in an upst
 
 ## 2. Make daily shortcuts work
 
-- [ ] Let users add and remove application search folders in Settings. Preserve the current defaults. Refresh results after changes and deduplicate overlapping folders. Treat browser-installed `.app` bundles like other applications. Verify discovery, launch and refocus with a PWA in a custom folder.
+- [x] Find and launch Discord PWA on macOS 15 with the default search folders. Defer custom search folders until an installed app falls outside the default search scope.
 - [ ] Support aliases and global shortcuts for indexed applications.
 - [ ] Use Accessibility to move the focused window on its current display. With Control-Shift-Command, Left, Right and Down anchor the window left, right and center. Each key cycles width through 1/2, 1/3 and 2/3. Up maximizes within the visible work area. Test multiple displays, minimum sizes and manual resizing.
 - [ ] Keep inline math and Enter to copy. Add a currency provider for queries like `200 uah in eur` and `100 USD to CZK`. Configure a default target, rate source and refresh interval. Cache timestamped rates locally, show stale data offline and handle missing pairs without guessing. Test cross rates and rounding with fixed quotes.
