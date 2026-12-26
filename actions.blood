@@ -141,9 +141,11 @@ fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
     s.pane.try_hotkey = ""
     s.dirty = true
     let hk = parse_hotkey(text) ?? Hotkey {}
-    let mods = (if hk.cmd { 1u64 } else { 0u64 }) + (if hk.shift { 2u64 } else { 0u64 }) + (if hk.opt { 4u64 } else { 0u64 }) + (if hk.ctrl { 8u64 } else { 0u64 })
+    let mods = hk.modifiers()
     let caps = std.text.join(hotkey_caps(text), " ")
-    if Native.shortcut_taken(hotkey_code(text, hk).to_u64(), mods) == 1u64 {
+    if s.bindings.find_index(|b| parse_hotkey(b.shortcut) is .Some(other) && other == hk) is .Some(_) {
+        pane_note(mut s, "bindings.tsv already uses $caps", true)
+    } else if Native.shortcut_taken(hotkey_code(text, hk).to_u64(), mods) == 1u64 {
         pane_note(mut s, "macOS uses $caps itself", true)
     } else if s.sandbox || register(mut sh, text) {
         s.prefs.hotkey = text.clone()

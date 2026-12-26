@@ -57,6 +57,7 @@ Everything is in `~/.bloodcast/`, created on first run. Press Cmd+R after an edi
 |---|---|
 | `settings.txt` | What the settings window shows, one `name = value` per line. Your comments stay |
 | `commands.tsv` | One `name<TAB>kind<TAB>value` per line. `kind` is `url`, `shell` or `app` |
+| `bindings.tsv` | Optional aliases and global shortcuts for existing results |
 | `snippets/` | One `.md` or `.txt` file per snippet |
 | `favorites.txt`, `habits.tsv` | Written by Bloodcast. Delete them to start fresh |
 
@@ -67,6 +68,24 @@ Wikipedia	url	https://en.wikipedia.org/w/index.php?search={query}
 ```
 
 A `shell` line runs in `zsh` from your home folder. The row shows the command before you run it, and Bloodcast tells you if it failed. It doesn't get Bloodcast's macOS permissions: a script that needs any asks for its own.
+
+## Aliases and global shortcuts
+
+Create `~/.bloodcast/bindings.tsv` and press Cmd+R in Bloodcast. Separate the target, alias and shortcut with tabs. Leave the last column off for an alias alone. Use two tabs after the target for a shortcut alone.
+
+```tsv
+app:/Applications/Discord.app	dc
+cmd:Play or Pause	sp	ctrl+option+p
+view:clipboard		cmd+shift+v
+view:snippets	sn
+sys:Empty Trash	trash
+```
+
+Use the full path of an indexed app (`~/` works), the exact name of a command from `commands.tsv` or the displayed name of a system action. The two view names above open Clipboard History and Snippets. Commands that need a `{query}` cannot run without input.
+
+Type an exact alias in Search to put its original result first. Case does not matter. Press Return to use it. A global shortcut works from any app. Actions such as Empty Trash still ask for confirmation.
+
+Combine Cmd, Ctrl, Option or Shift with a letter, digit, Space, Left, Right, Up, Down or F1 to F12. Only function keys work without Cmd, Ctrl or Option. Bloodcast supports 31 global shortcuts in addition to the launcher. Cmd+V and Cmd+R stay available for paste and reload. Turning off Commands or System Actions in Settings releases their shortcuts until you turn them on again. Settings → Search reports invalid rows and conflicts. The first binding wins. macOS may allow another app to use the same shortcut.
 
 ## Updates
 

@@ -34,6 +34,8 @@ struct PaletteWindow {
     sh: ui.Window
     w: ui.Scene<Msg>
     ev: buf<ui.engine.HostEvent>
+    bound_keys: Vec<str> = []
+    first_binding_id: u32 = 2u32
     visible: bool = false
     /// It has had the keyboard since it was shown, so losing it means the user went elsewhere.
     had_focus: bool = false
@@ -187,6 +189,9 @@ fn PaletteWindow.listen(mut p: PaletteWindow, mut s: State, wait_ms: u64) -> boo
         } else if k == ui.EV_REOPEN {
             // The user opened the app again while it was running.
             if !p.visible { s.toggle = true }
+        } else if k == ui.engine.EV_HOTKEY && p.ev.get(i).a >= p.first_binding_id.to_i32() {
+            let at = (p.ev.get(i).a - p.first_binding_id.to_i32()).to_u64()
+            if at < p.bound_keys.len() { activate_binding(mut s, p.bound_keys[at]) }
         } else if k == ui.engine.EV_FOCUS || k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_HOTKEY {
             if p.visible { p.had_focus = true }
         } else if k == ui.engine.EV_BLUR {
@@ -251,6 +256,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys
     let unregistered = false
     let expired_at = state.now
     apply_hotkey(mut state, mut p.sh)
+    p.apply_bindings(mut state)
     // Nobody asked to see it when macOS starts it at login.
     if Native.opened_at_login() == 0u64 { p.show(mut state) }
     sync_menus(state)
@@ -258,11 +264,13 @@ fn run() -> u8 needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys
         if state.sandbox { selfcheck_tick(mut check, p, panes, mut state) }
         if state.need_reload {
             state.need_reload = false
+            p.release_bindings()
             if !state.sandbox { reload_files(mut state) }
+            apply_hotkey(mut state, mut p.sh)
+            p.apply_bindings(mut state)
             let bad = problem_summary(state)
             if bad.len() > 0u64 { complain(mut state, bad) } else { say(mut state, "Reloaded") }
             pane_note(mut state, if bad.len() > 0u64 { "Reloaded, with problems" } else { "Reloaded" }, bad.len() > 0u64)
-            apply_hotkey(mut state, mut p.sh)
             sync_menus(state)
             state.dirty = true
         }
@@ -296,12 +304,15 @@ fn run() -> u8 needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys
         }
         if state.pane.recording && !unregistered {
             // The present shortcut must reach the window like any other key.
+            p.release_bindings()
             if !state.sandbox { let _ = p.sh.unregister_hotkey(HOTKEY_ID) }
             unregistered = true
         } else if !state.pane.recording && unregistered {
             unregistered = false
             if state.pane.try_hotkey.len() > 0u64 { try_hotkey(mut state, mut p.sh) } else { apply_hotkey(mut state, mut p.sh) }
+            p.apply_bindings(mut state)
         }
+        if state.refresh_bindings { p.apply_bindings(mut state) }
         if state.changed.len() > 0u64 {
             save_changes(mut state)
             sync_menus(state)
@@ -387,6 +398,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys
         }
     }
     if panes.len() > 0u64 { panes[0].finish(mut state) }
+    p.release_bindings()
     let _ = p.sh.unregister_hotkey(HOTKEY_ID)
     p.sh.close()
     if check.failed > 0u64 { 1u8 } else { 0u8 }

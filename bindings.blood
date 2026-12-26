@@ -1,0 +1,125 @@
+/// Optional aliases and shortcuts name the same results as favorites.
+namespace bloodcast
+
+pub struct Binding {
+    pub key: str
+    pub alias: str
+    pub shortcut: str
+}
+
+priv fn available_target(items: Vec<ResultItem>, key: str) -> bool {
+    if !key.starts_with("app:") && !key.starts_with("cmd:") && !key.starts_with("sys:") && !key.starts_with("view:") { return false }
+    let found = false
+    for item in items {
+        if item.key != key { continue }
+        if found { return false }
+        found = true
+    }
+    found
+}
+
+fn read_bindings(s: State, mut problems: Vec<str>) -> Vec<Binding> needs { std.sys.Fs, std.sys.Env } {
+    let rows: Vec<Binding> = []
+    let text = read_own("bindings.tsv", mut problems)
+    if text.len() == 0u64 { return rows }
+    let targets = binding_targets(s)
+    // A paste sent by Bloodcast must never trigger a binding. Keep reload available to undo mistakes.
+    let used: Vec<Hotkey> = [parse_hotkey(s.prefs.hotkey) ?? Hotkey {}, parse_hotkey("cmd+v") ?? Hotkey {}, parse_hotkey("cmd+r") ?? Hotkey {}]
+    let line_no = 0u64
+    for line in text.lines() {
+        line_no += 1u64
+        if line.trim().len() == 0u64 || line.trim().starts_with("#") { continue }
+        let where = "bindings.tsv line $line_no"
+        let cols = line.split("\t")
+        if cols.len() < 2u64 || cols.len() > 3u64 {
+            problems.push("$where needs a target, alias and shortcut separated by tabs")
+            continue
+        }
+        let key = cols[0].trim()
+        if key.starts_with("app:~/") { key = "app:${s.home}${key[5u64..]}" }
+        if !available_target(targets, key) {
+            problems.push("$where has an unknown or ambiguous target")
+            continue
+        }
+        let alias = plain(cols[1].trim())
+        let shortcut = if cols.len() == 3u64 { cols[2].trim() } else { "" }
+        if alias.len() == 0u64 && shortcut.len() == 0u64 {
+            problems.push("$where needs an alias or shortcut")
+            continue
+        }
+        if alias.len() > 0u64 && rows.find_index(|r| eq_ci(r.alias, alias)) is .Some(_) {
+            problems.push("$where repeats an alias")
+            alias = ""
+        }
+        if shortcut.len() > 0u64 {
+            if parse_hotkey(shortcut) is .Some(hk) {
+                if used.contains(hk) {
+                    problems.push("$where uses a reserved or duplicate shortcut")
+                    shortcut = ""
+                } else {
+                    used.push(hk)
+                }
+            } else {
+                problems.push("$where has an invalid shortcut")
+                shortcut = ""
+            }
+        }
+        if alias.len() > 0u64 || shortcut.len() > 0u64 { rows.push(Binding { key, alias, shortcut }) }
+    }
+    rows
+}
+
+priv fn binding_enabled(s: State, key: str) -> bool {
+    if key.starts_with("cmd:") { return s.prefs.commands }
+    if key.starts_with("sys:") { return s.prefs.system }
+    if key.starts_with("app:") { return s.apps.find_index(|a| a.path == key[4u64..]) is .Some(_) }
+    true
+}
+
+/// Resolve a shortcut against the current sources, even with a filtered or hidden palette.
+fn activate_binding(mut s: State, key: str) {
+    if s.pane.recording || !(s.action is .None) || !binding_enabled(s, key) { return }
+    if !available_target(binding_targets(s), key) { return }
+    update(mut s, .Back)
+    let .Some(i) = s.results.find_index(|r| r.key == key) else { return }
+    s.summon = s.results[i].confirm || s.results[i].action is .Go(_)
+    activate_at(mut s, i)
+    s.dirty = true
+}
+
+/// Only successful registrations get an ID. The launcher owns the first of Blood UI's 32 slots.
+fn PaletteWindow.release_bindings(mut p: PaletteWindow) needs { ui.WindowHost } {
+    for i in 0..p.bound_keys.len() {
+        let _ = p.sh.unregister_hotkey(p.first_binding_id + i.to_u32())
+    }
+    // An event queued before reload must not run a different command under its old ID.
+    p.first_binding_id += p.bound_keys.len().to_u32()
+    p.bound_keys.clear()
+}
+
+fn PaletteWindow.apply_bindings(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native } {
+    p.release_bindings()
+    s.refresh_bindings = false
+    if s.sandbox || s.pane.recording { return }
+    for b in s.bindings {
+        if !binding_enabled(s, b.key) { continue }
+        let .Some(hk) = parse_hotkey(b.shortcut) else { continue }
+        let id = p.first_binding_id + p.bound_keys.len().to_u32()
+        let code = hotkey_code(b.shortcut, hk)
+        let mods = hk.modifiers()
+        let problem = ""
+        if p.bound_keys.len() >= 31u64 {
+            problem = "bindings.tsv supports 31 global shortcuts"
+        } else if Native.shortcut_taken(code.to_u64(), mods) == 1u64 {
+            problem = "macOS uses ${b.shortcut} in bindings.tsv"
+        } else if !p.sh.register_hotkey(id, code, ui.Mods { cmd: hk.cmd, opt: hk.opt, ctrl: hk.ctrl, shift: hk.shift }) {
+            problem = "macOS refused ${b.shortcut} in bindings.tsv"
+        } else {
+            p.bound_keys.push(b.key.clone())
+        }
+        if problem.len() > 0u64 && !s.problems.contains(problem) {
+            s.problems.push(problem.clone())
+            s.notice = problem
+        }
+    }
+}

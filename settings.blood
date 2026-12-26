@@ -169,6 +169,7 @@ pub fn update_pane(mut s: State, move msg: PaneMsg) {
                 if !on { s.clipboard.clear() }
             }
             if w is .Updates { s.news.ask_at = 0 }
+            if w is .Commands | .System { s.refresh_bindings = true }
             rebuild(mut s)
         }
         .OfferHours => s.pane.offer_hours = true,

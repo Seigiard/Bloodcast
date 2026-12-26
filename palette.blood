@@ -137,6 +137,8 @@ pub struct State {
     pub scroll_push: bool = false
     pub apps: Vec<AppEntry> = []
     pub commands: Vec<CommandEntry> = []
+    pub bindings: Vec<Binding> = []
+    pub refresh_bindings: bool = false
     pub snippets: Vec<SnippetEntry> = []
     pub system: Vec<SystemEntry> = []
     pub clipboard: Vec<Clip> = []
@@ -287,6 +289,7 @@ pub fn reload_files(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     s.prefs = load_prefs(mut problems)
     s.commands = load_commands(mut problems)
     s.snippets = load_snippets(mut problems)
+    s.bindings = read_bindings(s, mut problems)
     s.problems = problems
     rebuild(mut s)
 }
@@ -851,6 +854,7 @@ pub fn take_apps(mut s: State, move apps: Vec<AppEntry>) {
     if same { return }
     let key = if s.results.get_view(s.sel) is .Some(r) { r.key.clone() } else { "" }
     s.apps = move apps
+    s.refresh_bindings = true
     rebuild(mut s)
     if s.sel > 0u64 && key.len() > 0u64 { follow(mut s, key) }
     s.dirty = true

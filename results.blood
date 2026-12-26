@@ -100,6 +100,7 @@ priv fn folder_end(path: str) -> u64 {
 priv struct Search {
     q: str
     heats: Map<str, f64>
+    alias_key: str = ""
     /// Nothing matched as typed: look for names that differ by one letter.
     guess: bool = false
 }
@@ -114,6 +115,7 @@ priv fn fit_score(f: Search, title: str, also: str) -> i64 {
 /// Habits lift a match by a little.
 priv fn rank(f: Search, sc: i64, bias: i64, key: str) -> Option<i64> {
     if f.q.len() == 0u64 { return .Some(0) }
+    if f.alias_key.len() > 0u64 && key == f.alias_key { return .Some(3000) }
     if sc <= 0 { return .None }
     let heat = f.heats.lookup_str(key) ?? 0.0
     .Some(sc + bias + habit_points(heat))
@@ -284,12 +286,25 @@ priv fn add_all(mut out: Vec<ResultItem>, s: State, f: Search) {
     if s.prefs.system { add_system(mut out, s, f) }
 }
 
+fn binding_targets(s: State) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    let f = Search { q: "", heats: Map.new<str, f64>() }
+    add_apps(mut out, s, f)
+    add_commands(mut out, s, f)
+    add_builtin(mut out, f)
+    add_system(mut out, s, f)
+    out
+}
+
 /// Recompute `results` from the current query, mode, and data sources.
 pub fn rebuild(mut s: State) {
     let out: Vec<ResultItem> = []
     let typed = s.query.trim()
     let empty = typed.len() == 0u64
     let f = Search { q: plain(typed), heats: Map.new<str, f64>() }
+    if !empty && s.mode is .All {
+        if s.bindings.find_index(|b| eq_ci(b.alias, f.q)) is .Some(i) { f.alias_key = s.bindings[i].key.clone() }
+    }
     for h in s.habits { f.heats.insert(h.key.clone(), h.heat_at(s.now)) }
     match s.mode {
         .All => {
