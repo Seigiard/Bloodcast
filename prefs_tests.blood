@@ -92,3 +92,13 @@ test "shortcuts are drawn as keycaps" {
     assert std.text.join(hotkey_caps("ctrl+f12"), " ") == "⌃ F12"
     assert hotkey_letter("cmd+K") == 107u8 && hotkey_letter("option+space") == 0u8 && hotkey_letter("f5") == 0u8
 }
+
+test "modified arrows map to the four macOS arrow keys" {
+    // #given
+    for arrow in [("left", 123u32), ("right", 124u32), ("down", 125u32), ("up", 126u32)] {
+        // #when
+        let parsed = parse_hotkey("ctrl+shift+cmd+${arrow.0}")
+        // #then
+        assert parsed is .Some(hk) && hk == Hotkey { code: arrow.1, cmd: true, ctrl: true, shift: true, opt: false }
+    }
+}

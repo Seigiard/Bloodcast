@@ -1124,3 +1124,75 @@ test "the list stays put under an open menu, which belongs to one of its rows" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.menu.open && s.scroll == 0.0 && w.scroll_of(list_id()) == 0.0
 }
+
+test "an app alias promotes the original row until the binding is removed" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = fixture()
+        s.apps.push(AppEntry { name: "SA", path: "/Applications/SA.app" })
+        reload_files(mut s)
+        update(mut s, .SetQuery("SA"))
+        assert s.results[0].title == "SA"
+
+        // #when
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "app:/Applications/Safari.app\tsa\t\n")?
+        reload_files(mut s)
+
+        // #then
+        assert s.results[0].key == "app:/Applications/Safari.app"
+        assert s.results[0].title == "Safari" && s.results[0].kind is .App
+        let matches: Vec<str> = []
+        for r in s.results {
+            if r.kind is .App { matches.push(r.title.clone()) }
+        }
+        assert matches == ["Safari", "SA", "Visual Studio Code"]
+        assert s.action is .None
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "")?
+        reload_files(mut s)
+        assert s.results[0].title == "SA"
+    }
+}
+
+test "a command alias finds an unrelated name and waits for Return" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        std.sys.write_text("/home/tester/.bloodcast/commands.tsv", "Play or Pause\tshell\techo toggle\n")?
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "cmd:Play or Pause\tzx\tctrl+option+p\n")?
+        let s = State {}
+        load_all(mut s)
+
+        // #when
+        update(mut s, .SetQuery("zx"))
+
+        // #then
+        assert s.results[0].key == "cmd:Play or Pause"
+        assert s.action is .None
+        update(mut s, .ActivateSelected)
+        assert s.action is .RunShell(sh) && sh.users && sh.command == "echo toggle"
+    }
+}
+
+test "a conflicting shortcut reports the bindings file and leaves other rows usable" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = fixture()
+        let valid = "app:/Applications/Safari.app\tzx\tcmd+shift+s\nview:clipboard\t\tcmd+shift+v\n"
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", valid)?
+        reload_files(mut s)
+        assert problem_summary(s) == ""
+
+        // #when
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "${valid}view:snippets\t\tshift+cmd+v\n")?
+        reload_files(mut s)
+
+        // #then
+        assert problem_summary(s).contains("bindings.tsv")
+        update(mut s, .SetQuery("zx"))
+        assert s.results[0].key == "app:/Applications/Safari.app"
+    }
+}
