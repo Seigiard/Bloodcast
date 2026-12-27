@@ -31,6 +31,15 @@ def relative(report, profile, key):
     return center, 100 * mad / center
 
 
+def search_phases(report, profile):
+    timings = [row["BC_SEARCH"] for row in report["cycles_ns"][profile]]
+    if len(timings) != report["rounds"] or any(len(row) != 100 for row in timings):
+        raise ValueError(f"Incomplete search cycles for {profile}")
+    for start, end in ((0, 20), (20, 100)):
+        values = sorted(value for row in timings for value in row[start:end])
+        yield values[math.ceil(0.95 * len(values)) - 1] / 1e6
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -61,6 +70,12 @@ def main():
                     f"{profile:6} {key:18} {a:.4f} ({noise_a:.2f}%) -> "
                     f"{b:.4f} ({noise_b:.2f}%) {delta:+7.2f}%{' OVER' if failed else ''}"
                 )
+        if "cycles_ns" in old and "cycles_ns" in new:
+            print("Pooled search p95 in ms (cycles 1–20 / 21–100)")
+            for profile in ("upstream", "bare", "hints", "full"):
+                a, b = search_phases(old, profile)
+                c, d = search_phases(new, profile)
+                print(f"{profile:8} {a:.3f} / {b:.3f} -> {c:.3f} / {d:.3f}")
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.error(str(exc))
     return int(exceeded)

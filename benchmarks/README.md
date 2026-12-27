@@ -30,6 +30,9 @@ The process waits for the sampler at both idle boundaries and after the last cyc
 `order` lists the profiles in execution order. Each entry in `cycles_ns` contains 100
 open and search durations in nanoseconds. Cycle index modulo ten identifies the
 prefix in `workload.py`. Include all cycles when investigating slow queries.
+The comparison also reports pooled search p95 for cycles 1–20 and 21–100
+separately. The first two passes over the ten prefixes include initialization
+costs. Both phases remain in the full statistics and the regression budget.
 Offscreen allocations contribute to the final footprint even on upstream.
 Use idle memory for launcher comparisons.
 
