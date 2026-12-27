@@ -362,6 +362,7 @@ pub fn paste_line(s: State) -> str {
 @derive(Eq)
 pub enum Control {
     Text { key: str, value: str }
+    Disclosure { key: str, expanded: bool }
     Toggle { key: str, on: bool }
     Push { key: str, label: str, danger: bool }
     /// One of several, as pairs of a value and its words.
@@ -376,6 +377,7 @@ pub struct FormRow {
     pub title: str
     pub sub: str = ""
     pub bad: bool = false
+    pub nested: bool = false
     pub controls: Vec<Control> = []
     /// Other words that people look for it by.
     pub also: str = ""
@@ -496,20 +498,28 @@ pub fn page_groups(s: State, p: Page) -> Vec<FormGroup> {
     }
 }
 
+fn setting_matches(words: Vec<str>, group: str, r: FormRow) -> bool {
+    if r.title.len() == 0u64 { return false }
+    let text = plain("$group ${r.title} ${r.sub} ${r.also}")
+    for w in words { if find_ci(w, text, 0u64) is .None { return false } }
+    true
+}
+
 /// The settings that fit what is typed in the sidebar, under the names of their pages.
 pub fn found_settings(s: State) -> Vec<FormGroup> {
     let words = [plain(w) for w in s.pane.find.trim().split(" ") if w.len() > 0u64]
     let out: Vec<FormGroup> = []
     for i in 0..PAGE_COUNT {
         let p = page_at(i)
+        if p is .Plugins {
+            for group in matching_plugins(s, words) { out.push(group.clone()) }
+            continue
+        }
         let groups: Vec<FormGroup> = if p is .Shortcuts { [FormGroup { rows: [FormRow { key: "all_shortcuts", title: "Aliases and shortcuts", sub: "For apps, commands, views, snippets and system actions", also: "hotkey keyboard", controls: [button("page:4", "Show")] }] }] } else { page_groups(s, p) }
         let rows: Vec<FormRow> = []
         for g in groups {
             for r in g.rows {
-                let text = plain("${p.label()} ${g.title} ${r.title} ${r.sub} ${r.also}")
-                let fits = r.title.len() > 0u64
-                for w in words { if find_ci(w, text, 0u64) is .None { fits = false } }
-                if fits { rows.push(r.clone()) }
+                if setting_matches(words, "${p.label()} ${g.title}", r) { rows.push(r.clone()) }
             }
         }
         if rows.len() > 0u64 { out.push(FormGroup { title: p.label(), rows }) }
@@ -645,9 +655,10 @@ pub fn form(s: State) -> str {
     for g in groups {
         put(mut out, ["G", g.title.clone()])
         for r in g.rows {
-            put(mut out, ["R", r.key.clone(), r.title.clone(), r.sub.clone(), flag(r.bad)])
+            put(mut out, ["R", r.key.clone(), r.title.clone(), r.sub.clone(), flag(r.bad), flag(r.nested)])
             for c in r.controls {
                 match c {
+                    .Disclosure { key, expanded } => put(mut out, ["C", "disclosure", key.clone(), flag(expanded)])
                     .Text { key, value } => put(mut out, ["C", "text", key.clone(), value.clone()])
                     .Toggle { key, on } => put(mut out, ["C", "switch", key.clone(), flag(on)])
                     .Push { key, label, danger } => put(mut out, ["C", "push", key.clone(), label.clone(), flag(danger)])

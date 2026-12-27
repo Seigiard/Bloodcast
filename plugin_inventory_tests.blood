@@ -23,3 +23,17 @@ test "switching off a command keeps its file binding for the next reload" {
         assert s.results[0].key == "plugin:spotify:next"
     }
 }
+
+test "changed packages and unsaved edits cannot be switched" {
+    let s = State {}
+    read_inventory(mut s, "package\taliases\tchanged\npackage\tspotify\tenabled\n")
+    request_plugin_switch(mut s, "aliases", true)
+    assert s.plugin_switch_request is .None
+    preference_catalog(mut s, "spotify\tstep\tnumber\tStep\t10\t1\t100\t\t10\n")
+    edit_preference(mut s, "spotify", "step", "20")
+    request_plugin_switch(mut s, "spotify", false)
+    assert s.plugin_switch_request is .None && preferences_dirty(s, "spotify")
+    edit_preference(mut s, "spotify", "step", "10")
+    request_plugin_switch(mut s, "spotify", false)
+    assert s.plugin_switch_request == .Some(("spotify", false))
+}

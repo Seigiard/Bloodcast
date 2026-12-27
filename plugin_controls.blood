@@ -1,6 +1,7 @@
 namespace bloodcast
 
 pub struct PluginEditor {
+    pub expanded: Vec<str> = []
     pub chooser: Option<(str, str)> = .None
     pub filter: str = ""
     pub reset_for: str = ""
@@ -8,6 +9,8 @@ pub struct PluginEditor {
 
 @derive(Eq)
 pub enum PluginControl {
+    Expand(str)
+    Switch(str, bool)
     Show(str, str)
     Filter(str)
     Edit(str, str, str)
@@ -25,7 +28,14 @@ fn update_plugin_editor(mut s: State, move msg: PluginControl) {
     let asked = s.pane.plugins.reset_for.clone()
     s.pane.plugins.reset_for = ""
     match move msg {
+        .Expand(provider) => {
+            if s.pane.plugins.expanded.contains(provider) {
+                s.pane.plugins.expanded.retain(|p| p != provider)
+            } else { s.pane.plugins.expanded.push(provider) }
+        }
+        .Switch(key, enabled) => request_plugin_switch(mut s, key, enabled),
         .Show(provider, id) => {
+            if !s.pane.plugins.expanded.contains(provider) { s.pane.plugins.expanded.push(provider.clone()) }
             update_pane(mut s, .Go(.Plugins))
             s.pane.plugins.chooser = .Some((provider, id))
             s.pane.plugins.filter = ""
@@ -70,15 +80,20 @@ priv fn preference_row(f: PluginPref) -> FormRow {
     } else {
         .Text { key, value: f.value.clone() }
     }
-    FormRow { key: "pref:$id", title: f.title.clone(), sub, controls: [control] }
+    FormRow { key: "pref:$id", title: f.title.clone(), sub, nested: true, controls: [control] }
 }
 
-priv fn preference_rows(s: State, provider: str) -> Vec<FormRow> {
-    let rows = [preference_row(f) for f in s.plugin_prefs if f.provider == provider]
+priv fn preference_rows(s: State, provider: str, words: Vec<str>) -> Vec<FormRow> {
+    let rows: Vec<FormRow> = []
+    for f in s.plugin_prefs {
+        if f.provider != provider { continue }
+        let row = preference_row(f)
+        if words.len() == 0u64 || setting_matches(words, "Plugins $provider", row) { rows.push(row) }
+    }
     if rows.len() == 0u64 { return rows }
     let asked = s.pane.plugins.reset_for == provider
     rows.push(FormRow {
-        key: "edits:$provider", title: if preferences_dirty(s, provider) { "Unsaved changes" } else { "Settings" }
+        key: "edits:$provider", nested: true, title: if preferences_dirty(s, provider) { "Unsaved changes" } else { "Settings" }
         controls: [
             Control.Push { key: "plugin_reset:$provider", label: if asked { "Click Again to Reset" } else { "Reset to Defaults…" }, danger: asked }
             Control.Push { key: "plugin_save:$provider", label: "Save", danger: false }
@@ -112,33 +127,103 @@ priv fn preference_picker(s: State, f: PluginPref) -> Vec<FormGroup> {
     [FormGroup { title: "${plugin_title(f.provider)} · ${f.title}", rows: [header] }, FormGroup { rows }]
 }
 
+priv fn plugin_status(p: InstalledPlugin) -> str {
+    match p.state {
+        "enabled" => {
+            if p.commands.len() == 0u64 { return "Enabled" }
+            let n = 0u64
+            for command in p.commands { if command.enabled { n += 1u64 } }
+            "${count_of(n, "command")} enabled"
+        }
+        "paused" => "Off"
+        "disabled" => "Approve with scripts/plugin before enabling"
+        "changed" => "Files changed. Review and approve again with scripts/plugin"
+        _ => "Invalid plugin"
+    }
+}
+
+priv fn command_setting(s: State, command: InstalledCommand, active: bool) -> FormRow {
+    let details: Vec<str> = []
+    for b in s.bindings {
+        if b.target != command.key { continue }
+        if b.alias.len() > 0u64 { details.push(b.alias.clone()) }
+        if b.shortcut.len() > 0u64 { details.push(std.text.join(hotkey_caps(b.shortcut), "")) }
+    }
+    FormRow {
+        key: command.key.clone(), title: command.title.clone(), sub: std.text.join(details, " · "), nested: true, also: "command"
+        controls: if active { [Control.Toggle { key: "plugin_switch:${command.key}", on: command.enabled }] } else { [] }
+    }
+}
+
+priv fn plugin_rows(s: State, p: InstalledPlugin, words: Vec<str>) -> Vec<FormRow> {
+    let active = p.state == "enabled"
+    let trusted = active || p.state == "paused"
+    let search = words.len() > 0u64
+    let open = s.pane.plugins.expanded.contains(p.id)
+    let fields = active && s.plugin_prefs.find_index(|f| f.provider == p.id) is .Some(_)
+    let controls: Vec<Control> = []
+    if !search && trusted && (p.commands.len() > 0u64 || fields) {
+        controls.push(.Disclosure { key: "plugin_expand:${p.id}", expanded: open })
+    }
+    if trusted { controls.push(.Toggle { key: "plugin_switch:${p.id}", on: active }) }
+    let name = plugin_title(p.id)
+    let header = FormRow {
+        key: "package:${p.id}", title: name.clone(), sub: if fields && preferences_dirty(s, p.id) { "Unsaved changes" } else { plugin_status(p) }
+        controls, bad: p.state == "changed" || p.state == "invalid"
+    }
+    let rows = [header]
+    if trusted && (open || search) {
+        for command in p.commands {
+            let row = command_setting(s, command, active)
+            if !search || setting_matches(words, "Plugins $name", row) { rows.push(row) }
+        }
+        if fields {
+            for r in preference_rows(s, p.id, words) { rows.push(r.clone()) }
+        }
+    }
+    if search && rows.len() == 1u64 && !setting_matches(words, "Plugins", rows[0]) { return [] }
+    rows
+}
+
+/// Inventory comes from package manifests, including decorators with no settings.
+fn matching_plugins(s: State, words: Vec<str>) -> Vec<FormGroup> {
+    let groups: Vec<FormGroup> = []
+    if s.preference_errors.len() > 0u64 {
+        let errors: Vec<FormRow> = []
+        for i in 0..s.preference_errors.len() {
+            let row = FormRow { key: "pref_error:$i", title: s.preference_errors[i].clone(), bad: true }
+            if words.len() == 0u64 || setting_matches(words, "Plugins", row) { errors.push(row) }
+        }
+        if errors.len() > 0u64 { groups.push(FormGroup { title: "Could not load plugin settings", rows: errors }) }
+    }
+    for p in s.installed {
+        let rows = plugin_rows(s, p, words)
+        if rows.len() > 0u64 { groups.push(FormGroup { title: if words.len() > 0u64 && groups.len() == 0u64 { "Plugins" } else { "" }, rows }) }
+    }
+    groups
+}
+
 fn plugin_groups(s: State) -> Vec<FormGroup> {
     if s.pane.plugins.chooser is .Some((provider, id)) {
         for f in s.plugin_prefs {
             if f.provider == provider && f.id == id { return preference_picker(s, f) }
         }
     }
-    let groups: Vec<FormGroup> = []
-    if s.preference_errors.len() > 0u64 {
-        groups.push(FormGroup { title: "Could not load plugin settings", rows: [
-            FormRow { key: "pref_error:$i", title: s.preference_errors[i].clone(), bad: true } for i in 0..s.preference_errors.len()
-        ] })
-    }
-    let names: Vec<str> = []
-    for f in s.plugin_prefs {
-        if names.contains(f.provider) { continue }
-        names.push(f.provider.clone())
-        groups.push(FormGroup { title: plugin_title(f.provider), rows: preference_rows(s, f.provider) })
-    }
+    let groups = matching_plugins(s, [])
     if groups.len() == 0u64 {
         groups.push(FormGroup { rows: [FormRow {
-            key: "empty", title: "No enabled plugins have settings", controls: [Control.Push { key: "reload", label: "Reload", danger: false }]
+            key: "empty", title: "No plugins installed", controls: [Control.Push { key: "reload", label: "Reload", danger: false }]
         }] })
     }
     groups
 }
 
 fn plugin_control_event(s: State, action: str, rest: str, value: str) -> Option<PaneMsg> {
+    if action == "plugin_expand" { return .Some(.Plugins(.Expand(rest.clone()))) }
+    if action == "plugin_switch" {
+        if value != "0" && value != "1" { return .None }
+        return .Some(.Plugins(.Switch(rest.clone(), value == "1")))
+    }
     if action == "plugin_filter" { return .Some(.Plugins(.Filter(value.clone()))) }
     if action == "plugin_done" { return .Some(.Plugins(.Done)) }
     if action == "plugin_save" || action == "plugin_reset" {

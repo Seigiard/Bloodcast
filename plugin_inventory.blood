@@ -36,3 +36,17 @@ fn inactive_binding(s: State, target: str) -> bool {
     }
     false
 }
+
+fn request_plugin_switch(mut s: State, key: str, enabled: bool) {
+    if s.plugin_prefs.find_index(|f| f.value != f.saved) is .Some(_) {
+        pane_note(mut s, "Save or reset your edits before switching plugins", true)
+        return
+    }
+    for p in s.installed {
+        if p.state != "enabled" && p.state != "paused" { continue }
+        if p.id == key || (p.state == "enabled" && p.commands.find_index(|c| c.key == key) is .Some(_)) {
+            s.plugin_switch_request = .Some((key.clone(), enabled))
+            return
+        }
+    }
+}

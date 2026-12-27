@@ -1,5 +1,13 @@
 # Bloodcast plugins
 
+## Manage packages
+
+Open **Settings → Plugins** to see installed packages, including those without preferences. Use the arrow beside an approved package to see its commands and fields. The package switch pauses the whole package. The switch beside a command pauses just that command. Bloodcast reloads automatically. Save or reset edited fields before switching.
+
+Search Settings for `volume` to see Spotify commands and the volume step together. The search also matches assigned aliases. Use **Settings → Shortcuts** to change bindings. Pausing a command leaves its binding on disk and releases its shortcut until you resume it.
+
+Install and approve packages with `scripts/plugin`. A changed package needs a new review. The switches cannot grant permissions. Use `scripts/plugin disable ID` to revoke approval.
+
 ## Alias and shortcut hints
 
 [Aliases](aliases/plugin.json) shows your assigned alias beside each title. [Shortcuts](shortcuts/plugin.json) shows keycaps on the right. Each package contains only a manifest. Bloodcast uses the bindings from **Settings → Shortcuts** and runs no extra process.

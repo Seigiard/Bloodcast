@@ -24,7 +24,9 @@ test "plugin controls filter a long scrollable list and append a favorite withou
     let options = "USD"
     for i in 0..254u64 { options.push("|item$i") }
     preference_catalog(mut s, "quotes\tfavorites\tmultiselect\tFavorites\tUSD\t\t\t$options|UAH\tUSD\n")
+    s.installed = [InstalledPlugin { id: "quotes", state: "enabled", commands: [] }]
     preference_window(mut s)
+    use_control(mut s, "plugin_expand:quotes", "")
     use_control(mut s, "plugin_show:quotes:favorites", "")
     assert form(s).contains("R\tplugin_pick:quotes:favorites:0\tUSD\t")
 
@@ -44,7 +46,10 @@ test "plugin controls keep drafts separate and save only the selected plugin" {
     // #given
     let s = State {}
     preference_catalog(mut s, "first\tlabel\ttext\tLabel\t\t\t\t\t\nsecond\tflag\tboolean\tFlag\ttrue\t\t\t\ttrue\n")
+    s.installed = [InstalledPlugin { id: "first", state: "enabled", commands: [] }, InstalledPlugin { id: "second", state: "enabled", commands: [] }]
     preference_window(mut s)
+    use_control(mut s, "plugin_expand:first", "")
+    use_control(mut s, "plugin_expand:second", "")
     use_control(mut s, "plugin_edit:first:label", "a")
 
     // #when
@@ -61,7 +66,9 @@ test "plugin controls require confirmation to reset the active plugin" {
     // #given
     let s = State {}
     preference_catalog(mut s, "notes\tlabel\ttext\tLabel\tcustom\t\t\t\t\n")
+    s.installed = [InstalledPlugin { id: "notes", state: "enabled", commands: [] }]
     preference_window(mut s)
+    use_control(mut s, "plugin_expand:notes", "")
 
     // #when
     use_control(mut s, "plugin_reset:notes", "")
@@ -89,4 +96,83 @@ test "plugin controls apply the suggested alias only on a click in Shortcuts" {
     // #then
     assert s.results[0].key == "plugin:player:next"
     assert !form(s).contains("\tskip\n")
+}
+
+test "the plugin inventory includes decorators without fields and keeps unapproved packages read only" {
+    // #given
+    let s = State {
+        installed: [
+            InstalledPlugin { id: "aliases", state: "enabled", commands: [] }
+            InstalledPlugin { id: "shortcuts", state: "paused", commands: [] }
+            InstalledPlugin { id: "notes", state: "disabled", commands: [] }
+            InstalledPlugin { id: "writing", state: "changed", commands: [] }
+            InstalledPlugin { id: "broken", state: "invalid", commands: [] }
+        ]
+    }
+
+    // #when
+    preference_window(mut s)
+
+    // #then
+    let actions = [line.clone() for line in form(s).lines() if line.starts_with("C\tswitch\t")]
+    assert actions == ["C\tswitch\tplugin_switch:aliases\t1", "C\tswitch\tplugin_switch:shortcuts\t0"]
+    for title in ["Aliases", "Shortcuts", "Notes", "Writing", "Broken"] {
+        assert form(s).contains("\t$title\t")
+    }
+}
+
+priv fn spotify_controls() -> State {
+    let s = State { installed: [
+        InstalledPlugin { id: "spotify", state: "enabled", commands: [
+            InstalledCommand { key: "plugin:spotify:next", title: "Next Track", enabled: true }
+            InstalledCommand { key: "plugin:spotify:louder", title: "Volume Up", enabled: false }
+        ] }
+    ] }
+    preference_catalog(mut s, "spotify\tvolumeStep\tnumber\tVolume step (%)\t10\t1\t100\t\t10\n")
+    preference_window(mut s)
+    s
+}
+
+test "plugin controls switch a command independently from the package" {
+    // #given
+    let s = spotify_controls()
+    use_control(mut s, "plugin_expand:spotify", "")
+
+    // #when
+    use_control(mut s, "plugin_switch:plugin:spotify:next", "0")
+
+    // #then
+    assert s.plugin_switch_request == .Some(("plugin:spotify:next", false))
+}
+
+test "plugin controls address a paused package without enabling its commands separately" {
+    // #given
+    let s = spotify_controls()
+    s.installed[0].state = "paused"
+    use_control(mut s, "plugin_expand:spotify", "")
+    assert !form(s).contains("C\tswitch\tplugin_switch:plugin:spotify:next\t")
+
+    // #when
+    use_control(mut s, "plugin_switch:spotify", "1")
+
+    // #then
+    assert s.plugin_switch_request == .Some(("spotify", true))
+}
+
+test "settings search returns a matching plugin command and editable field without expanding the package" {
+    // #given
+    let s = spotify_controls()
+    update(mut s, .Pane(.Go(.General)))
+
+    // #when
+    update(mut s, .Pane(.FindSetting("volume")))
+
+    // #then
+    let results = form(s)
+    assert results.contains("C\tswitch\tplugin_switch:plugin:spotify:louder\t0\n")
+    assert results.contains("C\ttext\tplugin_edit:spotify:volumeStep\t10\n")
+    assert !results.contains("Next Track")
+    use_control(mut s, "plugin_edit:spotify:volumeStep", "20")
+    use_control(mut s, "plugin_save:spotify", "")
+    assert s.preference_request == .Some(("spotify", false))
 }
