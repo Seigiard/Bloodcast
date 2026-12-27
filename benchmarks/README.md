@@ -29,3 +29,11 @@ Each profile gets one discarded warm-up process. Subsequent rounds rotate the fi
 The top-level medians summarize the per-process samples. A median of p95 values is not a pooled p95. Compare on the same Mac, display setup, power mode and background load. Keep the raw samples to inspect variation.
 
 The optional budget checks each fork profile's launch, median open, median search, idle footprint and peak RSS. Exit 1 means an increase above the chosen percentage. Exit 2 means invalid or incompatible input. Omit the threshold for a descriptive comparison. Choose a budget from repeated unchanged runs before gating CI. Changes in CPU model, macOS, compiler, measurement scripts or round count require a new baseline.
+
+## Application size
+
+Run `python3 -B benchmarks/size.py --upstream 9dc747a --fork HEAD` on the same Mac.
+This builds both revisions from clean archives without performance instrumentation.
+The JSON reports the executable size and the sum of regular file lengths in the
+ad hoc signed app bundle. The bundle includes the executable. It excludes external
+plugin packages, filesystem allocation overhead and download compression.
