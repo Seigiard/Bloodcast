@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 blood pkg fetch
 # The oldest macOS that Bloodcast runs on, for the executable and for Info.plist below.
 export MACOSX_DEPLOYMENT_TARGET=15.0
-blood build
+blood build --release --opt s
 APP=dist/Bloodcast.app
 VERSION=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
