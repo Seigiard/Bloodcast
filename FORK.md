@@ -89,11 +89,21 @@ The original review branches stay open as historical comparisons.
 The working build in `next` includes all the improvements above. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
 
+## Plugin manager integration
+
+The [upstream sync and row slots](https://github.com/Seigiard/Bloodcast/pull/15)
+preserve the review series above. Follow the working implementation in these PRs.
+
+- [Inventory and approval](https://github.com/Seigiard/Bloodcast/pull/16) lets the CLI and launcher share package state.
+- [Command switches](https://github.com/Seigiard/Bloodcast/pull/17) preserve bindings for paused commands.
+- [Native Settings](https://github.com/Seigiard/Bloodcast/pull/18) lists packages and searches commands, aliases and fields.
+
 ## Build and verification
 
 Run `make verify` for local checks without visible test windows. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for compiler setup and native checks.
 Run `scripts/make-app.sh` for an ad hoc signed build in `dist/Bloodcast.app`.
+Local builds include arm64 and experimental x86_64 by default. Tagged releases currently ship arm64 only.
 The fork builds with `--release --opt s`. Compare identical compiler flags
 when attributing size changes to features.
 

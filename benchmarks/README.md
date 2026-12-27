@@ -18,6 +18,31 @@ the hidden panel use a different rendering path and require a new baseline.
 
 Set `--fork` to test another committed revision. The defaults are `upstream/main` and `HEAD`. Local edits to the app are excluded. Results go to stdout as JSON and progress goes to stderr.
 
+## Local reference runs
+
+Two eight-round runs on the same M1 Pro compare the integrated fork before
+and after plugin management. Both use upstream `8c1f663` as the control.
+The snapshots include package sizes, individual round metrics and medians.
+They omit the per-cycle traces, so this comparison reports paired ratios
+without pooled search percentiles.
+
+```sh
+python3 benchmarks/compare.py benchmarks/baselines/7c302c4.json benchmarks/baselines/dab35b0.json
+```
+
+With seven packages, the median time to the first frame was 120.13 ms
+on the manager build and 108.85 ms on its upstream control. The earlier
+fork took 107.63 ms with a 107.24 ms control. The paired launch ratio
+increased by 11.87%. The runs took place at different times, so repeat
+the measurement before attributing the difference to a specific change.
+The universal bundle grew by 33,168 bytes between the two fork revisions.
+
+These samples describe one machine. For a CI regression check, measure
+both commits on the same runner with the same compiler, workload and
+upstream control. Look at the relative median absolute deviation before
+interpreting a timing difference. The integration of upstream `b4d192d`
+came after these measurements.
+
 ## Workload
 
 The runner instruments disposable Git archives and signs the apps ad hoc. It leaves the running launcher alone. An upstream build and three profiles of the same fork binary use the built-in self-check data. Each profile has a separate temporary home. The fork loads either zero packages, the two binding decorators, or those decorators plus Spotify, Windows, Currency, Password and Writing. The manager approves the shipped packages only in the temporary profiles. Bloodcast loads their catalogues and preferences. It does not execute external commands, poll the clipboard or register global shortcuts.
