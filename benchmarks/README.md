@@ -1,0 +1,31 @@
+# Bloodcast performance measurements
+
+Run on a logged-in Apple silicon Mac with Metal, Python 3.9+, Git, Clang and the project's Blood compiler on PATH. Use trusted commits only. The runner builds and executes code from both revisions.
+
+```sh
+git fetch upstream main
+python3 benchmarks/run.py --rounds 8 > before.json
+# After committing a change, use the same upstream revision and benchmark scripts.
+python3 benchmarks/run.py --rounds 8 --upstream 9dc747a > after.json
+python3 benchmarks/compare.py before.json after.json --max-increase-pct 10
+```
+
+Replace the example upstream hash with the one in `before.json`. Set `--fork` to test another committed revision. The defaults are `upstream/main` and `HEAD`. Local edits to the app are excluded. Results go to stdout as JSON and progress goes to stderr.
+
+## Workload
+
+The runner instruments disposable Git archives and signs the apps ad hoc. It leaves the running launcher alone. An upstream build and three profiles of the same fork binary use the built-in self-check data. Each profile has a separate temporary home. The fork loads either zero packages, the two binding decorators, or those decorators plus Spotify, Windows, Currency, Password and Writing. The manager approves the shipped packages only in the temporary profiles. Bloodcast loads their catalogues and preferences. It does not execute external commands, poll the clipboard or register global shortcuts.
+
+Each profile gets one discarded warm-up process. Subsequent rounds rotate the first profile. Choose a multiple of four rounds to balance order. Each measured process renders an initial frame, waits hidden, then performs 100 open/search/hide cycles with ten fixed prefixes. Metal completes rendering offscreen. The benchmark excludes focus changes, hotkey delivery, compositor delay, scanning personal apps and background plugin activity.
+
+## Reading the JSON
+
+- `launch_ms` measures process launch through the first completed offscreen frame, with OS caches warm. This is not a reboot or disk-cold test.
+- `open_*` measures palette preparation and rendering. `search_*` measures setting a query through its rendered results. Each process reports a median and a nearest-rank p95 in milliseconds.
+- `idle_cpu_pct` is user plus system CPU time over two seconds of hidden event processing, as a percentage of one core.
+- `idle_mib` and `end_mib` are macOS physical footprint before and after the cycles. `growth_mib` includes caches and allocator retention. It cannot prove a leak.
+- `peak_rss_mib` is maximum resident set size over the process lifetime. Its accounting differs from physical footprint.
+
+The top-level medians summarize the per-process samples. A median of p95 values is not a pooled p95. Compare on the same Mac, display setup, power mode and background load. Keep the raw samples to inspect variation.
+
+The optional budget checks each fork profile's launch, median open, median search, idle footprint and peak RSS. Exit 1 means an increase above the chosen percentage. Exit 2 means invalid or incompatible input. Omit the threshold for a descriptive comparison. Choose a budget from repeated unchanged runs before gating CI. Changes in CPU model, macOS, compiler, measurement scripts or round count require a new baseline.

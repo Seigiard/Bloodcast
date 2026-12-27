@@ -37,6 +37,11 @@ registers real global hotkeys or executes the selected commands.
 New behaviour needs a test. Anything that ends a session or destroys data must ask first, with Cancel
 selected.
 
+## Local performance comparison
+
+See [benchmarks](benchmarks/README.md) to compare launch, palette rendering, search and memory
+across upstream and three plugin profiles. Use a logged-in Mac and committed revisions.
+
 ## Clean-room rule
 
 Tinycast is AGPL-3.0. Do not copy its code, text or assets into Bloodcast.

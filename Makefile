@@ -1,6 +1,6 @@
 export PATH := $(PATH):$(HOME)/Library/Caches/Bloodcast/blood-0.0.23
 
-.PHONY: check test test-ui screenshots test-native verify
+.PHONY: check test test-ui screenshots test-native benchmark verify
 
 verify: check test test-ui
 
@@ -26,3 +26,6 @@ test-ui:
 
 test-native:
 	./tests/ui/run.sh native
+
+benchmark:
+	python3 benchmarks/run.py
