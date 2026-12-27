@@ -70,7 +70,7 @@ and registrations. Keep declined or pending features on next.
 
 | Fork review | Scope | Upstream status |
 | --- | --- | --- |
-| [#2](https://github.com/Seigiard/Bloodcast/pull/2) | Offscreen checks | Local |
+| [#2](https://github.com/Seigiard/Bloodcast/pull/2) | Offscreen checks, integrated in [2e1dacc](https://github.com/Seigiard/Bloodcast/commit/2e1dacc) | Local draft |
 | [#3](https://github.com/Seigiard/Bloodcast/pull/3) | Catalogue ownership | Local |
 | [#4](https://github.com/Seigiard/Bloodcast/pull/4) | Result row slots | Local |
 | [#5](https://github.com/Seigiard/Bloodcast/pull/5) | Protocol and approvals | Local |
@@ -79,8 +79,10 @@ and registrations. Keep declined or pending features on next.
 | [#8](https://github.com/Seigiard/Bloodcast/pull/8) | Seven optional packages | Local |
 | [#9](https://github.com/Seigiard/Bloodcast/pull/9) | Performance harness | Local |
 | [#11](https://github.com/Seigiard/Bloodcast/pull/11) | Linux CI, integrated via [#10](https://github.com/Seigiard/Bloodcast/pull/10) | [Issue #14](https://github.com/ChloeVPin/Bloodcast/issues/14) |
+| [#12](https://github.com/Seigiard/Bloodcast/pull/12) | Packaging flags, integrated in [b21b871](https://github.com/Seigiard/Bloodcast/commit/b21b871) | Local draft |
+| [#13](https://github.com/Seigiard/Bloodcast/pull/13) | CI size summary against the PR base, review only | Local draft |
 
-The working build in `next` includes all the improvements above. macOS 15 compatibility
+The working build in `next` includes all the improvements above except the CI size summary. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
 
 ## Build and verification
