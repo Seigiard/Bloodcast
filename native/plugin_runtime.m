@@ -111,7 +111,8 @@ static void bc_clear(BCDecoration *d) {
 
 static BOOL bc_still_approved(BCPlugin *plugin) {
     NSString *digest = [plugin.approval componentsSeparatedByString:@" "].firstObject;
-    return bc_dir(plugin.dir.stringByDeletingLastPathComponent)
+    return !bc_paused(plugin.root,plugin.name)
+        && bc_dir(plugin.dir.stringByDeletingLastPathComponent)
         && [plugin.approval isEqual:bc_read_approval(plugin.root,plugin.name)]
         && [digest isEqual:bc_package(plugin.dir,NULL)];
 }
@@ -304,6 +305,19 @@ BCPluginStart bloodcast_plugins_invoke(const uint8_t *key,size_t n) {
     return [p.resultEntries containsObject:entry] ? BCStartAccepted : BCStartHide;
 }
 
+static NSString *bc_root;
+static NSMutableString *bc_inventory;
+
+uint64_t bloodcast_plugins_inventory(uint8_t *out,size_t cap) {
+    if ([bc_inventory lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > cap)
+        return put_text(@"!Too many plugins to display",out,cap);
+    return put_text(bc_inventory ?: @"",out,cap);
+}
+
+uint64_t bloodcast_plugins_switch(const uint8_t *key,size_t n,uint64_t enabled) {
+    return bc_root && bc_switch(bc_root,text_of(key,n),enabled != 0);
+}
+
 uint64_t bloodcast_plugins_busy(void) {
     if (bc_active || bc_transform || bc_notices.count) return 1;
     for (BCPlugin *p in bc_plugins) if (p.queue.count) return 1;
@@ -311,6 +325,8 @@ uint64_t bloodcast_plugins_busy(void) {
 }
 
 void bloodcast_plugins_stop(void) {
+    bc_root = nil;
+    bc_inventory = nil;
     bloodcast_transform_clear();
     for (BCPlugin *p in bc_plugins) p.cancelled = YES;
     bc_request = nil;
@@ -336,16 +352,18 @@ uint64_t bloodcast_plugins_load(const uint8_t *home,size_t n,uint8_t *out,size_t
     NSMutableString *catalog = [NSMutableString string];
     NSMutableSet *bindings = [NSMutableSet set];
     BOOL automatic = NO, queries = NO;
-    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:packages error:nil];
-    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
-        if (!bc_name(name)) continue;
-        NSString *approval = bc_read_approval(root,name);
-        if (!approval) continue;
-        NSArray *tokens = [approval componentsSeparatedByString:@" "];
-        NSString *dir = [packages stringByAppendingPathComponent:name];
-        NSDictionary *m;
-        NSString *digest = bc_package(dir,&m);
-        if (![digest isEqual:tokens.firstObject]) {
+    bc_root = root;
+    bc_inventory = [NSMutableString string];
+    for (NSDictionary *item in bc_installed(root)) {
+        NSString *name = item[@"id"];
+        NSString *state = item[@"state"];
+        NSString *approval = item[@"approval"];
+        NSArray *tokens = item[@"tokens"];
+        NSString *dir = item[@"dir"];
+        NSDictionary *m = item[@"manifest"];
+        [bc_inventory appendFormat:@"package\t%@\t%@\n",name,state];
+        if (!approval.length || [state isEqual:@"paused"]) continue;
+        if (![state isEqual:@"enabled"]) {
             if ([catalog lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+128 <= cap)
                 [catalog appendFormat:@"!Review changed or invalid plugin %@\n",name];
             continue;
