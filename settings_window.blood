@@ -49,6 +49,7 @@ fn poll_pane(mut s: State) -> bool needs { Native } {
             if (msg is .StopRecording | .LostKeyboard) && !s.pane.recording { continue }
             update(mut s, .Pane(msg))
             s.dirty = true
+            if s.plugin_switch_request is .Some(_) || s.preference_request is .Some(_) { return true }
         }
         if s.pane.want_app {
             s.pane.want_app = false

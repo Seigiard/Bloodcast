@@ -598,6 +598,12 @@ static void forget_shown(void) { g_settings.last = nil; }
         t.accessibilityLabel = name;
         [t.widthAnchor constraintEqualToConstant:208].active = YES;
         made = t;
+    } else if ([kind isEqualToString:@"disclosure"]) {
+        NSButton *b = [NSButton buttonWithTitle:@"" target:self action:@selector(push:)];
+        b.bezelStyle = NSBezelStyleDisclosure;
+        [b setButtonType:NSButtonTypeOnOff];
+        b.accessibilityLabel = name;
+        made = b;
     } else if ([kind isEqualToString:@"switch"]) {
         NSSwitch *s = [NSSwitch new];
         s.controlSize = NSControlSizeSmall;
@@ -641,6 +647,10 @@ static void forget_shown(void) { g_settings.last = nil; }
     if ([kind isEqualToString:@"text"]) {
         NSTextField *t = (NSTextField *)v;
         if (![t.stringValue isEqualToString:field(c, 3)]) t.stringValue = field(c, 3);
+    } else if ([kind isEqualToString:@"disclosure"]) {
+        NSButton *b = (NSButton *)v;
+        b.state = field(c, 3).boolValue ? NSControlStateValueOn : NSControlStateValueOff;
+        b.toolTip = b.state == NSControlStateValueOn ? @"Hide details" : @"Show details";
     } else if ([kind isEqualToString:@"switch"]) {
         NSControlStateValue on = [field(c, 3) isEqualToString:@"1"] ? NSControlStateValueOn : NSControlStateValueOff;
         // On a page that just came nothing slides.
@@ -682,7 +692,16 @@ static void forget_shown(void) { g_settings.last = nil; }
     left.spacing = 2;
     left.translatesAutoresizingMaskIntoConstraints = NO;
     NSMutableArray<NSView *> *ends = [NSMutableArray array];
-    for (NSArray<NSString *> *c in controls) [ends addObject:[self control:c name:field(r, 2)]];
+    CGFloat inset = kInset + (field(r, 5).boolValue ? 36 : 0);
+    for (NSArray<NSString *> *c in controls) {
+        NSView *control = [self control:c name:field(r, 2)];
+        if ([field(c, 1) isEqualToString:@"disclosure"]) {
+            [row addSubview:control];
+            [control.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:kInset].active = YES;
+            [control.centerYAnchor constraintEqualToAnchor:row.centerYAnchor].active = YES;
+            inset += 22;
+        } else [ends addObject:control];
+    }
     NSStackView *right = [NSStackView stackViewWithViews:ends];
     right.spacing = 10;
     right.translatesAutoresizingMaskIntoConstraints = NO;
@@ -691,7 +710,7 @@ static void forget_shown(void) { g_settings.last = nil; }
     [row addSubview:right];
     [NSLayoutConstraint activateConstraints:@[
         [row.heightAnchor constraintGreaterThanOrEqualToConstant:42],
-        [left.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:kInset],
+        [left.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:inset],
         [left.trailingAnchor constraintLessThanOrEqualToAnchor:right.leadingAnchor constant:-16],
         [left.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
         [left.topAnchor constraintGreaterThanOrEqualToAnchor:row.topAnchor constant:9],
@@ -823,7 +842,7 @@ static void forget_shown(void) { g_settings.last = nil; }
         else {
             [body addObject:l];
             // A row that only says or shows something else keeps its controls, so that a switch can slide.
-            if (kind == 'R') [shape appendFormat:@"R%@\t%d\n", field(l, 1), field(l, 3).length > 0];
+            if (kind == 'R') [shape appendFormat:@"R%@\t%d\t%@\n", field(l, 1), field(l, 3).length > 0, field(l, 5)];
             else if (kind == 'C') {
                 [shape appendFormat:@"C%@\t%@", field(l, 1), field(l, 2)];
                 if ([field(l, 1) isEqualToString:@"choose"]) for (NSUInteger i = 4; i < l.count; i += 2) [shape appendString:l[i]];
