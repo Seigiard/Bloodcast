@@ -11,6 +11,14 @@ pub struct AppEntry {
     pub file: str = ""
 }
 
+/// What to call something that is opened, in a message.
+pub fn open_name(what: str) -> str {
+    if !what.starts_with("/") { return "The link" }
+    let parts = what.split("/")
+    let file = parts[parts.len() - 1u64].clone()
+    std.text.strip_suffix(file, ".app") ?? file
+}
+
 pub struct CommandEntry {
     pub name: str
     pub kind: str

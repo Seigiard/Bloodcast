@@ -15,14 +15,6 @@ fn put_on_clipboard(mut s: State, mut sh: ui.Window, text: str) needs { ui.Windo
     finish(mut s, ok, "Could not write to the clipboard")
 }
 
-/// What to call something that is opened, in a message.
-pub fn open_name(what: str) -> str {
-    if !what.starts_with("/") { return "The link" }
-    let parts = what.split("/")
-    let file = parts[parts.len() - 1u64].clone()
-    std.text.strip_suffix(file, ".app") ?? file
-}
-
 fn open_thing(mut s: State, what: str, as_text: bool) needs { Native } {
     let name = open_name(what)
     let run = Native.open(if as_text { 1u64 } else { 0u64 }, what)
