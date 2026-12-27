@@ -13,7 +13,9 @@ scripts/plugin install plugins/shortcuts
 
 Review each manifest and run its printed enable command. The command for Aliases ends in `alias`, and the one for Shortcuts ends in `shortcut`. Press **Cmd+R** in Bloodcast. If you already installed a package, use `scripts/plugin inspect aliases` or `scripts/plugin inspect shortcuts` to see its enable command again.
 
-To hide only the shortcut hints, run `scripts/plugin disable shortcuts` and press **Cmd+R**. Use `scripts/plugin disable aliases` to hide the alias badges. Your aliases and global shortcuts continue to work in either case.
+To hide only the shortcut hints, run `scripts/plugin pause shortcuts` and press **Cmd+R**. Use `scripts/plugin pause aliases` to hide the alias badges. Your aliases and global shortcuts continue to work in either case.
+
+Use `scripts/plugin resume shortcuts` to show the hints again. A pause keeps the approval and settings. Use `scripts/plugin disable shortcuts` to revoke approval. After CLI changes, press **Cmd+R**. If a package changed, inspect it and approve the new digest before resuming.
 
 ## Writing
 

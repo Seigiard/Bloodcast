@@ -13,18 +13,13 @@ int main(int argc, char **argv) {
         NSString *packages = [root stringByAppendingPathComponent:@"plugins"];
         if (argc == 2 && [@(argv[1]) isEqual:@"list"]) {
             if (![fm fileExistsAtPath:packages]) return 0;
-            NSArray *names = [fm contentsOfDirectoryAtPath:packages error:nil];
-            if (!bc_dir(packages) || !names) return fail(@"Cannot read plugins directory");
-            for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
-                if (!bc_name(name)) continue;
-                NSString *digest = bc_package([packages stringByAppendingPathComponent:name],NULL);
-                NSString *approval = bc_read_approval(root,name);
-                NSArray *tokens = [approval componentsSeparatedByString:@" "];
-                NSString *state = @"disabled";
-                if (!digest) state = @"invalid";
-                else if (approval && ![digest isEqual:tokens.firstObject]) state = @"changed";
-                else if (approval) {
-                    state = @"enabled";
+            NSArray *inventory = bc_installed(root);
+            if (!inventory) return fail(@"Cannot read plugin directory");
+            for (NSDictionary *item in inventory) {
+                NSString *name = item[@"id"];
+                NSString *state = item[@"state"];
+                NSArray *tokens = item[@"tokens"];
+                if ([state isEqual:@"enabled"] || [state isEqual:@"paused"]) {
                     for (NSUInteger i = 1; i < tokens.count; i++)
                         if (bc_name(tokens[i]) || [tokens[i] isEqual:@"--window"] || [tokens[i] isEqual:@"--selection"] || [tokens[i] isEqual:@"--text"] || [tokens[i] isEqual:@"--secret"]) state = [state stringByAppendingFormat:@" %@",tokens[i]];
                 }
@@ -32,13 +27,18 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
-        if (argc < 3) return fail(@"Usage: scripts/plugin list | install DIR | inspect ID | enable ID DIGEST [TRIGGER ...] | disable ID");
+        if (argc < 3) return fail(@"Usage: scripts/plugin list | install DIR | inspect ID | enable ID DIGEST [TRIGGER ...] | pause ID | resume ID | disable ID");
         NSString *action = @(argv[1]), *arg = @(argv[2]);
         BOOL install = [action isEqual:@"install"];
         NSString *name = install ? arg.lastPathComponent : arg;
         if (!bc_name(name)) return fail(@"Invalid plugin ID");
         NSString *dir = [packages stringByAppendingPathComponent:name];
         NSString *receipt = bc_receipt(root,name);
+        if (argc == 3 && ([action isEqual:@"pause"] || [action isEqual:@"resume"])) {
+            if (!bc_switch(root,name,[action isEqual:@"resume"])) return fail(@"Review the package and its approval first");
+            puts("Reload Bloodcast with Cmd+R.");
+            return 0;
+        }
         if ([action isEqual:@"disable"] && argc == 3) {
             if (!bc_read_approval(root,name) || ![fm removeItemAtPath:receipt error:nil])
                 return fail(@"Cannot remove approval");
@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
             if (![fm createDirectoryAtPath:parent withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil]
                 || !bc_dir(parent) || ![[tokens componentsJoinedByString:@" "] writeToFile:receipt atomically:YES
                                                 encoding:NSUTF8StringEncoding error:nil]) return fail(@"Cannot save approval");
-            puts("Enabled. Reload Bloodcast with Cmd+R.");
+            puts(bc_paused(root,name) ? "Approved. Use resume to start the plugin." : "Enabled. Reload Bloodcast with Cmd+R.");
             return 0;
         }
         NSData *pretty = [NSJSONSerialization dataWithJSONObject:m options:NSJSONWritingPrettyPrinted error:nil];

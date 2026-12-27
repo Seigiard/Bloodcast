@@ -25,6 +25,11 @@ check_list disabled
 if "$tmp/plugin" enable sample wrong 2>/dev/null; then exit 1; fi
 "$tmp/plugin" enable sample "$digest"
 check_list enabled
+"$tmp/plugin" pause sample
+check_list paused
+"$tmp/manager" "$tmp" off
+"$tmp/plugin" resume sample
+check_list enabled
 "$tmp/manager" "$tmp" manual
 events="$tmp/.bloodcast/plugin-data/sample/events"
 printf 'fire\nreport\nfire\nbad\n' > "$tmp/expected"
@@ -32,6 +37,8 @@ cmp "$tmp/expected" "$events"
 "$tmp/plugin" enable sample "$digest" info
 check_list 'enabled info'
 "$tmp/manager" "$tmp" auto
+check_list changed
+if "$tmp/plugin" resume sample 2>/dev/null; then exit 1; fi
 check_list changed
 printf 'info\n' >> "$tmp/expected"
 cmp "$tmp/expected" "$events"

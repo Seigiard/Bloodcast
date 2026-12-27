@@ -1,3 +1,5 @@
+#include <unistd.h>
+#include <errno.h>
 #import <Foundation/Foundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <sys/stat.h>
@@ -266,4 +268,52 @@ static NSString *bc_read_approval(NSString *root, NSString *name) {
     if (!bc_dir(file.stringByDeletingLastPathComponent) || lstat(file.fileSystemRepresentation,&st)
         || !S_ISREG(st.st_mode) || st.st_size > 1024) return nil;
     return [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+}
+
+static NSString *bc_pause_file(NSString *root, NSString *key) {
+    return [[root stringByAppendingPathComponent:@"paused-plugins"] stringByAppendingPathComponent:key];
+}
+
+static BOOL bc_paused(NSString *root, NSString *key) {
+    struct stat st;
+    return lstat(bc_pause_file(root,key).fileSystemRepresentation,&st) == 0 || errno != ENOENT;
+}
+
+static NSArray *bc_installed(NSString *root) {
+    NSString *dir = [root stringByAppendingPathComponent:@"plugins"];
+    if (!bc_dir(dir)) return nil;
+    NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    NSMutableArray *packages = [NSMutableArray array];
+    for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
+        if (!bc_name(name)) continue;
+        NSString *folder = [dir stringByAppendingPathComponent:name];
+        NSDictionary *manifest = nil;
+        NSString *digest = bc_package(folder,&manifest);
+        NSString *approval = bc_read_approval(root,name);
+        NSArray *tokens = [approval componentsSeparatedByString:@" "];
+        NSString *state = !digest ? @"invalid" : !approval ? @"disabled" :
+            ![digest isEqual:tokens.firstObject] ? @"changed" :
+            bc_paused(root,name) ? @"paused" : @"enabled";
+        [packages addObject:@{@"id":name,@"dir":folder,@"state":state,
+            @"manifest":manifest ?: @{},@"approval":approval ?: @"",@"tokens":tokens ?: @[]}];
+    }
+    return names ? packages : nil;
+}
+
+static BOOL bc_switch(NSString *root, NSString *name, BOOL enabled) {
+    if (!bc_name(name)) return NO;
+    NSString *packages = [root stringByAppendingPathComponent:@"plugins"];
+    if (!bc_dir(packages)) return NO;
+    NSString *digest = bc_package([packages stringByAppendingPathComponent:name],NULL);
+    NSString *approval = bc_read_approval(root,name);
+    if (![digest isEqual:[approval componentsSeparatedByString:@" "].firstObject]) return NO;
+    NSString *file = bc_pause_file(root,name);
+    NSString *dir = file.stringByDeletingLastPathComponent;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (!enabled && ![fm createDirectoryAtPath:dir withIntermediateDirectories:YES
+            attributes:@{NSFilePosixPermissions:@0700} error:nil]) return NO;
+    if (!bc_paused(root,name) && enabled) return YES;
+    if (!bc_dir(dir)) return NO;
+    if (enabled) return unlink(file.fileSystemRepresentation) == 0;
+    return [NSData.data writeToFile:file options:NSDataWritingAtomic error:nil];
 }
