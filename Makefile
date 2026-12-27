@@ -12,6 +12,11 @@ check:
 test:
 	env blood test
 	./tests/plugins/run.sh
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \
+	    -framework ServiceManagement -framework UniformTypeIdentifiers \
+	    native/windows_tests.m -o "$$tmp/window-tests"; \
+	"$$tmp/window-tests"
 
 screenshots: test-ui
 

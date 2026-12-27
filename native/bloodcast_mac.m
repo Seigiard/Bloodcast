@@ -20,7 +20,7 @@
 #include <string.h>
 #include <sys/wait.h>
 
-#define MAX_CONTROLS 4
+#define MAX_CONTROLS 6
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
 API_AVAILABLE(macos(26.0))
@@ -69,17 +69,7 @@ static NSScreen *pointed_screen(void) {
     return NSScreen.mainScreen;
 }
 
-static NSString *text_of(const uint8_t *bytes, size_t len) {
-    return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
-}
-
-// Writes `text` as UTF-8. Returns the byte count, or 0 when there is none or it does not fit.
-static uint64_t put_text(NSString *text, uint8_t *out, size_t cap) {
-    NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];
-    if (!d || d.length > cap) return 0;
-    memcpy(out, d.bytes, d.length);
-    return d.length;
-}
+#include "utf8.h"
 
 // Fades the bottom `fade_h` points of the row layer, so rows dissolve beneath the footer.
 static void sync_fade(NSView *metal, float fade_h) {
@@ -1006,4 +996,30 @@ uint64_t bloodcast_photograph(uint64_t settings, const uint8_t *path, size_t len
         CGImageRelease(image);
         return [png writeToFile:text_of(path, len) atomically:YES] ? 1 : 0;
     }
+}
+
+#include "plugin_platform.h"
+#include "windows.inc"
+#include "selection.inc"
+#include "plugin_secret.inc"
+
+void bc_wake(void) { wake_loop(); }
+pid_t bc_source_pid(void) { return g_target; }
+pid_t bc_front_pid(void) { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
+BOOL bc_selection_allowed(void) { return bloodcast_can_paste() != 0; }
+NSInteger bc_board_stamp(void) { return NSPasteboard.generalPasteboard.changeCount; }
+BOOL bc_store_secret(NSInteger stamp, NSString *value, int seconds) {
+    return bc_copy_secret(NSPasteboard.generalPasteboard,stamp,value,seconds);
+}
+NSString *bc_icon_path(NSString *bundle) {
+    return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:bundle].path;
+}
+
+NSString *bc_running(NSString *bundle, NSArray *visible) {
+    if (!visible.count) return nil;
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle]) {
+        NSString *file = app.bundleURL.path;
+        if (!app.terminated && file && [visible containsObject:file]) return file;
+    }
+    return nil;
 }
