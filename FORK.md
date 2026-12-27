@@ -80,7 +80,7 @@ and registrations. Keep declined or pending features on next.
 | [#9](https://github.com/Seigiard/Bloodcast/pull/9) | Performance harness | Local |
 | [#11](https://github.com/Seigiard/Bloodcast/pull/11) | Linux CI, integrated via [#10](https://github.com/Seigiard/Bloodcast/pull/10) | [Issue #14](https://github.com/ChloeVPin/Bloodcast/issues/14) |
 | [#12](https://github.com/Seigiard/Bloodcast/pull/12) | Packaging flags, integrated in [b21b871](https://github.com/Seigiard/Bloodcast/commit/b21b871) | [PR #15](https://github.com/ChloeVPin/Bloodcast/pull/15) |
-| [#13](https://github.com/Seigiard/Bloodcast/pull/13) | CI size summary against the PR base | [PR #17](https://github.com/ChloeVPin/Bloodcast/pull/17) |
+| [#13](https://github.com/Seigiard/Bloodcast/pull/13) | CI size summary against the PR base, integrated via [#14](https://github.com/Seigiard/Bloodcast/pull/14) | [PR #17](https://github.com/ChloeVPin/Bloodcast/pull/17) |
 
 The working build in `next` includes all the improvements above. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
