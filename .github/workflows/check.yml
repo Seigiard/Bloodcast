@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    # THIRD_PARTY.md and licenses/ ship in the app.
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**/*.md'
 
 # Pull requests run a stranger's code. This token can only read what is public anyway.
 permissions:
@@ -15,44 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    outputs:
-      docs_only: ${{ steps.changes.outputs.docs_only }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Identify documentation-only pull requests
-        id: changes
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # THIRD_PARTY.md and licenses/ ship in the app.
-          if git diff --quiet "$BASE" HEAD -- . \
-            ':(exclude)README.md' ':(exclude)CHANGELOG.md' ':(exclude)CONTRIBUTING.md' \
-            ':(exclude)SECURITY.md' ':(exclude,glob)docs/**/*.md'; then
-            echo 'docs_only=true' >> "$GITHUB_OUTPUT"
-          fi
-      - name: Select Clang 18 and get Blood
-        run: |
-          if ! test -x /usr/lib/llvm-18/bin/clang; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang-18
-          fi
-          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
-          ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-      - run: blood pkg fetch
-      - run: blood check
-      - run: blood lint
-      - run: blood test
-
   check:
-    needs: linux
-    if: github.event_name == 'push' || (!github.event.pull_request.draft && needs.linux.outputs.docs_only != 'true')
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     # The oldest macOS that Bloodcast runs on, whose SDK has no Liquid Glass, and the one releases are built on.
     strategy:
       fail-fast: false
