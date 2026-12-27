@@ -1,0 +1,17 @@
+{
+  "protocol": 1,
+  "id": "windows",
+  "window": true,
+  "run": ["/usr/bin/ruby", "main.rb"],
+  "preferences": [
+    {"id":"cycle", "type":"boolean", "title":"Cycle sizes on repeat", "default":true},
+    {"id":"gap", "type":"number", "title":"Window gap (points)", "min":0, "max":100, "default":0}
+  ],
+  "commands": [
+    {"id":"left-half", "title":"Left Half", "suggestedShortcut":"ctrl+shift+cmd+left"},
+    {"id":"right-half", "title":"Right Half", "suggestedShortcut":"ctrl+shift+cmd+right"},
+    {"id":"center-half", "title":"Center Half", "suggestedShortcut":"ctrl+shift+cmd+down"},
+    {"id":"maximize", "title":"Maximize", "suggestedShortcut":"ctrl+shift+cmd+up"},
+    {"id":"restore", "title":"Restore Window"}
+  ]
+}

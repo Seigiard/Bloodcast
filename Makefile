@@ -12,6 +12,7 @@ check:
 test:
 	env blood test
 	./tests/plugins/run.sh
+	@set -e; for suite in tests/*/*_test.rb; do /usr/bin/ruby "$$suite"; done
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \
 	    -framework ServiceManagement -framework UniformTypeIdentifiers \

@@ -1,0 +1,15 @@
+{
+  "protocol": 1,
+  "id": "password",
+  "run": ["/usr/bin/ruby", "main.rb"],
+  "iconBundle": "com.1password.1password",
+  "secretClipboard": true,
+  "commands": [
+    {"id":"generate", "title":"Generate Password", "suggestedAlias":"pw", "numberArgument":true}
+  ],
+  "preferences": [
+    {"id":"length", "type":"number", "title":"Default length", "min":5, "max":1024, "default":16},
+    {"id":"classes", "type":"multiselect", "title":"Required characters", "options":["Uppercase","Lowercase","Digits","Symbols"], "default":["Uppercase","Lowercase","Digits","Symbols"]},
+    {"id":"clearSeconds", "type":"number", "title":"Clear clipboard after (seconds)", "min":5, "max":600, "default":90}
+  ]
+}

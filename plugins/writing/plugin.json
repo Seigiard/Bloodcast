@@ -1,0 +1,19 @@
+{
+  "protocol": 1,
+  "id": "writing",
+  "run": ["/usr/bin/ruby", "main.rb"],
+  "textTransform": true,
+  "commands": [
+    {"id":"english","title":"Translate to English","suggestedAlias":"en"},
+    {"id":"ukrainian","title":"Translate to Ukrainian","suggestedAlias":"ua"},
+    {"id":"slovak","title":"Translate to Slovak","suggestedAlias":"sk"},
+    {"id":"grammar","title":"Fix Grammar","suggestedAlias":"fix"}
+  ],
+  "preferences": [
+    {"id":"command","title":"Command line","type":"text","default":"codex exec --ephemeral --ignore-user-config --no-subagents --disable shell_tool --disable unified_exec --disable plugins -c web_search=disabled --sandbox read-only --skip-git-repo-check -"},
+    {"id":"english","title":"English prompt","type":"text","default":"Translate into English."},
+    {"id":"ukrainian","title":"Ukrainian prompt","type":"text","default":"Translate into Ukrainian."},
+    {"id":"slovak","title":"Slovak prompt","type":"text","default":"Translate into Slovak."},
+    {"id":"grammar","title":"Grammar prompt","type":"text","default":"Correct grammar, punctuation and spelling in the original language. Make minimal edits."}
+  ]
+}

@@ -36,6 +36,21 @@ printf 'info\n' >> "$tmp/expected"
 cmp "$tmp/expected" "$events"
 "$tmp/plugin" disable sample
 "$tmp/manager" "$tmp" off
+"$tmp/plugin" install plugins/aliases > "$tmp/details"
+aliases=$(awk '/^Digest: / {print $2}' "$tmp/details")
+test -n "$aliases"
+if "$tmp/plugin" enable aliases "$aliases" 2>/dev/null; then exit 1; fi
+"$tmp/manager" "$tmp" off
+"$tmp/plugin" enable aliases "$aliases" alias
+"$tmp/plugin" install plugins/shortcuts > "$tmp/details"
+shortcuts=$(awk '/^Digest: / {print $2}' "$tmp/details")
+test -n "$shortcuts"
+"$tmp/plugin" enable shortcuts "$shortcuts" shortcut
+"$tmp/manager" "$tmp" hints
+"$tmp/plugin" disable aliases
+"$tmp/manager" "$tmp" shortcuts
+"$tmp/plugin" disable shortcuts
+"$tmp/manager" "$tmp" off
 "$tmp/plugin" install tests/plugins/quotes > "$tmp/details"
 digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
 "$tmp/plugin" enable quotes "$digest"
@@ -43,4 +58,42 @@ digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
 "$tmp/plugin" enable quotes "$digest" convert
 "$tmp/manager" "$tmp" queries
 "$tmp/plugin" disable quotes
+"$tmp/plugin" install plugins/windows > "$tmp/details"
+digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
+test -n "$digest"
+if "$tmp/plugin" enable windows "$digest" 2>/dev/null; then exit 1; fi
+"$tmp/manager" "$tmp" off
+"$tmp/plugin" enable windows "$digest" --window
+"$tmp/manager" "$tmp" windows
+"$tmp/plugin" disable windows
+"$tmp/manager" "$tmp" off
+"$tmp/plugin" install plugins/password > "$tmp/details"
+digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
+test -n "$digest"
+if "$tmp/plugin" enable password "$digest" 2>/dev/null; then exit 1; fi
+"$tmp/plugin" enable password "$digest" --secret
+"$tmp/manager" "$tmp" password
+"$tmp/plugin" disable password
+mkdir "$tmp/writing"
+cp plugins/writing/plugin.json "$tmp/writing/"
+cat > "$tmp/writing/main.rb" <<'RUBY'
+require 'json'
+r = JSON.parse(STDIN.read)
+abort unless r.keys.sort == %w[entry id op text v] && r['entry'] == 'english' && r['op'] == 'invoke'
+data = ENV.fetch('BLOODCAST_PLUGIN_DATA')
+fixture = JSON.parse(File.read(File.join(data, 'fixture.json')))
+File.write(File.join(data, 'pid'), Process.pid.to_s)
+sleep fixture.fetch('delay', 0)
+reply = fixture.fetch('reply') { {kind: 'text', text: r.fetch('text').upcase} }
+puts JSON.generate({v: 1, id: r['id']}.merge(reply))
+RUBY
+"$tmp/plugin" install "$tmp/writing" > "$tmp/details"
+digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
+test -n "$digest"
+if "$tmp/plugin" enable writing "$digest" 2>/dev/null; then exit 1; fi
+"$tmp/manager" "$tmp" off
+"$tmp/plugin" enable writing "$digest" --text
+"$tmp/manager" "$tmp" writing
+"$tmp/plugin" enable writing "$digest" --selection
+"$tmp/manager" "$tmp" selection
 echo 'Plugin lifecycle passed'

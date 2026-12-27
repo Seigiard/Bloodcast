@@ -1,8 +1,8 @@
 # Bloodcast plugins
 
-**Local protocol 1.** This fork runs commands, shows bindings on search results, displays status on existing app rows and returns copyable results for matching queries. See the currency plugin for a complete query manifest.
+**Local protocol 1.** This fork runs commands, shows bindings on search results, displays status on existing app rows and returns copyable results for matching queries. See the [currency plugin](../../plugins/currency/plugin.json) for a complete query manifest.
 
-The manager is a local command-line tool. It uses the Xcode command line tools to compile the same package reader as the launcher. Settings → Shortcuts edits aliases and hotkeys for enabled commands. Settings → Plugins shows the preferences declared by enabled plugins.
+See the [plugin guide](../../plugins/README.md) for installation and use. The manager is a local command-line tool. It uses the Xcode command line tools to compile the same package reader as the launcher. Settings → Shortcuts edits aliases and hotkeys for enabled commands. Settings → Plugins shows the preferences declared by enabled plugins.
 
 ## How it feels
 
@@ -32,7 +32,7 @@ Keep a local enable list keyed by plugin ID and reviewed directory digest. Show 
 
 ## Binding decorators
 
-A manifest without `run` contains exactly `protocol`, `id` and `decorators`. Declare 1–8 entries with distinct IDs. The aliases and shortcuts packages can be enabled separately. A single package can also declare both entries.
+A manifest without `run` contains exactly `protocol`, `id` and `decorators`. Declare 1–8 entries with distinct IDs. The [aliases](../../plugins/aliases/plugin.json) and [shortcuts](../../plugins/shortcuts/plugin.json) packages can be enabled separately. A single package can also declare both entries.
 
 ```json
 {
@@ -83,7 +83,7 @@ A renamed title keeps its identity. An unresolved binding follows the existing d
 
 ## Plugin preferences
 
-Add an optional `preferences` array to `plugin.json`. Bloodcast renders the fields in manifest order without running the plugin. The Spotify manifest and currency manifest use the same schema.
+Add an optional `preferences` array to `plugin.json`. Bloodcast renders the fields in manifest order without running the plugin. The [Spotify manifest](../../plugins/spotify/plugin.json) and [currency manifest](../../plugins/currency/plugin.json) use the same schema.
 
 ```json
 {
@@ -115,7 +115,7 @@ Bloodcast saves settings atomically under `~/.bloodcast/plugin-data/<id>/setting
 
 ## Temporary clipboard values
 
-The password plugin declares `secretClipboard: true`. Enable it with `--secret` after reviewing the package. Only manual commands are permitted. A successful response has `kind: "secret"`, a nonblank single-line `value` of at most 1024 UTF-16 code units and an integer `seconds` from 5 to 600. Treat the response pipe as sensitive. Never print it in a terminal or save it in logs.
+The [password plugin](../../plugins/password/plugin.json) declares `secretClipboard: true`. Enable it with `--secret` after reviewing the package. Only manual commands are permitted. A successful response has `kind: "secret"`, a nonblank single-line `value` of at most 1024 UTF-16 code units and an integer `seconds` from 5 to 600. Treat the response pipe as sensitive. Never print it in a terminal or save it in logs.
 
 The host checks approval and the clipboard change count before writing. It marks the item concealed, transient and local to this Mac. A successful copy closes the palette without a notice. Expiry and normal termination clear the clipboard only if it still has the same change count. Other apps with clipboard access may still read it. A crash or forced quit can prevent cleanup.
 
@@ -123,7 +123,7 @@ Commands with `numberArgument: true` accept an exact alias followed by a space a
 
 ## Focused window commands
 
-A window plugin declares `"window": true`, a command list and no queries, decorators or icon bundle. The user must explicitly pass `--window` when enabling it. This permits a response to a manually invoked command to position the focused window. Bloodcast handles Accessibility and never sends the window title, application identity or screen origin.
+A [window plugin](../../plugins/windows/plugin.json) declares `"window": true`, a command list and no queries, decorators or icon bundle. The user must explicitly pass `--window` when enabling it. This permits a response to a manually invoked command to position the focused window. Bloodcast handles Accessibility and never sends the window title, application identity or screen origin.
 
 ```json
 {"v":1,"id":"7","op":"invoke","entry":"right-half","window":{"width":1440,"height":850,"repeat":1}}

@@ -1,0 +1,22 @@
+{
+  "protocol": 1,
+  "id": "spotify",
+  "iconBundle": "com.spotify.client",
+  "run": ["/usr/bin/osascript", "-l", "JavaScript", "main.js"],
+  "preferences": [
+    {"id": "autoLaunch", "type": "boolean", "title": "Open Spotify for commands", "default": true},
+    {"id": "volumeStep", "type": "number", "title": "Volume step (%)", "min": 1, "max": 100, "default": 10},
+    {"id": "trackFormat", "type": "select", "title": "Track display", "options": ["Title and artist", "Title only"], "default": "Title and artist"}
+  ],
+  "commands": [
+    {"id": "toggle", "title": "Play or Pause", "suggestedAlias": "sp"},
+    {"id": "next", "title": "Next Track", "suggestedAlias": "spn"},
+    {"id": "previous", "title": "Previous Track", "suggestedAlias": "spp"},
+    {"id": "louder", "title": "Volume Up"},
+    {"id": "quieter", "title": "Volume Down"},
+    {"id": "now", "title": "Now Playing", "presentation": "result"}
+  ],
+  "decorators": [
+    {"id": "track", "bundle": "com.spotify.client", "intervalSec": 5, "ttlSec": 15}
+  ]
+}

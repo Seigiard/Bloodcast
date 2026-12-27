@@ -1,0 +1,7 @@
+{
+  "protocol": 1,
+  "id": "aliases",
+  "decorators": [
+    {"id": "alias", "target": "*", "source": "binding.alias", "position": "afterTitle", "type": "badge"}
+  ]
+}

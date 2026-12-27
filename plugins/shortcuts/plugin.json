@@ -1,0 +1,7 @@
+{
+  "protocol": 1,
+  "id": "shortcuts",
+  "decorators": [
+    {"id": "shortcut", "target": "*", "source": "binding.shortcut", "position": "trailing", "type": "keycaps"}
+  ]
+}

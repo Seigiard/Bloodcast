@@ -35,6 +35,11 @@ jobs:
       - name: Check plugin approvals, settings and commands
         run: |
           ./tests/plugins/run.sh
+          /usr/bin/ruby tests/currency/currency_test.rb
+          /usr/bin/ruby tests/spotify/spotify_test.rb
+          /usr/bin/ruby tests/windows/windows_test.rb
+          /usr/bin/ruby tests/password/password_test.rb
+          /usr/bin/ruby tests/writing/writing_test.rb
       - name: Check window geometry and restore history
         run: |
           clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \

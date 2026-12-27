@@ -37,6 +37,39 @@ In Settings, Shortcuts, find an app, a command, a view, a snippet, a settings pa
 
 A shortcut works from any app and does what Return does. A view opens in Bloodcast, and the same keys hide it again. Actions you can't undo still ask first. You can have 31 shortcuts besides the one for Bloodcast.
 
+## Window management
+
+Install the [Windows plugin](../plugins/README.md#windows) and enable window access. Search for **Window Management** in the launcher or in **Settings → Shortcuts**. Assign shortcuts there or add the following tab-separated examples to `bindings.tsv` and press Cmd+R.
+
+```tsv
+plugin:windows:left-half		ctrl+shift+cmd+left
+plugin:windows:right-half		ctrl+shift+cmd+right
+plugin:windows:center-half		ctrl+shift+cmd+down
+plugin:windows:maximize		ctrl+shift+cmd+up
+```
+
+Bloodcast still reads old `window:` targets for shortcuts, favorites and ranking. Open **Settings → Plugins → Windows** to adjust the gap or turn off cycling.
+
+Left Half, Right Half and Center Half cycle through half, one third and two thirds of the available width. On a portrait screen, Center Half changes the height instead. Maximize fills the usable area without entering full screen. The monitor containing the largest part of the window wins.
+
+Restore Window (`plugin:windows:restore`) returns the window to its position before the first layout. A manual change of more than two points or a change of work area starts a new sequence. Bloodcast remembers up to 32 windows until it quits.
+
+Allow Bloodcast in **System Settings → Privacy & Security → Accessibility**. Window commands use the focused window of the app you came from. Full-screen, minimized and fixed-size windows are excluded. Apps can impose a minimum size.
+
+## Local plugins
+
+Open **Settings → Plugins** and choose an enabled plugin. Bloodcast shows the controls the plugin declares. To choose several values, search for each one and select it. The order of selection sets the order of the list. Click **Done**, then **Save**. Switching plugins keeps unsaved edits separate. **Reset to Defaults…** asks for a second click and affects only the selected plugin.
+
+Each plugin reads its own `~/.bloodcast/plugin-data/<id>/settings.json`. If you change the file outside Bloodcast, press **Cmd+R** to reload it. Reload discards unsaved edits across all plugins. Bloodcast refuses to overwrite an unreadable or externally changed file.
+
+In **Settings → Shortcuts**, click **Use** to accept a suggested alias or shortcut. Suggestions only fill empty fields. If either value conflicts with an existing assignment, Bloodcast leaves both fields unchanged. You can also type an alias or record your own shortcut.
+
+The optional [currency plugin](../plugins/README.md) converts amounts directly in Search. Type `200 uah` for favorites, `200 uah in` for the list, or `200 uah in eur` for one currency. Press Return to copy the number. The plugin downloads one USD rate table and calculates locally. [Rates By Exchange Rate API](https://www.exchangerate-api.com).
+
+Follow the [Spotify installation guide](../plugins/README.md) to review and enable commands. After Cmd+R, find the commands in Settings → Shortcuts. A plugin command keeps its alias when its title changes. Its target in `bindings.tsv` looks like `plugin:spotify:toggle`. Search results show aliases and registered shortcuts beside the title.
+
+Plugins run as your user and can use files and the network. Enable only code you trust. Approve automatic track updates separately.
+
 ## Menu bar
 
 The bolt in the menu bar opens Bloodcast, a view or Settings. It can also pause the clipboard history, and is dimmed while it does. Hide it in Settings, General.
@@ -79,7 +112,7 @@ A `shell` line runs in `zsh` from your home folder. The row shows the command be
 In `bindings.tsv`, either the alias or the shortcut can be empty. The name after `cmd:` is the one in `commands.tsv`:
 
 ```
-app:/Applications/Discord.app	dc	
+app:/Applications/Discord.app	dc
 cmd:Play or Pause	sp	ctrl+option+p
 view:clipboard	cb	cmd+shift+v
 ```
@@ -90,7 +123,7 @@ When a newer version is out, a pill at the bottom left of the palette says so. C
 
 ## Privacy
 
-Bloodcast goes online for one thing: it asks GitHub for the number of the latest release, when it starts and then once a day, or hourly until it gets an answer. GitHub sees your IP address, as with any visit, and Bloodcast sends nothing else about you. Turn it off in Settings, About. What you copy stays in memory and is never written to disk. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit.
+Bloodcast asks GitHub for the number of the latest release, when it starts and then once a day, or hourly until it gets an answer. GitHub sees your IP address, as with any visit, and Bloodcast sends nothing else about you. Turn it off in Settings, About. This setting does not control network requests from plugins you enable. What you copy stays in memory and is never written to disk. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit.
 
 ## If something doesn't work
 
@@ -100,6 +133,6 @@ Bloodcast goes online for one thing: it asks GitHub for the number of the latest
 
 ## Limits
 
-- No file search and no currency conversion.
+- No file search.
 - Lock Screen uses a private macOS call, because there is no public one.
 - Apple silicon only.
