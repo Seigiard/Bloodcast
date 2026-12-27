@@ -2,7 +2,7 @@ name: Check
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
 
 # Pull requests run a stranger's code. This token can only read what is public anyway.
@@ -26,12 +26,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Get Blood
         run: ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood check
       - run: blood lint
       - run: blood test
+      - run: python3 -B benchmarks/test_compare.py
       - name: Check plugin approvals, settings and commands
         run: |
           ./tests/plugins/run.sh
@@ -48,7 +50,47 @@ jobs:
           "$RUNNER_TEMP/window-tests"
       - run: ./scripts/make-app.sh
       - name: Check the minimum macOS version of the app and executable
+        shell: bash
         run: |
           app=dist/Bloodcast.app/Contents
           plutil -extract LSMinimumSystemVersion raw "$app/Info.plist" | grep -Fx 15.0
           xcrun vtool -show-build "$app/MacOS/bloodcast" | grep -E '^[[:space:]]*minos 15\.0$'
+      - name: Package the fork
+        if: matrix.os == 'macos-26' && github.event_name == 'push' && github.ref == 'refs/heads/next'
+        run: ditto -c -k --keepParent dist/Bloodcast.app dist/Bloodcast-next.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'macos-26' && github.event_name == 'push' && github.ref == 'refs/heads/next'
+        with:
+          name: Bloodcast-next
+          path: dist/Bloodcast-next.zip
+          if-no-files-found: error
+      - name: Measure the fork against the common upstream revision
+        if: matrix.os == 'macos-26' && (github.ref == 'refs/heads/next' || github.base_ref == 'next')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BUDGET: ${{ vars.BLOODCAST_MAX_INCREASE_PCT }}
+        run: |
+          set -eo pipefail
+          mkdir -p dist/metrics
+          control=$(git merge-base origin/main HEAD)
+          python3 -B benchmarks/size.py --upstream "$control" > dist/metrics/size.json
+          cat dist/metrics/size.json
+          if ! system_profiler SPDisplaysDataType | grep -i 'Metal Support:'; then
+            echo "::notice::No Metal display reported. Only bundle sizes are available."
+            exit 0
+          fi
+          make test-ui
+          python3 -B benchmarks/run.py --upstream "$control" > dist/metrics/current.json
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            echo "::notice::Initial branch push has no prior baseline."
+            exit 0
+          fi
+          python3 -B benchmarks/run.py --upstream "$control" --fork "$BASE" > dist/metrics/base.json
+          args=()
+          if [[ -n "$BUDGET" ]]; then args+=(--max-increase-pct "$BUDGET"); fi
+          python3 benchmarks/compare.py dist/metrics/{base,current}.json "${args[@]}" | tee dist/metrics/comparison.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.os == 'macos-26' && (github.ref == 'refs/heads/next' || github.base_ref == 'next')
+        with:
+          name: fork-measurements
+          path: dist/metrics/
