@@ -91,6 +91,7 @@ pub fn parse_bindings(text: str, s: State, mut problems: Vec<str>) -> Vec<Bindin
             continue
         }
         if b.target.starts_with("plugin:") && s.plugin_commands.find_index(|c| c.key == b.target) is .None {
+            if inactive_binding(s, b.target) { continue }
             problems.push("$BINDINGS_FILE line $number has an unknown or ambiguous target")
             continue
         }

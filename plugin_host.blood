@@ -3,6 +3,8 @@ namespace bloodcast
 extern service PluginHost {
     fn preferences_load(mut bytes: [u8]) -> u64 = "bloodcast_preferences_load"
     fn preferences_save(data: [u8]) -> u64 = "bloodcast_preferences_save"
+    fn plugins_inventory(mut out: [u8]) -> u64 = "bloodcast_plugins_inventory"
+    fn plugins_switch(key: [u8], enabled: u64) -> u64 = "bloodcast_plugins_switch"
     fn plugins_load(home: [u8], mut out: [u8]) -> u64 = "bloodcast_plugins_load"
     fn plugins_invoke(key: [u8]) -> u64 = "bloodcast_plugins_invoke"
     fn plugins_query(text: [u8], mut out: [u8]) -> u64 = "bloodcast_plugins_query"
@@ -90,6 +92,8 @@ fn load_plugins(mut s: State, mut bytes: Vec<u8>) needs { PluginHost, std.sys.En
     let n = PluginHost.plugins_load(home_dir(), mut bytes)
     let catalog = std.text.from_utf8_slice(bytes.view_of()[0u64..n]) ?? "!Could not read the plugin list"
     plugin_catalog(mut s, catalog)
+    let size = PluginHost.plugins_inventory(mut bytes)
+    read_inventory(mut s, std.text.from_utf8_slice(bytes.view_of()[0u64..size]) ?? "!Could not read installed plugins")
     s.preference_request = .None
     read_preferences(mut s)
 }

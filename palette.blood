@@ -186,6 +186,8 @@ pub struct State {
     pub scroll_push: bool = false
     pub apps: Vec<AppEntry> = []
     pub commands: Vec<CommandEntry> = []
+    pub installed: Vec<InstalledPlugin> = []
+    pub plugin_switch_request: Option<(str, bool)> = .None
     pub plugin_prefs: Vec<PluginPref> = []
     pub preference_errors: Vec<str> = []
     pub preference_request: Option<(str, bool)> = .None

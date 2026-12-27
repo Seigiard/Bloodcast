@@ -30,6 +30,10 @@ check_list paused
 "$tmp/manager" "$tmp" off
 "$tmp/plugin" resume sample
 check_list enabled
+if "$tmp/plugin" pause plugin:sample:missing 2>/dev/null; then exit 1; fi
+"$tmp/plugin" pause plugin:sample:fire
+"$tmp/plugin" resume plugin:sample:fire
+"$tmp/manager" "$tmp" switches
 "$tmp/manager" "$tmp" manual
 events="$tmp/.bloodcast/plugin-data/sample/events"
 printf 'fire\nreport\nfire\nbad\n' > "$tmp/expected"

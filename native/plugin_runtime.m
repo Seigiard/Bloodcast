@@ -196,6 +196,11 @@ static void bc_start(BCPlugin *plugin, NSString *entry, BCDecoration *read, BCSe
         bc_wake();
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        NSString *key = [NSString stringWithFormat:@"plugin:%@:%@",plugin.name,entry];
+        if (!query && !read && bc_paused(plugin.root,key)) {
+            dispatch_async(dispatch_get_main_queue(), ^{ finish(nil,@"Command disabled. Reload with Cmd+R."); });
+            return;
+        }
         if (!bc_still_approved(plugin)) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!cancelled() && [bc_plugins containsObject:plugin]) {
@@ -265,7 +270,7 @@ BCPluginStart bloodcast_plugins_invoke(const uint8_t *key,size_t n) {
     if (parts.count > 2) return BCStartInvalidArgument;
     BCPlugin *p = bc_commands[command];
     if (!p) return BCStartUnknown;
-    if (p.disabled) return BCStartDisabled;
+    if (p.disabled || bc_paused(p.root,command) || bc_paused(p.root,p.name)) return BCStartDisabled;
     if (p.queue.count >= 4) return BCStartBusy;
     NSString *entry = [command componentsSeparatedByString:@":"].lastObject;
     NSMutableDictionary *job = [@{@"entry":entry} mutableCopy];
@@ -362,7 +367,19 @@ uint64_t bloodcast_plugins_load(const uint8_t *home,size_t n,uint8_t *out,size_t
         NSString *dir = item[@"dir"];
         NSDictionary *m = item[@"manifest"];
         [bc_inventory appendFormat:@"package\t%@\t%@\n",name,state];
+        NSMutableArray *commands = [NSMutableArray array];
+        for (NSDictionary *cmd in m[@"commands"]) {
+            NSString *key = [NSString stringWithFormat:@"plugin:%@:%@",name,cmd[@"id"]];
+            BOOL enabled = !bc_paused(root,key);
+            [bc_inventory appendFormat:@"command\t%@\t%@\t%d\n",key,cmd[@"title"],enabled];
+            if (enabled) [commands addObject:cmd];
+        }
         if (!approval.length || [state isEqual:@"paused"]) continue;
+        if (m[@"commands"]) {
+            NSMutableDictionary *filtered = [m mutableCopy];
+            filtered[@"commands"] = commands;
+            m = filtered;
+        }
         if (![state isEqual:@"enabled"]) {
             if ([catalog lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+128 <= cap)
                 [catalog appendFormat:@"!Review changed or invalid plugin %@\n",name];
