@@ -722,7 +722,10 @@ static void forget_shown(void) { g_settings.last = nil; }
 }
 
 - (NSView *)about:(NSArray<NSString *> *)h {
-    NSImageView *icon = [NSImageView imageViewWithImage:NSApp.applicationIconImage];
+    // Not applicationIconImage, which can hold up the window for minutes when macOS is slow to make it.
+    NSImageView *icon = [NSImageView new];
+    __weak NSImageView *later = icon;
+    bloodcast_file_icon(NSBundle.mainBundle.bundlePath, 80, self.window.backingScaleFactor ?: 2.0, ^(NSImage *i) { later.image = i; });
     [icon.widthAnchor constraintEqualToConstant:80].active = YES;
     [icon.heightAnchor constraintEqualToConstant:80].active = YES;
     icon.accessibilityElement = NO;

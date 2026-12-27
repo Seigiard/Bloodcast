@@ -136,6 +136,8 @@ fn step_delay(c: SelfCheck, headless: bool) -> u64 {
     if headless && c.step != 10u64 && c.step != 51u64 { 60000000u64 } else { STEP_NS }
 }
 
+priv fn shows_picture(s: State) -> bool { !(s.art.find(look_art(s, s.results[0])) == ui.ImageId.none()) }
+
 /// Run the next step once its wait has passed: check what the last input did, then post another.
 fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio } {
     let now = std.sys.Clock.now()
@@ -149,7 +151,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
     let there = match c.step {
         49 => Native.form_state() == 31u64
         50 => p.visible
-        51 => s.results.len() > 0u64 && !(s.art.find(look_art(s, s.results[0])) == ui.ImageId.none())
+        51 => s.results.len() > 0u64 && shows_picture(s)
         _ => true
     }
     if !there && now < c.due + 5000000000u64 { return }
@@ -421,7 +423,14 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             s.dirty = true
         }
         51 => {
-            expect(mut c, "Files shows what was found, with facts and a picture", s.results.len() == 4u64 && s.look.facts.len() > 3u64 && !(s.art.find(look_art(s, s.results[0])) == ui.ImageId.none()))
+            // Making pictures and icons is up to macOS, which can fail or take minutes over it. The icon stands in
+            // for the picture, and while there is neither, one has to be on its way.
+            let large = large_art(s.results[0])
+            let icon = !(s.art.find(large) == ui.ImageId.none())
+            let room = Vec.filled<u8>(262144u64, 0u8)
+            let coming = !icon && Native.draw_icon(0u64, large.size, large.pt, Native.scale(0u64), large.ink, large.name, mut room) == ICON_LATER
+            if !shows_picture(s) { std.sys.Stdio.eprintln("[verify] note: macOS made no picture of the file (its icon is there: $icon, or on its way: $coming)") }
+            expect(mut c, "Files shows what was found, with facts and a picture or an icon", s.results.len() == 4u64 && s.look.facts.len() > 3u64 && (shows_picture(s) || icon || coming))
             save_palette(mut c, s, p, "23-files")
             update(mut s, .OpenFilter)
             s.dirty = true

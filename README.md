@@ -8,7 +8,7 @@ A small macOS launcher written in [Blood](https://github.com/anomalyco/blood), w
 
 ## Install
 
-Download the zip from [Releases](https://github.com/ChloeVPin/Bloodcast/releases/latest), open it and move Bloodcast to Applications. It needs macOS 15 or later, on Apple silicon or Intel, and macOS 26 for Liquid Glass.
+Download the zip from [Releases](https://github.com/ChloeVPin/Bloodcast/releases/latest), open it and move Bloodcast to Applications. It needs macOS 15 or later, on Apple silicon, and macOS 26 for Liquid Glass. An Intel version is being tested.
 
 Or use [Homebrew](https://brew.sh), which gets the same zip:
 
