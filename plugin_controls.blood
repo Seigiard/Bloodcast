@@ -1,0 +1,230 @@
+namespace bloodcast
+
+@derive(Eq)
+pub enum PluginPicker {
+    Providers
+    Field(str, str)
+    Problems
+}
+
+pub struct PluginEditor {
+    pub provider: str = ""
+    pub chooser: Option<PluginPicker> = Option.None
+    pub filter: str = ""
+    pub reset_for: str = ""
+}
+
+@derive(Eq)
+pub enum PluginControl {
+    Show(PluginPicker)
+    Filter(str)
+    ChooseProvider(str)
+    Edit(str, str, str)
+    Pick(str, str, str)
+    Done
+    Save(str)
+    Reset(str)
+}
+
+priv fn selected_plugin(s: State) -> str {
+    let name = s.pane.plugins.provider
+    if s.plugin_prefs.find_index(|f| f.provider == name) is .Some(_) { return name.clone() }
+    if s.plugin_prefs.len() > 0u64 { s.plugin_prefs[0].provider.clone() } else { "" }
+}
+
+priv fn picked_values(value: str) -> Vec<str> {
+    if value.len() == 0u64 { [] } else { value.split("|") }
+}
+
+fn update_plugin_editor(mut s: State, move msg: PluginControl) {
+    let asked = s.pane.plugins.reset_for.clone()
+    s.pane.plugins.reset_for = ""
+    match move msg {
+        .Show(what) => {
+            s.pane.plugins.chooser = .Some(what)
+            s.pane.plugins.filter = ""
+        }
+        .Filter(text) => s.pane.plugins.filter = text,
+        .ChooseProvider(name) => {
+            s.pane.plugins.provider = name
+            s.pane.plugins.chooser = .None
+        }
+        .Edit(provider, id, value) => edit_preference(mut s, provider, id, value),
+        .Pick(provider, id, option) => {
+            let .Some(i) = s.plugin_prefs.find_index(|f| f.provider == provider && f.id == id) else { return }
+            if !s.plugin_prefs[i].options.contains(option) { return }
+            if s.plugin_prefs[i].kind == "multiselect" {
+                let values = picked_values(s.plugin_prefs[i].value)
+                if values.contains(option) { values.retain(|v| v != option) } else { values.push(option) }
+                edit_preference(mut s, provider, id, std.text.join(values, "|"))
+            } else {
+                edit_preference(mut s, provider, id, option)
+                s.pane.plugins.chooser = .None
+            }
+        }
+        .Done => s.pane.plugins.chooser = .None,
+        .Save(provider) => request_preferences(mut s, provider, false),
+        .Reset(provider) => {
+            if asked == provider { request_preferences(mut s, provider, true) }
+            else { s.pane.plugins.reset_for = provider }
+        }
+    }
+}
+
+priv fn plugin_title(provider: str) -> str {
+    if provider.len() == 0u64 { return "" }
+    "${std.text.ascii_upper_str(provider[0u64..1u64].clone())}${provider[1u64..].clone()}"
+}
+
+priv fn picker_button(mut v: ui.View<Msg>, st: PaneStyles, s: State, label: str, width: f32, move picker: PluginPicker) {
+    v.row("choose", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 6.0, style: st.button }) { mut v =>
+        v.on_click(.Pane(.Plugins(.Show(move picker))))
+        v.text("label", fit(mut v, label, ui.Font.sized(13.0, ui.FACE_REGULAR), width - 38.0), st.button_text)
+        v.image_styled("arrows", ui.Size { w: 12.0, h: 12.0 }, s.pane_art.find(choose_art()), ui.StyleId.none())
+    }
+}
+
+priv fn plugin_field(mut v: ui.View<Msg>, st: PaneStyles, s: State, f: PluginPref, first: bool) {
+    let provider = f.provider.clone()
+    let id = f.id.clone()
+    let number = f.kind == "number"
+    let many = f.kind == "multiselect"
+    let width: f32 = if number { 100.0 } else if f.kind == "boolean" { 36.0 } else { 216.0 }
+    let title = fit(mut v, f.title, ui.Font.sized(13.0, ui.FACE_REGULAR), CARD_W - width - 34.0)
+    let sub = if number { "${f.low} – ${f.high}" } else { "" }
+    setting_row(mut v, st, id, first, title, sub) { mut v =>
+        if f.kind == "boolean" {
+            let on = f.value == "true"
+            toggle(mut v, s.pane.accent, on, .Plugins(.Edit(provider.clone(), id.clone(), if on { "false" } else { "true" })))
+        } else if f.kind == "select" || many {
+            let label = if !many { f.value.clone() } else if f.value.len() == 0u64 { "None" } else { std.text.join(picked_values(f.value), ", ") }
+            picker_button(mut v, st, s, label, width, .Field(provider.clone(), id.clone()))
+        } else {
+            text_box(mut v, s, "value", if number { "Number" } else { "Text" }, f.value, width, 24.0,
+                |move t| .Pane(.Plugins(.Edit(provider.clone(), id.clone(), move t))))
+        }
+    }
+}
+
+priv fn plugin_form(mut v: ui.View<Msg>, st: PaneStyles, s: State, provider: str) {
+    let errors = s.preference_errors.len()
+    let dirty = preferences_dirty(s, provider)
+    v.row("plugin", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        picker_button(mut v, st, s, plugin_title(provider), 274.0, .Providers)
+        v.space()
+        if errors > 0u64 { push_button(mut v, st, "errors", "View ${count_of(errors, "error")}", true, .Plugins(.Show(.Problems))) }
+    }
+    let room = PANE_H - TITLE_H - PANE_PAD - 76.0
+    let height: f32 = -1.0
+    for f in s.plugin_prefs {
+        if f.provider == provider { height += if f.kind == "number" { 53.0 } else { 41.0 } }
+    }
+    card(mut v, "form") { mut v =>
+        v.scroll(provider, ui.Box { w: .Fill, h: .Fixed { pt: if height < room { height } else { room } } }) { mut v =>
+            let first = true
+            for f in s.plugin_prefs {
+                if f.provider != provider { continue }
+                plugin_field(mut v, st, s, f, first)
+                first = false
+            }
+        }
+    }
+    let reset = s.pane.plugins.reset_for == provider
+    v.row("actions", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 10.0 }) { mut v =>
+        push_button(mut v, st, "reset", if reset { "Click Again to Reset" } else { "Reset to Defaults…" }, reset, .Plugins(.Reset(provider.clone())))
+        v.space()
+        if dirty { v.text("dirty", "Unsaved changes", st.sub) }
+        v.row("save", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, style: if dirty { st.key } else { st.button } }) { mut v =>
+            if dirty { v.on_click(.Pane(.Plugins(.Save(provider.clone())))) }
+            v.text("label", "Save", if dirty { st.key_text } else { st.sub })
+        }
+    }
+}
+
+priv fn plugin_problems(mut v: ui.View<Msg>, st: PaneStyles, s: State) {
+    v.row("errors", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        v.text("title", "Could not load plugin settings", st.danger_text)
+        v.space()
+        if s.plugin_prefs.len() > 0u64 { push_button(mut v, st, "back", "Done", false, .Plugins(.Done)) }
+    }
+    card(mut v, "problems") { mut v =>
+        v.scroll("errors", ui.Box { w: .Fill, h: .Fixed { pt: PANE_H - TITLE_H - PANE_PAD - 38.0 } }) { mut v =>
+            for i in 0..s.preference_errors.len() {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.text("error", fit(mut v, s.preference_errors[i], ui.Font.sized(13.0, ui.FACE_REGULAR), CARD_W - 24.0), st.title)
+                }
+            }
+        }
+    }
+}
+
+priv fn plugin_choices(mut v: ui.View<Msg>, st: PaneStyles, s: State, title: str, options: Vec<str>, picked: Vec<str>, provider: str, id: str, many: bool) {
+    let filter = plain(s.pane.plugins.filter.trim())
+    v.row("choices", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("title", fit(mut v, title, ui.Font.sized(13.0, ui.FACE_REGULAR), CARD_W - 176.0), st.title)
+        v.space()
+        if many { v.text("count", "${picked.len()} selected", st.sub) }
+        push_button(mut v, st, "done", "Done", false, .Plugins(.Done))
+    }
+    text_box(mut v, s, "filter", "Search…", s.pane.plugins.filter, CARD_W, 30.0, |move t| .Pane(.Plugins(.Filter(move t))))
+    let hover = v.style(ui.Style { hover_bg: .Some(white(0.055)), pressed_bg: .Some(white(0.085)) })
+    card(mut v, "picker") { mut v =>
+        v.scroll("options_${provider}_${id}_$filter", ui.Box { w: .Fill, h: .Fixed { pt: PANE_H - TITLE_H - PANE_PAD - 78.0 } }) { mut v =>
+            let found = false
+            for i in 0..options.len() {
+                let option = options[i].clone()
+                if find_ci(filter, plain(option), 0u64) is .None { continue }
+                found = true
+                let on = picked.contains(option)
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: hover }) { mut v =>
+                    let label = if id.len() == 0u64 { plugin_title(option) } else { option.clone() }
+                    let action = if id.len() == 0u64 { PluginControl.ChooseProvider(option.clone()) } else { PluginControl.Pick(provider.clone(), id.clone(), option.clone()) }
+                    v.on_click(.Pane(.Plugins(move action)))
+                    if many { v.describe_switch(on) }
+                    v.text("name", fit(mut v, label, ui.Font.sized(13.0, ui.FACE_REGULAR), CARD_W - 60.0), st.title)
+                    if on { v.text("check", "✓", st.key_text) }
+                }
+            }
+            if !found { v.text("empty", "No matches", st.sub) }
+        }
+    }
+}
+
+fn plugins_page(mut v: ui.View<Msg>, st: PaneStyles, s: State) {
+    if s.plugin_prefs.len() == 0u64 {
+        if s.preference_errors.len() > 0u64 { plugin_problems(mut v, st, s) }
+        else {
+            v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: PANE_H - TITLE_H - PANE_PAD }, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                v.text("title", "No enabled plugins have settings.", st.title)
+                v.text("hint", "Enable a plugin with settings, then reload Bloodcast.", st.sub)
+                push_button(mut v, st, "reload", "Reload", false, .Do(.Reload))
+            }
+        }
+        return
+    }
+    let provider = selected_plugin(s)
+    if s.pane.plugins.chooser is .Some(picker) {
+        match picker {
+            .Problems => {
+                if s.preference_errors.len() > 0u64 {
+                    plugin_problems(mut v, st, s)
+                    return
+                }
+            }
+            .Providers => {
+                let names: Vec<str> = []
+                for f in s.plugin_prefs { if !names.contains(f.provider) { names.push(f.provider.clone()) } }
+                plugin_choices(mut v, st, s, "Choose a plugin", names, [provider.clone()], "", "", false)
+                return
+            }
+            .Field(name, id) => {
+                for f in s.plugin_prefs {
+                    if name != provider || f.provider != name || f.id != id { continue }
+                    plugin_choices(mut v, st, s, f.title, f.options, picked_values(f.value), name, id, f.kind == "multiselect")
+                    return
+                }
+            }
+        }
+    }
+    plugin_form(mut v, st, s, provider)
+}

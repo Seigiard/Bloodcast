@@ -1,0 +1,130 @@
+namespace bloodcast
+
+pub struct PluginPref {
+    pub provider: str
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub value: str
+    pub saved: str
+    pub initial: str = ""
+    pub low: str = ""
+    pub high: str = ""
+    pub options: Vec<str> = []
+}
+
+fn preference_catalog(mut s: State, text: str) {
+    s.plugin_prefs.clear()
+    s.preference_errors.clear()
+    s.suggestions.clear()
+    for line in text.lines() {
+        if line.starts_with("!") {
+            s.preference_errors.push(line[1u64..].clone())
+            continue
+        }
+        let parts = line.split("\t")
+        if parts.len() == 4u64 && parts[0] == "@suggest" {
+            if s.plugin_commands.find_index(|c| c.key == parts[1]) is .None { continue }
+            let keys = if parse_hotkey(parts[3]) is .Some(_) { parts[3].clone() } else { "" }
+            s.suggestions.push(Binding { target: parts[1].clone(), alias: alias_of(parts[2]), shortcut: keys })
+            continue
+        }
+        if parts.len() != 9u64 { continue }
+        let f = PluginPref {
+            provider: parts[0].clone(), id: parts[1].clone(), kind: parts[2].clone(), title: parts[3].clone()
+            value: parts[4].clone(), saved: parts[4].clone(), low: parts[5].clone(), high: parts[6].clone(), initial: parts[8].clone()
+        }
+        if parts[7].len() > 0u64 { f.options = parts[7].split("|") }
+        s.plugin_prefs.push(move f)
+    }
+}
+
+fn edit_preference(mut s: State, provider: str, id: str, value: str) {
+    for f in mut s.plugin_prefs {
+        if f.provider == provider && f.id == id { f.value = value.clone() }
+    }
+}
+
+fn preferences_dirty(s: State, provider: str) -> bool {
+    s.plugin_prefs.find_index(|f| f.provider == provider && f.value != f.saved) is .Some(_)
+}
+
+fn request_preferences(mut s: State, provider: str, reset: bool) {
+    if !reset {
+        for f in s.plugin_prefs {
+            if f.provider != provider { continue }
+            if f.value.contains("\t") || f.value.contains("\n") || f.value.contains("\r") {
+                pane_note(mut s, "Use a single line for ${f.title}", true)
+                return
+            }
+            if f.kind == "number" {
+                let n = std.num.parse_i64(f.value) ?? -2147483649
+                if n < (std.num.parse_i64(f.low) ?? 0) || n > (std.num.parse_i64(f.high) ?? 0) {
+                    pane_note(mut s, "Enter a whole number from ${f.low} to ${f.high} for ${f.title}", true)
+                    return
+                }
+            }
+        }
+    }
+    s.preference_request = .Some((provider.clone(), reset))
+}
+
+fn preferences_saved(mut s: State, provider: str, reset: bool) {
+    for f in mut s.plugin_prefs {
+        if f.provider != provider { continue }
+        if reset { f.value = f.initial.clone() }
+        f.saved = f.value.clone()
+    }
+    reset_plugin_query(mut s)
+    rebuild(mut s)
+    pane_note(mut s, if reset { "Defaults restored" } else { "Settings saved" }, false)
+}
+
+priv fn available_suggestion(s: State, target: str) -> Binding {
+    let result = Binding { target: target.clone() }
+    for b in s.suggestions {
+        if b.target != target { continue }
+        result.alias = b.alias.clone()
+        result.shortcut = b.shortcut.clone()
+        for old in s.bindings {
+            if old.target != target { continue }
+            if old.alias.len() > 0u64 { result.alias = "" }
+            if old.shortcut.len() > 0u64 { result.shortcut = "" }
+        }
+        break
+    }
+    result
+}
+
+fn suggestion_label(s: State, target: str) -> str {
+    let b = available_suggestion(s, target)
+    if b.shortcut.len() == 0u64 { return b.alias.clone() }
+    let caps = std.text.join(hotkey_caps(b.shortcut), "")
+    if b.alias.len() == 0u64 { caps } else { "${b.alias} · $caps" }
+}
+
+fn has_suggestion(s: State, target: str) -> bool { suggestion_label(s, target).len() > 0u64 }
+
+fn accept_suggestion(mut s: State, target: str) {
+    let b = available_suggestion(s, target)
+    if alias_owner(s, b.alias, target) is .Some(i) {
+        let owner = target_name(s, s.bindings[i].target)
+        pane_note(mut s, "“${b.alias}” already finds $owner", true)
+        return
+    }
+    if b.shortcut.len() > 0u64 {
+        let conflict = shortcut_conflict(s, target, b.shortcut)
+        if conflict.len() > 0u64 {
+            pane_note(mut s, conflict, true)
+            return
+        }
+        // Commit both parts only after the normal recorder has checked conflicts with macOS.
+        s.pane.record_for = target.clone()
+        s.pane.try_hotkey = b.shortcut.clone()
+        s.suggested_alias = b.alias.clone()
+    } else if b.alias.len() > 0u64 {
+        set_binding(mut s, target, .Alias, b.alias)
+        rebuild(mut s)
+        pane_note(mut s, "Alias saved", false)
+    }
+}

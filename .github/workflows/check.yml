@@ -32,6 +32,15 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
+      - name: Check plugin approvals, settings and commands
+        run: |
+          ./tests/plugins/run.sh
+      - name: Check window geometry and restore history
+        run: |
+          clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \
+            -framework ServiceManagement -framework UniformTypeIdentifiers \
+            native/windows_tests.m -o "$RUNNER_TEMP/window-tests"
+          "$RUNNER_TEMP/window-tests"
       - run: ./scripts/make-app.sh
       - name: Check the minimum macOS version of the app and executable
         run: |

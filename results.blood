@@ -36,6 +36,9 @@ pub enum Action {
     /// Have macOS ask the user to allow pasting.
     AllowPaste
     RunShell(Shell)
+    Plugin(str, str)
+    SendSelection
+    ReplaceSelection
     /// Show a file in Finder.
     Reveal(str)
     /// Ask a running app, given by its bundle path, to quit.
@@ -98,12 +101,13 @@ priv fn folder_end(path: str) -> u64 {
 
 /// The query, ready to match, and the habits that lift a result.
 priv struct Search {
-    q: str
-    heats: Map<str, f64>
+    q: str = ""
+    exact_key: str = ""
+    heats: Map<str, f64> = Map.new<str, f64>()
     /// Nothing matched as typed: look for names that differ by one letter.
     guess: bool = false
     /// The user's own short names, by the key of what they stand for.
-    aliases: Map<str, str>
+    aliases: Map<str, str> = Map.new<str, str>()
 }
 
 /// An alias typed in full comes before everything, a sum included.
@@ -111,7 +115,7 @@ priv const ALIAS_SCORE: i64 = 3000
 
 /// Get `query` ready to match.
 priv fn search_for(s: State, query: str) -> Search {
-    let f = Search { q: plain(query.trim()), heats: Map.new<str, f64>(), aliases: Map.new<str, str>() }
+    let f = Search { q: plain(query.trim()) }
     for h in s.habits { f.heats.insert(h.key.clone(), h.heat_at(s.now)) }
     for b in s.bindings { if b.alias.len() > 0u64 { f.aliases.insert(b.target.clone(), plain(b.alias)) } }
     f
@@ -127,6 +131,7 @@ priv fn alias_score(f: Search, key: str) -> i64 {
 
 /// How well `title` fits, or `also`, which counts for less.
 priv fn fit_score(f: Search, title: str, also: str) -> i64 {
+    if f.q.len() == 0u64 { return 0 }
     if f.guess { return guess_score(f.q, plain(title)) }
     best_score(f.q, title, also)
 }
@@ -134,6 +139,7 @@ priv fn fit_score(f: Search, title: str, also: str) -> i64 {
 /// The score of a result that belongs in the list, or `None`. Everything belongs to an empty query.
 /// Habits lift a match by a little.
 priv fn rank(f: Search, sc: i64, bias: i64, key: str) -> Option<i64> {
+    if f.exact_key.len() > 0u64 && key != f.exact_key { return .None }
     if f.q.len() == 0u64 { return .Some(0) }
     let short = alias_score(f, key)
     if short == ALIAS_SCORE { return .Some(short) }
@@ -151,6 +157,7 @@ priv fn add(mut out: Vec<ResultItem>, move item: ResultItem) {
 
 /// The better of an app's shown name and its file name.
 priv fn app_score(f: Search, app: AppEntry) -> i64 {
+    if f.q.len() == 0u64 { return 0 }
     let shown = if f.guess { guess_score(f.q, plain(app.name)) } else { score_plain(f.q, plain(app.name)) }
     if app.file.len() == 0u64 || shown >= 1000 { return shown }
     let file = if f.guess { guess_score(f.q, plain(app.file)) } else { score_plain(f.q, plain(app.file)) }
@@ -181,6 +188,19 @@ priv fn add_commands(mut out: Vec<ResultItem>, s: State, f: Search) {
             action: if shell { .RunShell(Shell { name: c.name.clone(), command: c.value.clone(), users: true }) } else { .Open(open_target(c.value, s.home)) }
             score, key, section: "Commands"
         })
+    }
+    for c in s.plugin_commands {
+        let .Some(score) = rank(f, fit_score(f, c.title, c.provider), -10, c.key) else { continue }
+        add(mut out, plugin_item(c, score, ""))
+    }
+}
+
+priv fn plugin_item(c: PluginCommand, score: i64, number: str) -> ResultItem {
+    ResultItem {
+        kind: .Command, title: if number.len() > 0u64 { "${c.title} · $number" } else { c.title.clone() }
+        note: c.provider.clone(), payload: c.icon.clone()
+        action: .Plugin(c.key.clone(), number.clone()), confirm: c.confirm
+        score, key: c.key.clone(), section: "Commands"
     }
 }
 
@@ -267,6 +287,14 @@ priv fn add_fallbacks(mut out: Vec<ResultItem>, s: State, q: str) {
     }
 }
 
+/// The plugin matcher runs after input. A miss only needs the web links, not another full search.
+fn restore_fallbacks(mut s: State) {
+    let extra: Vec<ResultItem> = []
+    add_fallbacks(mut extra, s, s.query.trim())
+    for item in extra { add(mut s.results, item.clone()) }
+    s.dirty = true
+}
+
 /// For the empty list: favorites first in the user's order, then up to five suggestions, then
 /// everything else in its own section. No item appears twice. Bloodcast's own views fill the free
 /// places among the suggestions, so that they are found without knowing about them.
@@ -321,18 +349,36 @@ pub fn targets(s: State, query: str) -> Vec<ResultItem> {
 
 /// What `key` stands for, if it is there.
 pub fn find_target(s: State, key: str) -> Option<ResultItem> {
-    let all = targets(s, "")
-    let .Some(at) = all.find_index(|r| r.key == key) else { return .None }
-    all.get_cloned(at)
+    if key.len() == 0u64 { return .None }
+    let matches: Vec<ResultItem> = []
+    add_all(mut matches, s, Search { exact_key: key.clone() }, true)
+    matches.get_cloned(0u64)
 }
 
 /// Add what the alias `typed` stands for when the settings leave its kind out of the search: whoever gave it
 /// an alias wants it found.
 priv fn add_aliased(mut out: Vec<ResultItem>, s: State, typed: str) {
-    let .Some(at) = s.bindings.find_index(|b| b.alias.len() > 0u64 && same_alias(b.alias, typed)) else { return }
+    let .Some(at) = s.bindings.find_index(|b| b.alias.len() > 0u64 && same_alias(b.alias, typed)) else {
+        let parts = typed.split(" ")
+        if parts.len() != 2u64 || parts[1].len() == 0u64 || parts[1].len() > 9u64 { return }
+        for i in 0..parts[1].len() {
+            let digit = parts[1].byte(i)
+            if digit < 48u8 || digit > 57u8 { return }
+        }
+        let .Some(owner) = s.bindings.find_index(|b| b.alias.len() > 0u64 && same_alias(b.alias, parts[0])) else { return }
+        let key = s.bindings[owner].target.clone()
+        let .Some(index) = s.plugin_commands.find_index(|c| c.key == key && c.number_argument) else { return }
+        out.retain(|r| r.key != key)
+        add(mut out, plugin_item(s.plugin_commands[index], ALIAS_SCORE, parts[1]))
+        return
+    }
     let key = s.bindings[at].target.clone()
     if out.find_index(|r| r.key == key) is .Some(_) { return }
-    for item in targets(s, typed) { if item.key == key { add(mut out, item.clone()) } }
+    if find_target(s, key) is .Some(item) {
+        let row = item.clone()
+        row.score = ALIAS_SCORE
+        add(mut out, move row)
+    }
 }
 
 /// Recompute `results` from the current query, mode, and data sources.
@@ -355,7 +401,10 @@ pub fn rebuild(mut s: State) {
                 }
                 for r in mut out { r.section = if f.guess { "Did you mean" } else { "Results" } }
                 if sum is .Some(text) {
+                    s.plugin_query.pending = false
                     out.push(ResultItem { kind: .Calculator, title: text.clone(), payload: "equals", action: .Copy(text.clone()), score: 2000, section: "Answer" })
+                } else {
+                    for row in s.plugin_query.rows { add(mut out, row.clone()) }
                 }
             }
         }
@@ -366,7 +415,7 @@ pub fn rebuild(mut s: State) {
         }
     }
     sort_results(mut out)
-    if s.mode is .All && !empty { add_fallbacks(mut out, s, typed) }
+    if s.mode is .All && !empty && !s.plugin_query.pending { add_fallbacks(mut out, s, typed) }
     s.results = out
     normalize(mut s)
 }

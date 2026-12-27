@@ -5,6 +5,7 @@ const SCRIM_ALPHA: f32 = 0.80
 const FADE_H: f32 = 64.0
 
 extern service Native {
+    fn clear_secret() = "bloodcast_clear_secret"
     fn turn() = "bloodcast_turn"
     fn rest(rest: u64) = "bloodcast_rest"
     fn glass_sync(scrim_alpha: f32, fade_h: f32, rects: [f32]) -> u64 = "bloodcast_glass_sync"
@@ -66,6 +67,8 @@ priv fn push_rect(mut out: Vec<f32>, w: ui.Scene<Msg>, id: ui.Id, radius: f32) {
 fn sync_glass(w: ui.Scene<Msg>) -> bool needs { Native } {
     let rects: Vec<f32> = []
     push_rect(mut rects, w, footer_id().child("say"), FLOAT_RADIUS)
+    push_rect(mut rects, w, footer_id().child("primary"), FLOAT_RADIUS)
+    push_rect(mut rects, w, footer_id().child("replace"), FLOAT_RADIUS)
     push_rect(mut rects, w, footer_id().child("settings"), FLOAT_RADIUS)
     push_rect(mut rects, w, footer_id().child("news").child("update"), FLOAT_RADIUS)
     push_rect(mut rects, w, menu_id(), FLOAT_RADIUS)

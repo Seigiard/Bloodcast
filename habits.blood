@@ -56,7 +56,7 @@ pub fn parse_habits(text: str) -> Vec<Habit> {
         if parts.len() != 3u64 { continue }
         let heat = std.num.parse_f64(parts[1]) ?? 0.0
         let at = std.num.parse_i64(parts[2]) ?? 0
-        if heat > 0.0 && heat < 1.0e6 && at >= 0 && parts[0].len() > 0u64 { out.push(Habit { key: parts[0].clone(), heat, at }) }
+        if heat > 0.0 && heat < 1.0e6 && at >= 0 && parts[0].len() > 0u64 { out.push(Habit { key: migrated_target(parts[0]), heat, at }) }
     }
     out
 }
@@ -81,7 +81,7 @@ pub fn load_habits(mut problems: Vec<str>) -> Vec<Habit> needs { std.sys.Fs, std
 pub fn load_favorites(mut problems: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<str> = []
     for line in read_own("favorites.txt", mut problems).lines() {
-        let key = line.trim()
+        let key = migrated_target(line.trim())
         if key.len() > 0u64 && !out.contains(key) { out.push(key) }
     }
     out

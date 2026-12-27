@@ -12,14 +12,14 @@ compiler=$(./scripts/get-blood.sh "$(mktemp -d)") && export PATH="$compiler:$PAT
 ```
 
 The default target runs `make check`
-(type checking and lint), `make test` (Blood tests) and `make test-ui`.
+(type checking and lint), `make test` (Blood, plugin and native geometry tests) and `make test-ui`.
 The UI test builds your working sources in a temporary directory. It leaves the installed app and
 `dist/Bloodcast.app` alone. No commit, VM or GitHub push is needed.
 
 ### UI checks
 
 - `make test-ui` (also `make screenshots`) uses offscreen Metal for both the palette and Settings.
-  It posts events into Blood UI's queues and saves 23 Retina PNGs in the printed directory under
+  It posts events into Blood UI's queues and saves 25 Retina PNGs in the printed directory under
   `dist/`. The verifier samples frontmost app and visible windows every 50 ms. It rejects missing,
   blank, incorrectly sized and unexpectedly repeated consecutive frames. It does not compare
   screenshots with golden images.
@@ -29,8 +29,8 @@ The UI test builds your working sources in a temporary directory. It leaves the 
   include the macOS window appearance.
 
 Both modes use the same test data and scenarios in `selfcheck.blood`. The headless run sets
-`BLOODCAST_VERIFY_DIR` and `BLOODCAST_HEADLESS=1`. Its 61 checks include 38 behavior checks and
-23 captures. It injects menu choices and context actions after the AppKit boundary. The 66 native
+`BLOODCAST_VERIFY_DIR` and `BLOODCAST_HEADLESS=1`. Its 67 checks include 42 behavior checks and
+25 captures. It injects menu choices and context actions after the AppKit boundary. The 72 native
 checks include three additional system assertions and two additional frame captures. Neither mode
 registers real global hotkeys or executes the selected commands.
 

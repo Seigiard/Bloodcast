@@ -22,6 +22,7 @@ fn back_id() -> ui.Id { main_id().child("header").child("search_row").child("lea
 fn menu_id() -> ui.Id { ui.key("root").child("chrome").child("menu_row").child("menu") }
 
 fn empty_title(s: State) -> str {
+    if s.plugin_query.pending { return "Searching…" }
     if s.query.trim().len() > 0u64 { return "No results" }
     match s.mode {
         .Clipboard => if s.prefs.clipboard { "Nothing copied yet" } else { "Clipboard history is off" }
@@ -31,6 +32,7 @@ fn empty_title(s: State) -> str {
 }
 
 pub fn empty_subtitle(s: State) -> str {
+    if s.plugin_query.pending { return "" }
     let q = s.query.trim()
     if q.len() > 0u64 { return "Nothing here matches “${head_of(q, 30u64)}”" }
     match s.mode {
@@ -254,7 +256,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         if s.mode != .All { v.on_click(.Back) }
                         icon(mut v, s, "ic", lead_art(s.mode), plain)
                     }
-                    v.field("search", s.mode.hint(), s.query, field_spec, |move t| .SetQuery(move t))
+                    v.field("search", if s.transform.stage is .Idle { s.mode.hint() } else { "Search again…" }, s.query, field_spec, |move t| .SetQuery(move t))
                     v.on_key(ui.KeyIn.Down, ui.Mods {}, .Move(1))
                     v.on_key(ui.KeyIn.Up, ui.Mods {}, .Move(-1))
                     v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ActivateSelected)
@@ -268,7 +270,19 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     if hint.len() > 0u64 { v.text("hint", hint, quiet_st) }
                 }
             }
-            if s.results.len() == 0u64 {
+            if !(s.transform.stage is .Idle) {
+                v.col("transform", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 32.0, right: 32.0, top: 14.0, bottom: FOOTER_H }, gap: 12.0 }) { mut v =>
+                    let title = match s.transform.stage {
+                        .Review => "Selected text"
+                        .Working => "Processing selection…"
+                        _ => "Result"
+                    }
+                    v.text("section", title, quiet_st)
+                    v.scroll("answer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.text("text", s.transform.text, body_st)
+                    }
+                }
+            } else if s.results.len() == 0u64 {
                 v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets { left: 24.0, right: 24.0, bottom: FOOTER_H } }) { mut v =>
                     icon(mut v, s, "empty_ic", empty_art(s.mode), plain)
                     v.text("empty_title", empty_title(s), empty_title_st)
@@ -452,7 +466,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         v.row("say", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, style: pill_st }) { mut v =>
                             v.text("words", fit(mut v, s.status, word_font, 416.0), say_st)
                         }
-                    } else {
+                    } else if s.transform.stage is .Idle {
                         let split = s.mode.has_preview() && s.results.len() > 0u64
                         v.row("news", ui.Box { w: if split { .Fixed { pt: NARROW_W + 18.0 - EDGE } } else { .Hug }, h: .Fixed { pt: PILL_H }, align: .Center }) { mut v =>
                             let newer = newer_version(s)
@@ -469,10 +483,31 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         if split { v.text("facts", fit(mut v, facts(s), quiet_font, 296.0), facts_st) }
                     }
                     v.space()
-                    v.row("settings", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
-                        v.on_click(.OpenSettings)
-                        v.text("label", "Settings", word_st)
-                        v.text("keys", "⌘,", quiet_st)
+                    if s.access_link && s.status.len() > 0u64 {
+                        v.row("access", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, style: button_pill_st }) { mut v =>
+                            v.on_click(.OpenAccessibility)
+                            v.text("label", "Open Accessibility", word_st)
+                        }
+                    } else if s.transform.stage.can_replace() {
+                        v.row("replace", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                            v.on_click(.SecondAction)
+                            v.text("label", "Replace", word_st)
+                            v.text("keys", "⌘↩", quiet_st)
+                        }
+                        v.spacer("between", .Fixed { pt: 10.0 }, .Hug)
+                    }
+                    if s.transform.stage is .Review || s.transform.stage.can_copy() {
+                        v.row("primary", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                            v.on_click(.ActivateSelected)
+                            v.text("label", if s.transform.stage is .Review { "Send" } else { "Copy" }, word_st)
+                            return_key(mut v, s, over_st)
+                        }
+                    } else if s.transform.stage is .Idle && !(s.access_link && s.status.len() > 0u64) {
+                        v.row("settings", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                            v.on_click(.OpenSettings)
+                            v.text("label", "Settings", word_st)
+                            v.text("keys", "⌘,", quiet_st)
+                        }
                     }
                 }
             }

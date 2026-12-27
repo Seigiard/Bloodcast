@@ -36,6 +36,9 @@ priv fn action_tag(a: Action) -> str {
         .Paste(_) => "paste"
         .AllowPaste => "allow-paste"
         .RunShell(_) => "shell"
+        .Plugin(_, _) => "plugin"
+        .SendSelection => "send"
+        .ReplaceSelection => "replace"
         .Open(_) => "open"
         .Edit(_) => "edit"
         .OpenSettings => "settings"
@@ -690,13 +693,13 @@ test "a command that fails is reported by name, once" {
     started(mut s, 7u64, "Deploy", .Users)
     started(mut s, 8u64, "Dark Mode", .BuiltIn)
     started(mut s, 9u64, "Notes", .Opening)
-    update(mut s, .CommandFailed { run: 7u64, code: 3u64 })
-    assert s.status == "“Deploy” failed with exit code 3" && s.status_bad && s.notice == s.status
-    update(mut s, .CommandFailed { run: 9u64, code: 1u64 })
+    update(mut s, .CommandFailed { run: 7u64, code: 3u64, visible: true })
+    assert s.status == "“Deploy” failed with exit code 3" && s.status_bad
+    update(mut s, .CommandFailed { run: 9u64, code: 1u64, visible: true })
     assert s.status == "Notes did not open"
-    s.status = ""
-    update(mut s, .CommandFailed { run: 7u64, code: 3u64 })
-    update(mut s, .CommandFailed { run: 99u64, code: 1u64 })
+    show_notices(mut s)
+    update(mut s, .CommandFailed { run: 7u64, code: 3u64, visible: true })
+    update(mut s, .CommandFailed { run: 99u64, code: 1u64, visible: true })
     assert s.status == "" && s.runs.len() == 1u64
     for i in 0..40u64 { started(mut s, 100u64 + i, "x", .Users) }
     assert s.runs.len() == 16u64
@@ -1125,6 +1128,78 @@ test "the list stays put under an open menu, which belongs to one of its rows" {
     assert s.menu.open && s.scroll == 0.0 && w.scroll_of(list_id()) == 0.0
 }
 
+test "an app alias promotes the original row until the binding is removed" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = fixture()
+        s.apps.push(AppEntry { name: "SA", path: "/Applications/SA.app" })
+        reload_files(mut s)
+        update(mut s, .SetQuery("SA"))
+        assert s.results[0].title == "SA"
+
+        // #when
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "app:/Applications/Safari.app\tsa\t\n")?
+        reload_files(mut s)
+
+        // #then
+        assert s.results[0].key == "app:/Applications/Safari.app"
+        assert s.results[0].title == "Safari" && s.results[0].kind is .App
+        let matches: Vec<str> = []
+        for r in s.results {
+            if r.kind is .App { matches.push(r.title.clone()) }
+        }
+        assert matches == ["Safari", "SA", "Visual Studio Code"]
+        assert s.action is .None
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "")?
+        reload_files(mut s)
+        assert s.results[0].title == "SA"
+    }
+}
+
+test "a command alias finds an unrelated name and waits for Return" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        std.sys.write_text("/home/tester/.bloodcast/commands.tsv", "Play or Pause\tshell\techo toggle\n")?
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "cmd:Play or Pause\tzx\tctrl+option+p\n")?
+        let s = State {}
+        load_all(mut s)
+
+        // #when
+        update(mut s, .SetQuery("zx"))
+
+        // #then
+        assert s.results[0].key == "cmd:Play or Pause"
+        assert s.action is .None
+        update(mut s, .ActivateSelected)
+        assert s.action is .RunShell(sh) && sh.users && sh.command == "echo toggle"
+    }
+}
+
+test "a conflicting shortcut reports the bindings file and leaves other rows usable" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = fixture()
+        let valid = "app:/Applications/Safari.app\tzx\tcmd+shift+s\nview:clipboard\t\tcmd+shift+v\n"
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", valid)?
+        reload_files(mut s)
+        assert problem_summary(s) == ""
+
+        // #when
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "${valid}view:snippets\t\tshift+cmd+v\n")?
+        reload_files(mut s)
+
+        // #then
+        assert problem_summary(s).contains("bindings.tsv")
+        update(mut s, .SetQuery("zx"))
+        assert s.results[0].key == "app:/Applications/Safari.app"
+    }
+}
+
 test "the alias and shortcut stay on their app when the selection moves" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         // #given
@@ -1132,7 +1207,7 @@ test "the alias and shortcut stay on their app when the selection moves" {
         std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
         std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "app:/Applications/Ghostty.app\tt\tctrl+shift+cmd+t\n")?
         let s = State {}
-        s.decorators = RowDecorators { binding_alias: true, binding_shortcut: true }
+        plugin_catalog(mut s, "@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
         s.apps = [
             AppEntry { name: "Ghostty", path: "/Applications/Ghostty.app" }
             AppEntry { name: "Ghostty Beta", path: "/Applications/Ghostty Beta.app" }
@@ -1167,7 +1242,7 @@ test "the alias and shortcut stay on their app when the selection moves" {
 test "a long shell title keeps its alias in place when the preview appears" {
     // #given
     let s = State {}
-    s.decorators = RowDecorators { binding_alias: true, binding_shortcut: true }
+    plugin_catalog(mut s, "@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
     let name = "Watch the build logs for the complete set of local development services and show the latest failures"
     s.commands = [CommandEntry { name: name.clone(), kind: "shell", value: "tail -f /tmp/build.log" }]
     s.bindings = [Binding { target: "cmd:$name", alias: "wl", shortcut: "" }]
@@ -1196,7 +1271,7 @@ test "a long shell title keeps its alias in place when the preview appears" {
 test "a rejected global shortcut leaves its working alias visible" {
     // #given
     let s = fixture()
-    s.decorators = RowDecorators { binding_alias: true, binding_shortcut: true }
+    plugin_catalog(mut s, "@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
     s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "sf", shortcut: "ctrl+shift+cmd+t" }]
     update(mut s, .SetQuery("sf"))
     let row = list_id().index(0u64)
@@ -1210,4 +1285,114 @@ test "a rejected global shortcut leaves its working alias visible" {
     // #then
     assert after.rect_of(row.child("alias")) is .Some(a) && a.w > 0.0
     assert after.rect_of(row.child("shortcut")) is .None
+}
+
+test "binding decorators reload independently while the bound command still runs" {
+    // #given
+    let s = State {}
+    let command = "plugin:spotify:toggle\tPlay or Pause\t0\n"
+    s.bindings = [Binding { target: "plugin:spotify:toggle", alias: "zx", shortcut: "ctrl+option+p" }]
+    let row = list_id().index(0u64)
+    plugin_catalog(mut s, "${command}@binding\tbinding.alias\n")
+    update(mut s, .SetQuery("zx"))
+    let badge = drawn(s)
+    assert badge.rect_of(row.child("alias")) is .Some(a) && a.w > 0.0
+    assert badge.rect_of(row.child("shortcut")) is .None
+
+    // #when
+    plugin_catalog(mut s, "${command}@binding\tbinding.shortcut\n")
+    let keys = drawn(s)
+    plugin_catalog(mut s, command)
+    update(mut s, .SetQuery(""))
+    update(mut s, .SetQuery("zx"))
+    let plain = drawn(s)
+
+    // #then
+    assert keys.rect_of(row.child("alias")) is .None
+    assert keys.rect_of(row.child("shortcut")) is .Some(k) && k.w > 0.0
+    assert s.results[0].title == "Play or Pause"
+    assert plain.rect_of(row.child("alias")) is .None && plain.rect_of(row.child("shortcut")) is .None
+    assert shortcut_of(s, "plugin:spotify:toggle") == "ctrl+option+p"
+    press_shortcut(mut s, s.results[0].key.clone(), false)
+    assert s.action == Action.Plugin("plugin:spotify:toggle", "")
+}
+
+test "binding decorators and live status share a row without overlap" {
+    // #given
+    let s = State { apps: [AppEntry { name: "Spotify", path: "/Applications/Spotify.app" }] }
+    plugin_catalog(mut s, "@decorators\n@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
+    s.bindings = [
+        Binding { target: "app:/Applications/Spotify.app", alias: "sp", shortcut: "" }
+        Binding { target: "app:/Applications/Spotify.app", alias: "", shortcut: "ctrl+option+p" }
+    ]
+    update(mut s, .SetQuery("sp"))
+    let row = list_id().index(0u64)
+
+    // #when
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\ntext\t5\tTrack · Artist\n", true)
+    let w = drawn(s)
+
+    // #then
+    let badge = w.rect_of(row.child("alias")) ?? ui.Rect.zero()
+    let track = w.rect_of(row.child("status_0")) ?? ui.Rect.zero()
+    let keys = w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
+    assert badge.w > 0.0 && track.w > 0.0 && keys.w > 0.0
+    assert badge.x + badge.w < track.x && track.x + track.w < keys.x
+}
+
+test "a requested result precedes a deferred launch error and each is shown once" {
+    // #given
+    let s = State {}
+    started(mut s, 9u64, "Notes", .Opening)
+    update(mut s, .CommandFailed { run: 9u64, code: 1u64, visible: false })
+
+    // #when
+    plugin_event(mut s, "done\tPlaying Song\n", false)
+
+    // #then
+    assert s.summon
+    show_notices(mut s)
+    assert !s.status_bad && s.status == "Playing Song"
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Notes did not open" && !s.access_link
+    show_notices(mut s)
+    assert s.status == ""
+}
+
+test "a command returning while hidden keeps a later background error for next time" {
+    // #given
+    let s = State {}
+    started(mut s, 9u64, "Notes", .Opening)
+    plugin_event(mut s, "done\tPlaying Song\n", false)
+
+    // #when
+    update(mut s, .CommandFailed { run: 9u64, code: 1u64, visible: false })
+
+    // #then
+    show_notices(mut s)
+    assert !s.status_bad && s.status == "Playing Song"
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Notes did not open"
+}
+
+test "repeated failures while hidden produce one notice per distinct problem" {
+    // #given
+    let s = State {}
+    for run in 1u64..5u64 {
+        started(mut s, run, if run == 2u64 { "Calendar" } else { "Notes" }, .Opening)
+    }
+
+    // #when
+    for run in 1u64..5u64 {
+        update(mut s, .CommandFailed { run, code: 1u64, visible: false })
+    }
+
+    // #then
+    assert !s.summon
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Notes did not open"
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Calendar did not open"
+    show_notices(mut s)
+    assert s.status == "" && !s.status_bad
 }

@@ -1,0 +1,263 @@
+namespace bloodcast
+
+test "plugin commands resolve bindings and favorites before activation" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "plugin:spotify:toggle\tzx\tctrl+option+p\n")?
+        let s = State {}
+        plugin_catalog(mut s, "plugin:spotify:toggle\tPlay or Pause\t0\n")
+        load_all(mut s)
+
+        // #when
+        update(mut s, .SetQuery("zx"))
+
+        // #then
+        assert problem_summary(s) == ""
+        assert s.results[0].title == "Play or Pause" && s.action is .None
+        update(mut s, .ToggleFavorite)
+        update(mut s, .Back)
+        assert s.results[0].section == "Favorites" && s.results[0].key == "plugin:spotify:toggle"
+        update(mut s, .ActivateSelected)
+        assert s.action == Action.Plugin("plugin:spotify:toggle", "")
+        s.action = .None
+        plugin_catalog(mut s, "plugin:spotify:toggle\tToggle Playback\t1\n")
+        reload_files(mut s)
+        assert s.results[0].title == "Toggle Playback" && s.results[0].section == "Favorites"
+        press_shortcut(mut s, s.bindings[0].target.clone(), false)
+        assert s.summon && s.menu.asks && s.menu.sel == 0u64 && s.action is .None
+        update(mut s, .Pick(1u64))
+        assert s.action == Action.Plugin("plugin:spotify:toggle", "")
+        s.action = .None
+        press_shortcut(mut s, "plugin:spotify:toggle", false)
+        assert s.menu.asks
+        plugin_catalog(mut s, "")
+        reload_files(mut s)
+        assert !s.menu.open
+        press_shortcut(mut s, "plugin:spotify:toggle", false)
+        assert s.action is .None && s.bindings.len() == 0u64
+        assert problem_summary(s) == "bindings.tsv line 1 has an unknown or ambiguous target"
+    }
+}
+
+test "plugin status updates preserve the selected application and clear on expiry" {
+    // #given
+    let s = State { favorites: ["app:/Applications/Notes.app", "app:/Applications/Spotify.app"], apps: [
+        AppEntry { name: "Notes", path: "/Applications/Notes.app" }
+        AppEntry { name: "Spotify", path: "/Applications/Spotify.app" }
+    ] }
+    rebuild(mut s)
+    assert plugin_paths(s) == "/Applications/Notes.app\n/Applications/Spotify.app"
+    update(mut s, .Move(1))
+    assert s.sel == 1u64
+    s.dirty = false
+
+    // #when
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\ntext\t5\tTrack · Artist\nbadge\t9\tPlaying\n", true)
+
+    // #then
+    assert s.dirty && s.accessories.len() == 1u64 && s.accessories[0].key == "app:/Applications/Spotify.app"
+    assert s.accessories[0].items.len() == 2u64 && s.accessories[0].items[0].kind is .Badge
+    assert s.accessories[0].items[1].text == "Track · Artist"
+    assert s.results[s.sel].action == Action.Open("/Applications/Spotify.app")
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\n", true)
+    assert s.accessories.len() == 0u64
+    plugin_event(mut s, "done\tTitle · Artist", true)
+    assert !s.status_bad && s.status == "Title · Artist"
+    plugin_event(mut s, "done\tAnother Song · Artist\n", false)
+    assert s.summon
+    show_notices(mut s)
+    assert !s.status_bad && s.status == "Another Song · Artist"
+    show_notices(mut s)
+    assert s.status == ""
+    plugin_event(mut s, "error\tCould not control Spotify", false)
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Could not control Spotify"
+}
+
+test "plugin commands use the application's icon but keep their own action" {
+    // #given
+    let s = State { apps: [AppEntry { name: "Player", path: "/Applications/Player.app" }] }
+    plugin_catalog(mut s, "plugin:player:skip\tSkip\t0\t/Applications/Player.app\nplugin:other:send\tSend\t0\n")
+
+    // #when
+    rebuild(mut s)
+    let app = find_target(s, "app:/Applications/Player.app") ?? ResultItem { kind: .Command, title: "", payload: "" }
+    let skip = find_target(s, "plugin:player:skip") ?? ResultItem { kind: .Command, title: "", payload: "" }
+    let send = find_target(s, "plugin:other:send") ?? ResultItem { kind: .Command, title: "", payload: "" }
+
+    // #then
+    assert skip.action == Action.Plugin("plugin:player:skip", "")
+    assert row_art(skip) == row_art(app)
+    assert row_art(send).kind is .Glyph && row_art(send).name == "terminal"
+}
+
+test "Return during a plugin lookup cannot send the amount to web search" {
+    // #given
+    let s = State {}
+    plugin_catalog(mut s, "@queries\n")
+
+    // #when
+    update(mut s, .SetQuery("200 uah in eur"))
+    update(mut s, .ActivateSelected)
+
+    // #then
+    assert s.action is .None
+    s.scroll_push = false
+    s.dirty = false
+    assert turn_ms(s, true) <= 120u64
+}
+
+test "a conversion displays its unit and date, but Return copies just the amount" {
+    // #given
+    let s = State { can_paste: true }
+    plugin_catalog(mut s, "@queries\n")
+    update(mut s, .SetQuery("200 uah in eur"))
+
+    // #when
+    query_event(mut s, "results\tExchange rates\thttps://example.org/\n4.20 EUR\t4.20\tDec 26\n")
+    update(mut s, .ToggleFavorite)
+    let w = ui.Scene.open<Msg>(512u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, ui.Input.Key { key: .Enter }, draw, on_msg)
+
+    // #then
+    assert w.rect_of(list_id().index(0u64).child("note")) is .Some(note) && note.w > 0.0
+    assert s.results[0].title == "4.20 EUR" && s.results[0].note == "Dec 26"
+    assert s.results[1].kind is .Fallback
+    assert s.action == Action.Copy("4.20") && s.favorites.len() == 0u64 && s.habits.len() == 0u64
+    update(mut s, .OpenActions)
+    assert s.menu.items.len() == 2u64 && s.menu.items[1].label == "Exchange rates"
+    update(mut s, .Pick(1u64))
+    assert s.action == Action.Open("https://example.org/")
+}
+
+test "a list of conversion results follows an exact alias and preserves the user's selection" {
+    // #given
+    let s = State { apps: [
+        AppEntry { name: "Quick", path: "/Quick.app" }
+        AppEntry { name: "200 UAH Calculator", path: "/Calculator.app" }
+    ], bindings: [Binding { target: "app:/Quick.app", alias: "200 uah" }] }
+    plugin_catalog(mut s, "@queries\n")
+    update(mut s, .SetQuery("200 uah"))
+    update(mut s, .Move(1))
+    assert s.results[s.sel].key == "app:/Calculator.app"
+
+    // #when
+    query_event(mut s, "results\n4.20 EUR\t4.20\t\n4.50 USD\t4.50\t\n")
+
+    // #then
+    assert s.results[0].key == "app:/Quick.app"
+    assert s.results[1].title == "4.20 EUR" && s.results[2].title == "4.50 USD"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Open("/Calculator.app")
+}
+
+test "editing or leaving search removes the previous conversion before activation" {
+    // #given
+    let s = State {}
+    plugin_catalog(mut s, "@queries\n")
+    update(mut s, .SetQuery("200 uah in eur"))
+    query_event(mut s, "results\n4.20 EUR\t4.20\t\n")
+    assert s.results[0].title == "4.20 EUR"
+
+    // #when
+    update(mut s, .SetQuery("201 uah in eur"))
+    update(mut s, .ActivateSelected)
+
+    // #then
+    assert s.action is .None
+    update(mut s, .SetMode(.Clipboard))
+    query_event(mut s, "results\n4.22 EUR\t4.22\t\n")
+    assert s.results.len() == 0u64
+    update(mut s, .SetMode(.All))
+    reset_after_hide(mut s)
+    query_event(mut s, "results\n4.22 EUR\t4.22\t\n")
+    assert s.results.find_index(|r| r.kind is .Calculator) is .None
+}
+
+test "numeric plugin arguments run only when the user confirms an exact alias" {
+    // #given
+    let s = State {}
+    plugin_catalog(mut s, "plugin:password:generate\tGenerate Password\t0\n@number\tplugin:password:generate\nplugin:audio:toggle\tPlay or Pause\t0\n")
+    s.bindings = [Binding { target: "plugin:password:generate", alias: "pw" }, Binding { target: "plugin:audio:toggle", alias: "sp" }]
+
+    // #when
+    update(mut s, .SetQuery("sp 24"))
+    assert s.results.find_index(|r| r.key == "plugin:audio:toggle") is .None
+    update(mut s, .SetQuery("pw 24"))
+    assert s.action is .None
+    update(mut s, .ActivateSelected)
+
+    // #then
+    assert s.action == Action.Plugin("plugin:password:generate", "24")
+    assert s.habits[0].key == "plugin:password:generate"
+}
+
+test "the palette owns text results and failures" {
+    let s = State {}
+    plugin_event(mut s, "failed\tNo selection", false)
+    assert s.summon
+    show_notices(mut s)
+    assert s.status_bad && s.status == "No selection"
+    plugin_event(mut s, "result\tHello\nworld", true)
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Copy("Hello\nworld")
+}
+
+test "an explicit failure summons the palette but a background refresh never takes focus" {
+    let s = State {}
+    plugin_event(mut s, "background\tProvider unavailable\n", false)
+    show_notices(mut s)
+    assert !s.summon && s.status == ""
+    plugin_event(mut s, "error\tCommand failed\n", false)
+    assert s.summon
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Command failed"
+}
+
+test "typing during a transform cancels it without activating the underlying row" {
+    let s = State {}
+    plugin_event(mut s, "working\t", true)
+    update(mut s, .ActivateSelected)
+    assert s.action is .None && !s.transform.clear
+    update(mut s, .SetQuery("abc"))
+    assert s.transform.stage is .Idle && s.transform.clear
+    assert s.query == "abc"
+}
+
+test "replacement is available only for a result tied to a selection" {
+    let s = State {}
+    plugin_event(mut s, "result\tPlain", true)
+    update(mut s, .SecondAction)
+    assert s.action is .None
+    plugin_event(mut s, "replace\tEditable", true)
+    update(mut s, .SecondAction)
+    assert s.action is .ReplaceSelection
+}
+
+test "only a permission refusal offers a system link from the palette" {
+    let s = State {}
+    present_feedback(mut s, .AccessDenied, false)
+    assert s.summon && s.action is .None
+    show_notices(mut s)
+    assert s.status_bad && s.access_link
+    update(mut s, .OpenAccessibility)
+    assert s.action == Action.Open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+    s.action = .None
+    plugin_event(mut s, "error\tBloodcast needs Accessibility access\n", true)
+    update(mut s, .OpenAccessibility)
+    assert s.action is .None && !s.access_link
+}
+
+test "leaving review before dispatch cannot send the previous selection" {
+    let s = State {}
+    plugin_event(mut s, "review\tSample", true)
+    update(mut s, .ActivateSelected)
+    assert s.action is .SendSelection
+    update(mut s, .SetQuery("new query"))
+    assert s.action is .None && s.transform.clear
+}

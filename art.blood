@@ -57,10 +57,9 @@ pub fn glyph(name: str, pt: f32, ink: u32) -> ArtSpec {
     ArtSpec { kind: .Glyph, name: name.clone(), size: GLYPH_BOX, pt, ink }
 }
 
-/// The icon at the start of a result's row: the real one of an app or a System Settings pane, and a plain
-/// symbol for everything else.
+/// Commands can share an installed app's cached image without taking its launch action.
 pub fn row_art(item: ResultItem) -> ArtSpec {
-    if item.kind is .App | .Setting { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
+    if item.payload.starts_with("/") || item.kind is .App | .Setting { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
     ArtSpec { size: ROW_ICON, ..glyph(item.payload, ROW_GLYPH, INK_GLYPH) }
 }
 

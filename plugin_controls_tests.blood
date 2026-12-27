@@ -1,0 +1,104 @@
+namespace bloodcast
+
+priv fn preference_window(mut s: State) -> ui.Scene<Msg> {
+    s.pane.open = true
+    update(mut s, .Pane(.Go(.Plugins)))
+    let scene = ui.Scene.open<Msg>(1024u64, PANE_W, PANE_H)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+    scene
+}
+
+priv fn use_control(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    let r = scene.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0 && r.y + r.h <= PANE_H && r.x + r.w <= PANE_W
+    scene.input_with(mut s, ui.Input.Down { x: r.x + 5.0, y: r.y + 5.0 }, draw_settings, on_msg)
+    scene.input_with(mut s, ui.Input.Up { x: r.x + 5.0, y: r.y + 5.0 }, draw_settings, on_msg)
+    scene.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+}
+
+test "plugin controls filter a long scrollable list and append a favorite without losing the first" {
+    // #given
+    let s = State {}
+    let options = "USD"
+    for i in 0..254u64 { options.push("|item$i") }
+    preference_catalog(mut s, "quotes\tfavorites\tmultiselect\tFavorites\tUSD\t\t\t$options|UAH\tUSD\n")
+    let w = preference_window(mut s)
+    let page = page_id(.Plugins)
+    use_control(mut w, mut s, page.child("form").child("quotes").child("favorites").child("choose"))
+    let list = page.child("picker").child("options_quotes_favorites_")
+    w.input_with(mut s, ui.Input.Wheel { x: 300.0, y: 200.0, dy: 210.0, precise: true }, draw_settings, on_msg)
+    assert w.scroll_of(list) == 210.0
+
+    // #when
+    use_control(mut w, mut s, page.child("filter"))
+    w.input_with(mut s, ui.Input.Key { key: .Char { ch: 104u32 } }, draw_settings, on_msg)
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+    use_control(mut w, mut s, page.child("picker").child("options_quotes_favorites_h").index(255u64))
+    use_control(mut w, mut s, page.child("choices").child("done"))
+
+    // #then
+    assert s.plugin_prefs[0].value == "USD|UAH" && s.preference_request is .None
+}
+
+test "plugin controls keep drafts separate and save only the plugin on display" {
+    // #given
+    let s = State {}
+    preference_catalog(mut s, "first\tlabel\ttext\tLabel\t\t\t\t\t\nsecond\tflag\tboolean\tFlag\ttrue\t\t\t\ttrue\n")
+    let w = preference_window(mut s)
+    let page = page_id(.Plugins)
+    use_control(mut w, mut s, page.child("form").child("first").child("label").child("value"))
+    w.input_with(mut s, ui.Input.Key { key: .Char { ch: 97u32 } }, draw_settings, on_msg)
+
+    // #when
+    use_control(mut w, mut s, page.child("plugin").child("choose"))
+    use_control(mut w, mut s, page.child("picker").child("options___").index(1u64))
+    use_control(mut w, mut s, page.child("form").child("second").child("flag").child("switch"))
+    use_control(mut w, mut s, page.child("actions").child("save"))
+
+    // #then
+    assert s.plugin_prefs[0].value == "a" && s.plugin_prefs[1].value == "false"
+    assert s.preference_request == .Some(("second", false))
+}
+
+test "plugin controls require confirmation to reset the active plugin" {
+    // #given
+    let s = State {}
+    preference_catalog(mut s, "notes\tlabel\ttext\tLabel\tcustom\t\t\t\t\n")
+    let w = preference_window(mut s)
+    let reset = page_id(.Plugins).child("actions").child("reset")
+
+    // #when
+    use_control(mut w, mut s, reset)
+    assert s.preference_request is .None
+    use_control(mut w, mut s, reset)
+
+    // #then
+    assert s.preference_request == .Some(("notes", true))
+}
+
+test "plugin controls apply the suggested alias only on a click in Shortcuts" {
+    // #given
+    let s = State {}
+    plugin_catalog(mut s, "plugin:player:next\tNext track\t0\n")
+    preference_catalog(mut s, "@suggest\tplugin:player:next\tskip\t\n")
+    let w = preference_window(mut s)
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    update(mut s, .Pane(.Find("player")))
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+    assert s.bindings.len() == 0u64
+
+    // #when
+    use_control(mut w, mut s, shortcuts_list_id().child("row_plugin:player:next").child("use"))
+    update(mut s, .SetQuery("skip"))
+
+    // #then
+    assert s.results[0].key == "plugin:player:next"
+}

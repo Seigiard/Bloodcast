@@ -23,7 +23,7 @@ priv fn bound() -> State {
     s
 }
 
-priv fn parsed(text: str, mut problems: Vec<str>) -> Vec<Binding> { parse_bindings(text, "option+space", mut problems) }
+priv fn parsed(text: str, mut problems: Vec<str>) -> Vec<Binding> { parse_bindings(text, State {}, mut problems) }
 
 test "bindings take an alias, a shortcut or both" {
     let bad: Vec<str> = []
@@ -62,7 +62,7 @@ test "a shortcut must be readable and not the one that opens Bloodcast" {
 test "shortcuts beyond what macOS will be asked for are named" {
     let text = ""
     let keys = "abcdefghijklmnopqrstuvwxyz"
-    for i in 0..26u64 { text.push("cmd:a$i\t\tcmd+${keys[i..i + 1u64]}\n") }
+    for i in 0..26u64 { text.push("cmd:a$i\t\tcmd+shift+${keys[i..i + 1u64]}\n") }
     for i in 0..7u64 { text.push("cmd:b$i\tb$i\tctrl+${keys[i..i + 1u64]}\n") }
     let bad: Vec<str> = []
     let b = parsed(text, mut bad)
@@ -72,11 +72,11 @@ test "shortcuts beyond what macOS will be asked for are named" {
 
 test "changing a binding keeps the rest of the file" {
     let text = "# mine\n$DISCORD\tdc\tbanana\nbroken\n"
-    let one = with_binding(text, BindingEdit { target: DISCORD, part: .Alias, value: "d" })
+    let one = with_binding(text, BindingEdit { target: DISCORD, part: .Alias, value: "d" }, "")
     assert one == "# mine\n$DISCORD\td\tbanana\nbroken\n"
-    let two = with_binding(one, BindingEdit { target: "view:clipboard", part: .Shortcut, value: "cmd+shift+v" })
+    let two = with_binding(one, BindingEdit { target: "view:clipboard", part: .Shortcut, value: "cmd+shift+v" }, "")
     assert two == "${one}view:clipboard\t\tcmd+shift+v\n"
-    let three = with_binding(two, BindingEdit { target: "view:clipboard", part: .Shortcut, value: "" })
+    let three = with_binding(two, BindingEdit { target: "view:clipboard", part: .Shortcut, value: "" }, "")
     assert three == one
 }
 
@@ -84,14 +84,14 @@ test "bindings are saved to a file that is only made when needed" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         std.sys.Env.Test.set("HOME", "/home/tester")
         let bad: Vec<str> = []
-        assert load_bindings("option+space", mut bad).len() == 0u64 && bad.len() == 0u64
+        assert load_bindings(State {}, mut bad).len() == 0u64 && bad.len() == 0u64
         assert !(std.sys.Fs.exists("/home/tester/.bloodcast/bindings.tsv")?)
         assert save_bindings([BindingEdit { target: DISCORD, part: .Alias, value: "dc" }, BindingEdit { target: DISCORD, part: .Shortcut, value: "cmd+d" }])
-        let b = load_bindings("option+space", mut bad)
+        let b = load_bindings(State {}, mut bad)
         assert bad.len() == 0u64 && b.len() == 1u64 && b[0].alias == "dc" && b[0].shortcut == "cmd+d"
         let junk: Vec<u8> = [0xFFu8, 0x00u8]
         std.sys.Fs.write("/home/tester/.bloodcast/bindings.tsv", junk)?
-        assert load_bindings("option+space", mut bad).len() == 0u64 && bad.len() == 1u64
+        assert load_bindings(State {}, mut bad).len() == 0u64 && bad.len() == 1u64
         assert !save_bindings([BindingEdit { target: DISCORD, part: .Alias, value: "x" }])
     }
 }
@@ -195,7 +195,9 @@ test "the shortcut of something that is gone says so" {
     let s = bound()
     s.apps.clear()
     press_shortcut(mut s, DISCORD, false)
-    assert s.action is .None && s.summon && s.notice == "Discord is not there any more"
+    assert s.action is .None && s.summon
+    show_notices(mut s)
+    assert s.status_bad && s.status == "Discord is not there any more"
 }
 
 test "a shortcut in use is told by the name of what it opens" {
@@ -304,4 +306,127 @@ test "the page fits its window with a full list" {
     let row = w.rect_of(first) ?? ui.Rect.zero()
     let keys = w.rect_of(first.child("keys")) ?? ui.Rect.zero()
     assert row.w == CARD_W && keys.w == 116.0 && keys.x + keys.w <= row.x + row.w - 12.0
+}
+
+test "the shortcuts editor preserves split rows and a home-relative app target" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        let file = "/home/tester/.bloodcast/bindings.tsv"
+        std.sys.write_text(file, "app:~/Applications/Chat.app\tch\n# mine\napp:~/Applications/Chat.app\t\tctrl+shift+c\nview:clipboard\tcb\n")?
+        let s = State { home: "/home/tester", apps: [AppEntry { name: "Chat", path: "/home/tester/Applications/Chat.app" }] }
+        reload_files(mut s)
+        assert problem_summary(s) == "" && s.bindings.len() == 2u64
+        assert s.bindings[0].target == "app:/home/tester/Applications/Chat.app"
+        assert s.bindings[0].alias == "ch" && s.bindings[0].shortcut == "ctrl+shift+c"
+
+        // #when
+        update(mut s, .Pane(.Record("app:/home/tester/Applications/Chat.app")))
+        update(mut s, .Pane(.ClearShortcut))
+        assert save_bindings(s.binding_edits)
+        reload_files(mut s)
+
+        // #then
+        assert (std.sys.Fs.read_text(file)?) == "app:~/Applications/Chat.app\tch\n# mine\nview:clipboard\tcb\n"
+        assert s.bindings[0].alias == "ch" && s.bindings[0].shortcut == ""
+    }
+}
+
+test "the shortcuts editor finds a plugin by provider and saves its alias by command ID" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = State {}
+        plugin_catalog(mut s, "plugin:spotify:next\tNext Track\t0\n")
+        load_all(mut s)
+        update(mut s, .Pane(.Find("spotify")))
+        let rows = binding_rows(s)
+        assert rows.len() == 1u64 && rows[0].name == "Next Track" && rows[0].about == "spotify"
+
+        // #when
+        update(mut s, .Pane(.SetAlias { target: rows[0].target.clone(), text: "spn" }))
+        assert save_bindings(s.binding_edits)
+        reload_files(mut s)
+
+        // #then
+        assert problem_summary(s) == ""
+        update(mut s, .SetQuery("spn"))
+        assert s.results[0].key == "plugin:spotify:next" && s.action is .None
+        update(mut s, .ActivateSelected)
+        assert s.action == .Plugin("plugin:spotify:next", "")
+    }
+}
+
+test "the paste and reload shortcuts stay available while modified variants still work" {
+    // #given
+    let bad: Vec<str> = []
+    let s = bound()
+
+    // #when
+    let b = parsed("$DISCORD\tdc\tcommand+V\nview:clipboard\tcb\tcmd+r\nview:snippets\t\tcmd+shift+v\n", mut bad)
+
+    // #then
+    assert b.len() == 3u64 && bad.len() == 2u64
+    assert b[0].alias == "dc" && b[0].shortcut == ""
+    assert b[1].alias == "cb" && b[1].shortcut == ""
+    assert b[2].shortcut == "cmd+shift+v"
+    assert shortcut_owner(s, "cmd+v", DISCORD) == "Paste"
+    assert shortcut_owner(s, "cmd+r", DISCORD) == "Reload"
+}
+
+test "a queued hotkey never starts a replacement binding after reload" {
+    // #given
+    let s = State { bound: ["view:clipboard"] }
+    assert shortcut_target(s, 2u32) == .Some("view:clipboard")
+
+    // #when
+    retire_shortcuts(mut s)
+    s.bound.push("plugin:spotify:toggle")
+
+    // #then
+    assert shortcut_target(s, 2u32) is .None
+    assert shortcut_target(s, 3u32) == .Some("plugin:spotify:toggle")
+}
+
+test "a confirmed shortcut runs its command even when search has no visible row" {
+    // #given
+    let s = State {}
+    s.prefs.commands = false
+    plugin_catalog(mut s, "@queries\nplugin:player:skip\tNext Track\t1\n")
+
+    // #when
+    press_shortcut(mut s, "plugin:player:skip", false)
+    assert s.menu.asks && s.menu.sel == 0u64 && s.action is .None
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+
+    // #then
+    assert s.action == .Plugin("plugin:player:skip", "")
+}
+
+test "an app shortcut and a plugin shortcut in one batch reach dispatch in order" {
+    // #given
+    let s = bound()
+    plugin_catalog(mut s, "plugin:player:skip\tNext Track\t0\n")
+    s.bound = [DISCORD, "plugin:player:skip"]
+    let pressed: Vec<u32> = [2u32, 3u32]
+
+    // #when
+    press_pending_shortcut(mut s, mut pressed, false)
+    let first = s.action.clone()
+    s.action = .None
+    press_pending_shortcut(mut s, mut pressed, false)
+
+    // #then
+    assert first == .Open("/Applications/Discord.app") && s.action == .Plugin("plugin:player:skip", "")
+}
+
+test "a view shortcut leaves the previous plugin result and releases its selection" {
+    let s = State {}
+    plugin_event(mut s, "replace\tPrevious result", true)
+    press_shortcut(mut s, "view:clipboard", true)
+    assert s.mode is .Clipboard && s.transform.stage is .Idle && s.transform.clear
+    update(mut s, .SecondAction)
+    assert !(s.action is .ReplaceSelection)
 }

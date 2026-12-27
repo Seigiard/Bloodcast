@@ -1,5 +1,4 @@
-/// The settings window: its state, its update function and its drawing. Every change applies at once and
-/// goes to `~/.bloodcast/settings.txt`.
+/// The settings window: its state, its update function and its drawing.
 namespace bloodcast
 
 pub const PANE_W: f32 = 716.0
@@ -18,17 +17,19 @@ pub enum Page {
     Clipboard
     Search
     Shortcuts
+    Plugins
     About
 }
 
-pub const PAGE_COUNT: u64 = 5
+pub const PAGE_COUNT: u64 = 6
 
 pub fn page_at(i: u64) -> Page {
     match i {
         1 => .Clipboard
         2 => .Search
         3 => .Shortcuts
-        4 => .About
+        4 => .Plugins
+        5 => .About
         _ => .General
     }
 }
@@ -39,7 +40,8 @@ pub fn Page.index(p: Page) -> u64 {
         .Clipboard => 1
         .Search => 2
         .Shortcuts => 3
-        .About => 4
+        .Plugins => 4
+        .About => 5
     }
 }
 
@@ -49,6 +51,7 @@ pub fn Page.label(p: Page) -> str {
         .Clipboard => "Clipboard"
         .Search => "Search"
         .Shortcuts => "Shortcuts"
+        .Plugins => "Plugins"
         .About => "About"
     }
 }
@@ -60,6 +63,7 @@ pub fn page_art(p: Page, accent: u32) -> ArtSpec {
         .Clipboard => "clipboard"
         .Search => "search"
         .Shortcuts => "command"
+        .Plugins => "terminal"
         .About => "info"
     }, 16.0, accent)
 }
@@ -86,6 +90,7 @@ pub struct Pane {
     pub record_for: str = ""
     /// What is typed in the search field of the Shortcuts page.
     pub find: str = ""
+    pub plugins: PluginEditor = PluginEditor {}
     /// The alias being typed, as it is typed, and the target it is for.
     pub typing: Option<(str, str)> = Option.None
     pub want_login: Option<bool> = Option.None
@@ -132,6 +137,8 @@ pub enum PaneMsg {
     /// Look for something to give an alias or a shortcut.
     Find(str)
     SetAlias { target: str, text: str }
+    Suggestion(str)
+    Plugins(PluginControl)
     Do(Action)
 }
 
@@ -143,6 +150,7 @@ pub fn pane_note(mut s: State, text: str, bad: bool) {
 /// Apply one message from the settings window. Pure, like `update`.
 pub fn update_pane(mut s: State, move msg: PaneMsg) {
     let sure = s.pane.sure
+    if !(msg is .Plugins(_)) { s.pane.plugins.reset_for = "" }
     s.pane.sure = .None
     s.pane.typing = .None
     if msg is .Recorded(_) {
@@ -179,7 +187,7 @@ pub fn update_pane(mut s: State, move msg: PaneMsg) {
                 s.pane.try_hotkey = text.clone()
             }
             .NeedsModifier => pane_note(mut s, "Hold ⌘, ⌥ or ⌃ with it", true)
-            .Unusable => pane_note(mut s, "Use a letter, a digit, Space or F1 to F12", true)
+            .Unusable => pane_note(mut s, "Use a letter, a digit, Space, an arrow or F1 to F12", true)
         }
         .Login(on) => s.pane.want_login = .Some(on),
         .Flip(w) => {
@@ -241,6 +249,8 @@ pub fn update_pane(mut s: State, move msg: PaneMsg) {
             set_binding(mut s, target, .Alias, alias)
             rebuild(mut s)
         }
+        .Suggestion(target) => accept_suggestion(mut s, target),
+        .Plugins(control) => update_plugin_editor(mut s, move control),
         .Do(act) => s.pane.action = act,
     }
 }
@@ -487,6 +497,7 @@ pub struct BindingRow {
 }
 
 priv fn kind_name(item: ResultItem) -> str {
+    if item.action is .Plugin(_, _) { return item.note.clone() }
     match item.kind {
         .App => if item.note.len() > 0u64 { item.note.clone() } else { "App" }
         .Snippet => "Snippet"
@@ -543,12 +554,15 @@ fn binding_row(mut v: ui.View<Msg>, st: PaneStyles, s: State, r: BindingRow, bad
     let shortcut = if binding is .Some(i) { s.bindings[i].shortcut.clone() } else { "" }
     if s.pane.typing is .Some(t) { if t.0 == r.target { alias = t.1.clone() } }
     let on = s.pane.recording && s.pane.record_for == r.target
-    let about = if !on { r.about.clone() } else if shortcut.len() > 0u64 { "Esc cancels, ⌫ removes it" } else { "Esc cancels" }
+    let suggest = !on && !r.bad && has_suggestion(s, r.target)
+    let room = if suggest { BINDING_WORDS_W - 58.0 } else { BINDING_WORDS_W }
+    let about = if suggest { "Suggested: ${suggestion_label(s, r.target)}" } else if !on { r.about.clone() } else if shortcut.len() > 0u64 { "Esc cancels, ⌫ removes it" } else { "Esc cancels" }
     v.row("row_${r.target}", ui.Box { w: .Fill, h: .Fixed { pt: BINDING_H }, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("title", fit(mut v, r.name, ui.Font.sized(13.0, ui.FACE_REGULAR), BINDING_WORDS_W), st.title)
-            v.text("sub", fit(mut v, about, ui.Font.sized(SUB_SIZE, ui.FACE_REGULAR), BINDING_WORDS_W), if r.bad && !on { bad } else { st.sub })
+            v.text("title", fit(mut v, r.name, ui.Font.sized(13.0, ui.FACE_REGULAR), room), st.title)
+            v.text("sub", fit(mut v, about, ui.Font.sized(SUB_SIZE, ui.FACE_REGULAR), room), if r.bad && !on { bad } else { st.sub })
         }
+        if suggest { push_button(mut v, st, "use", "Use", false, .Suggestion(r.target.clone())) }
         let target = r.target.clone()
         text_box(mut v, s, "alias", "Alias", alias, ALIAS_W, 24.0, |move t| .Pane(.SetAlias { target: target.clone(), text: move t }))
         v.row("keys", ui.Box { w: .Fixed { pt: KEYS_W }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: if on { st.recording } else { st.button } }) { mut v =>
@@ -622,10 +636,13 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
 
     v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // While recording, every key but Esc belongs to the shortcut.
-        v.key(ui.KeyIn.Escape, ui.Mods {}, .Pane(if s.pane.recording { .StopRecording } else { .Close }))
+        let choosing = s.pane.page is .Plugins && s.pane.plugins.chooser is .Some(_)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .Pane(if s.pane.recording { .StopRecording } else if choosing { .Plugins(.Done) } else { .Close }))
         if !s.pane.recording {
-            v.key(ui.KeyIn.Down, ui.Mods {}, .Pane(.Step(1)))
-            v.key(ui.KeyIn.Up, ui.Mods {}, .Pane(.Step(-1)))
+            if !choosing {
+                v.key(ui.KeyIn.Down, ui.Mods {}, .Pane(.Step(1)))
+                v.key(ui.KeyIn.Up, ui.Mods {}, .Pane(.Step(-1)))
+            }
             v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Pane(.Do(.Reload)))
             for i in 0..PAGE_COUNT { v.key(ui.KeyIn.Char { ch: 49u32 + i.to_u32() }, ui.Mods { cmd: true }, .Pane(.Go(page_at(i)))) }
         }
@@ -653,6 +670,7 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
                     .Clipboard => clipboard_page(mut v, st, s)
                     .Search => search_page(mut v, st, s)
                     .Shortcuts => shortcuts_page(mut v, st, s)
+                    .Plugins => plugins_page(mut v, st, s)
                     .About => about_page(mut v, st, s)
                 }
             }

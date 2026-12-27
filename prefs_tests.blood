@@ -78,7 +78,7 @@ test "recorded keys become shortcuts, or say what is missing" {
     assert chord_of(13u32, 107) == Chord.Good("ctrl+option+cmd+k")
     assert chord_of(0u32, 0xF708) == Chord.Good("f5")
     assert chord_of(2u32, 107) == Chord.NeedsModifier && chord_of(0u32, 53) == Chord.NeedsModifier
-    assert chord_of(1u32, 9) == Chord.Unusable && chord_of(1u32, 0xF700) == Chord.Unusable && chord_of(1u32, 233) == Chord.Unusable
+    assert chord_of(1u32, 9) == Chord.Unusable && chord_of(1u32, 0xF700) == Chord.Good("cmd+up") && chord_of(1u32, 233) == Chord.Unusable
     for mods in 1..16u32 {
         for key in [32i32, 48i32, 57i32, 97i32, 122i32, 0xF704i32, 0xF70Fi32] {
             if chord_of(mods, key) is .Good(text) { assert parse_hotkey(text) is .Some(_) }
@@ -91,4 +91,24 @@ test "shortcuts are drawn as keycaps" {
     assert std.text.join(hotkey_caps("option+space"), " ") == "⌥ Space"
     assert std.text.join(hotkey_caps("ctrl+f12"), " ") == "⌃ F12"
     assert hotkey_letter("cmd+K") == 107u8 && hotkey_letter("option+space") == 0u8 && hotkey_letter("f5") == 0u8
+}
+
+test "modified arrows map to the four macOS arrow keys" {
+    // #given
+    for arrow in [("left", 123u32), ("right", 124u32), ("down", 125u32), ("up", 126u32)] {
+        // #when
+        let parsed = parse_hotkey("ctrl+shift+cmd+${arrow.0}")
+        // #then
+        assert parsed is .Some(hk) && hk == Hotkey { code: arrow.1, cmd: true, ctrl: true, shift: true, opt: false }
+    }
+}
+
+test "the shortcut label keeps the letter even when it precedes modifiers" {
+    // #given
+    let reordered = "t+ctrl+cmd"
+    assert parse_hotkey(reordered) is .Some(_)
+    // #when
+    let caps = hotkey_caps(reordered)
+    // #then
+    assert std.text.join(caps, "") == "⌃⌘T"
 }

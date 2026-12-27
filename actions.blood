@@ -4,7 +4,7 @@ namespace bloodcast
 
 /// Hide after an action that worked; otherwise stay open and say why.
 fn finish(mut s: State, ok: bool, problem: str) {
-    if ok { s.want_hide = true } else { complain(mut s, problem) }
+    if ok { s.want_hide = true } else { present_feedback(mut s, .Failure(problem.clone()), true) }
     s.dirty = true
 }
 
@@ -22,7 +22,7 @@ fn open_thing(mut s: State, what: str, as_text: bool) needs { Native } {
     finish(mut s, run > 0u64, if what.starts_with("/") { "$name is not there any more" } else { "No app opens this link" })
 }
 
-fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.WindowHost, Native } {
+fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Action) needs { ui.WindowHost, Native, PluginHost } {
     match move act {
         // Views are opened by `update` itself.
         .None | .Go(_) => {}
@@ -39,6 +39,30 @@ fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.
         }
         .Open(what) => open_thing(mut s, what, false),
         .Edit(path) => open_thing(mut s, path, true),
+        .SendSelection => {
+            if s.transform.stage is .Review { PluginHost.transform_send() }
+        }
+        .ReplaceSelection => {
+            if !s.transform.stage.can_replace() { return }
+            if PluginHost.transform_replace() == 1u64 { s.want_hide = true }
+            else {
+                s.transform.stage = .Result
+                present_feedback(mut s, .Failure("Selection changed or read-only. Copy instead."), visible)
+            }
+        }
+        .Plugin(key, number) => {
+            match invoke_plugin(key, number) {
+                .Started => {}
+                .ReturnFocus => s.want_hide = true,
+                .AccessDenied => present_feedback(mut s, .AccessDenied, visible),
+                .NoWindow => present_feedback(mut s, .Failure("Select a resizable window outside full screen"), visible),
+                .UnknownCommand => present_feedback(mut s, .Failure("Unknown plugin command. Reload with ⌘R."), visible),
+                .Busy => present_feedback(mut s, .Failure("Plugin is busy. Try again shortly."), visible),
+                .Disabled => present_feedback(mut s, .Failure("Plugin changed or disabled. Reload with ⌘R."), visible),
+                .InvalidArgument => present_feedback(mut s, .Failure("Invalid command argument"), visible),
+                .Unavailable => present_feedback(mut s, .Failure("Could not start plugin"), visible),
+            }
+        }
         .RunShell(cmd) => {
             let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, cmd.command)
             if run > 0u64 { started(mut s, run, cmd.name, if cmd.users { .Users } else { .BuiltIn }) }
@@ -77,9 +101,7 @@ fn poll_failures(mut s: State, visible: bool) needs { Native } {
     loop {
         let failure = Native.run_failure()
         if failure == 0u64 { break }
-        update(mut s, .CommandFailed { run: failure / 256u64, code: failure % 256u64 })
-        // On screen it is said already.
-        if visible { s.notice = "" }
+        update(mut s, .CommandFailed { run: failure / 256u64, code: failure % 256u64, visible })
         s.dirty = true
     }
 }
@@ -121,44 +143,48 @@ fn register(mut sh: ui.Window, id: u32, text: str) -> bool needs { ui.WindowHost
 
 /// Give back every shortcut.
 fn drop_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
-    if !s.sandbox { for i in 0..s.bound.len() + 1u64 { let _ = sh.unregister_hotkey(HOTKEY_ID + i.to_u32()) } }
-    s.bound.clear()
+    if !s.sandbox {
+        let _ = sh.unregister_hotkey(HOTKEY_ID)
+        for i in 0..s.bound.len() { let _ = sh.unregister_hotkey(s.first_binding_id + i.to_u32()) }
+    }
+    retire_shortcuts(mut s)
 }
 
 /// Register the shortcut from the settings, or say that there is none, and those of the bindings. macOS does
 /// not tell when another app has the same one: both are accepted, so that can't be reported here.
-fn apply_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+fn apply_hotkeys(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native } {
     drop_hotkeys(mut s, mut sh)
     let ok = s.sandbox || register(mut sh, HOTKEY_ID, s.prefs.hotkey)
     for i in 0..s.bindings.len() {
         if s.bindings[i].shortcut.len() == 0u64 { continue }
-        s.bound.push(s.bindings[i].target.clone())
-        let took = s.sandbox || register(mut sh, HOTKEY_ID + s.bound.len().to_u32(), s.bindings[i].shortcut)
+        let keys = s.bindings[i].shortcut.clone()
+        let .Some(hk) = parse_hotkey(keys) else { continue }
+        let id = s.first_binding_id + s.bound.len().to_u32()
+        let took = s.sandbox || (Native.shortcut_taken(hotkey_code(keys, hk).to_u64(), hk.modifiers()) != 1u64 && register(mut sh, id, keys))
         s.bindings[i].refused = !took
+        if took { s.bound.push(s.bindings[i].target.clone()) }
     }
     if ok { return }
     let problem = "macOS refused ${std.text.join(hotkey_caps(s.prefs.hotkey), " ")}, choose another shortcut in Settings"
-    complain(mut s, problem)
-    s.notice = problem
+    if visible { complain(mut s, problem) } else { defer_failure(mut s, problem) }
     s.dirty = true
 }
 
 /// Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be
 /// had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
-fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+fn try_hotkey(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native } {
     let text = s.pane.try_hotkey.clone()
     let target = s.pane.record_for.clone()
     s.pane.try_hotkey = ""
+    let alias = s.suggested_alias.clone()
+    s.suggested_alias = ""
     s.dirty = true
     let hk = parse_hotkey(text) ?? Hotkey {}
-    let mods = (if hk.cmd { 1u64 } else { 0u64 }) + (if hk.shift { 2u64 } else { 0u64 }) + (if hk.opt { 4u64 } else { 0u64 }) + (if hk.ctrl { 8u64 } else { 0u64 })
+    let mods = hk.modifiers()
     let caps = std.text.join(hotkey_caps(text), " ")
-    let owner = shortcut_owner(s, text, target)
-    let old = if target.len() > 0u64 { shortcut_of(s, target) } else { s.prefs.hotkey.clone() }
-    let problem = if owner.len() > 0u64 {
-        "$caps already opens $owner"
-    } else if target.len() > 0u64 && old.len() == 0u64 && shortcut_count(s.bindings) >= MAX_SHORTCUTS {
-        "All $MAX_SHORTCUTS shortcuts are in use"
+    let conflict = shortcut_conflict(s, target, text)
+    let problem = if conflict.len() > 0u64 {
+        conflict
     } else if !s.headless && Native.shortcut_taken(hotkey_code(text, hk).to_u64(), mods) == 1u64 {
         "macOS uses $caps itself"
     } else if !s.sandbox && !register(mut sh, HOTKEY_ID, text) {
@@ -170,11 +196,15 @@ fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
     } else {
         if target.len() > 0u64 {
             set_binding(mut s, target, .Shortcut, text)
+            if alias.len() > 0u64 {
+                set_binding(mut s, target, .Alias, alias)
+                rebuild(mut s)
+            }
         } else {
             s.prefs.hotkey = text.clone()
             s.changed.push(("hotkey", text))
         }
         pane_note(mut s, "Shortcut changed", false)
     }
-    apply_hotkeys(mut s, mut sh)
+    apply_hotkeys(mut s, mut sh, visible)
 }

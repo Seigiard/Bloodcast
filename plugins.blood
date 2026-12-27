@@ -1,0 +1,99 @@
+namespace bloodcast
+
+pub struct PluginCommand {
+    pub key: str
+    pub title: str
+    pub provider: str
+    pub icon: str = "terminal"
+    pub number_argument: bool = false
+    pub confirm: bool
+}
+
+pub struct PluginQuery {
+    pub reset: bool = false
+    pub pending: bool = false
+    pub moved: bool = false
+    pub rows: Vec<ResultItem> = []
+    pub source: Option<MenuItem> = Option.None
+}
+
+fn reset_plugin_query(mut s: State) {
+    if !s.has_queries { return }
+    let pending = s.mode is .All && s.query.trim().len() > 0u64
+    s.plugin_query = PluginQuery { reset: true, pending }
+}
+
+struct PluginCatalog {
+    commands: Vec<PluginCommand> = []
+    problems: Vec<str> = []
+    has_queries: bool = false
+    decorators: RowDecorators = RowDecorators {}
+}
+
+struct QueryItem { title: str, copy: str, note: str }
+
+struct QueryResponse {
+    error: str = ""
+    source: Option<(str, str)> = .None
+    items: Vec<QueryItem> = []
+}
+
+fn install_catalog(mut s: State, move catalog: PluginCatalog) {
+    // A copy action in the open menu must not outlive its provider.
+    if s.plugin_query.rows.len() > 0u64 { s.menu = Menu {} }
+    s.plugin_query = PluginQuery {}
+    s.has_queries = catalog.has_queries
+    reset_plugin_query(mut s)
+    s.plugin_commands = catalog.commands
+    s.transform = TextSession {}
+    forget_plugin_results(mut s)
+    s.decorators = catalog.decorators
+    s.plugin_problems = catalog.problems
+    s.accessories.clear()
+    // A confirmation opened before reload must never authorize the new executable.
+    for item in s.menu.items {
+        if item.act is .Run(.Plugin(_, _)) {
+            s.menu = Menu {}
+            break
+        }
+    }
+    if s.action is .Plugin(_, _) | .SendSelection | .ReplaceSelection { s.action = .None }
+}
+
+fn plugin_paths(s: State) -> str {
+    let paths = ""
+    let y: f32 = 0.0
+    for i in 0..s.results.len() {
+        y += section_height(s, i)
+        if y >= s.scroll + LIST_H - FOOTER_H { break }
+        y += item_height(s, i)
+        if y <= s.scroll || !(s.results[i].kind is .App) { continue }
+        let app = s.results[i].payload.clone()
+        if !app.starts_with("/") || app.contains("\n") || app.contains("\r") || app.contains("\t") { continue }
+        if paths.len() > 0u64 { paths.push("\n") }
+        paths.push(app)
+    }
+    paths
+}
+
+fn apply_query(mut s: State, move response: QueryResponse) {
+    if !s.plugin_query.pending || s.menu.open { return }
+    s.plugin_query.pending = false
+    if response.error.len() > 0u64 { complain(mut s, response.error) }
+    if response.source is .Some((label, url)) {
+        s.plugin_query.source = .Some(MenuItem { label: label.clone(), act: .Run(.Open(url.clone())) })
+    }
+    for item in response.items {
+        s.plugin_query.rows.push(ResultItem {
+            kind: .Calculator, title: item.title.clone(), note: item.note.clone(), payload: "equals"
+            action: .Copy(item.copy.clone()), score: 1900, section: "Answer"
+        })
+    }
+    let keep = if s.plugin_query.moved && s.results.get_view(s.sel) is .Some(r) { r.key.clone() } else { "" }
+    rebuild(mut s)
+    if keep.len() > 0u64 && s.results.find_index(|r| r.key == keep) is .Some(i) {
+        s.sel = i
+        reveal_selection(mut s)
+    }
+    s.dirty = true
+}

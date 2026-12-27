@@ -1,0 +1,204 @@
+namespace bloodcast
+
+extern service PluginHost {
+    fn preferences_load(mut bytes: [u8]) -> u64 = "bloodcast_preferences_load"
+    fn preferences_save(data: [u8]) -> u64 = "bloodcast_preferences_save"
+    fn plugins_load(home: [u8], mut out: [u8]) -> u64 = "bloodcast_plugins_load"
+    fn plugins_invoke(key: [u8]) -> u64 = "bloodcast_plugins_invoke"
+    fn plugins_query(text: [u8], mut out: [u8]) -> u64 = "bloodcast_plugins_query"
+    fn plugins_poll(paths: [u8], mut out: [u8]) -> u64 = "bloodcast_plugins_poll"
+    fn transform_clear() = "bloodcast_transform_clear"
+    fn transform_send() = "bloodcast_transform_send"
+    fn transform_replace() -> u64 = "bloodcast_transform_replace"
+    fn plugins_stop() = "bloodcast_plugins_stop"
+}
+
+@derive(Copy)
+enum PluginStart {
+    UnknownCommand
+    Started
+    ReturnFocus
+    AccessDenied
+    NoWindow
+    Busy
+    Disabled
+    InvalidArgument
+    Unavailable
+}
+
+fn invoke_plugin(key: str, number: str) -> PluginStart needs { PluginHost } {
+    let request = if number.len() == 0u64 { key.clone() } else { "$key\t$number" }
+    match PluginHost.plugins_invoke(request) {
+        0 => .UnknownCommand
+        1 => .Started
+        2 => .ReturnFocus
+        3 => .AccessDenied
+        4 => .NoWindow
+        5 => .Busy
+        6 => .Disabled
+        7 => .InvalidArgument
+        _ => .Unavailable
+    }
+}
+
+fn plugin_event(mut s: State, text: str, visible: bool) {
+    if decode_feedback(text) is .Some(feedback) {
+        present_feedback(mut s, move feedback, visible)
+    }
+}
+
+priv fn decode_feedback(text: str) -> Option<CommandFeedback> {
+    let at = text.find("\t") ?? text.len()
+    if at == text.len() { return .None }
+    let kind = text[0u64..at]
+    let payload = text[at + 1u64..]
+    if kind == "background" { return .None }
+    if kind == "failed" { return .Some(.TransformFailure(payload.clone())) }
+    let stage: TextStage = match kind {
+        "review" => .Review
+        "working" => .Working
+        "replace" => .Replaceable
+        "result" => .Result
+        _ => .Idle
+    }
+    if !(stage is .Idle) { return .Some(.Text(stage, payload.clone())) }
+    let lines = text.lines()
+    let head = lines[0].split("\t")
+    if head.len() != 2u64 { return .None }
+    let value = head[1].clone()
+    if kind == "error" { return .Some(.Failure(value)) }
+    if kind == "done" { return .Some(.Success(value)) }
+    if kind != "status" || !value.starts_with("app:/") { return .None }
+    let items: Vec<Accessory> = []
+    for i in 1u64..lines.len() {
+        let fields = lines[i].split("\t")
+        if fields.len() != 3u64 { continue }
+        let art: AccessoryKind = match fields[0] {
+            "text" => .Text
+            "badge" => .Badge
+            "icon" => .Icon
+            "counter" => .Counter
+            _ => continue
+        }
+        items.push(Accessory { kind: art, priority: std.num.parse_i64(fields[1]) ?? 0, text: fields[2].clone() })
+    }
+    .Some(.Decoration(value, move items))
+}
+
+fn load_plugins(mut s: State, mut bytes: Vec<u8>) needs { PluginHost, std.sys.Env } {
+    let n = PluginHost.plugins_load(home_dir(), mut bytes)
+    let catalog = std.text.from_utf8_slice(bytes.view_of()[0u64..n]) ?? "!Could not read the plugin list"
+    plugin_catalog(mut s, catalog)
+    s.preference_request = .None
+    read_preferences(mut s)
+}
+
+fn poll_plugins(mut s: State, visible: bool, mut bytes: Vec<u8>) needs { PluginHost } {
+    if s.has_queries { poll_query(mut s, visible, mut bytes) }
+    let paths = if visible && s.decorators.live_status { plugin_paths(s) } else { "" }
+    let n = PluginHost.plugins_poll(paths, mut bytes)
+    if n == 0u64 { return }
+    let text = std.text.from_utf8_slice(bytes.view_of()[0u64..n]) ?? ""
+    plugin_event(mut s, text, visible)
+}
+
+priv fn poll_query(mut s: State, visible: bool, mut bytes: Vec<u8>) needs { PluginHost } {
+    if s.plugin_query.reset {
+        // Several edits can arrive in one turn, even a return to the same text.
+        let _ = PluginHost.plugins_query("", mut bytes)
+        s.plugin_query.reset = false
+    }
+    if !visible || s.menu.open || !s.plugin_query.pending { return }
+    let n = PluginHost.plugins_query(s.query, mut bytes)
+    if n == 1u64 { return }
+    if n == 0u64 {
+        s.plugin_query.pending = false
+        restore_fallbacks(mut s)
+        return
+    }
+    let text = std.text.from_utf8_slice(bytes.view_of()[0u64..n]) ?? ""
+    query_event(mut s, text)
+}
+
+fn plugin_catalog(mut s: State, text: str) {
+    let catalog = PluginCatalog {}
+    for line in text.lines() {
+        if line == "@queries" {
+            catalog.has_queries = true
+            continue
+        }
+        if line == "@decorators" {
+            catalog.decorators.live_status = true
+            continue
+        }
+        if line == "@binding\tbinding.alias" {
+            catalog.decorators.binding_alias = true
+            continue
+        }
+        if line == "@binding\tbinding.shortcut" {
+            catalog.decorators.binding_shortcut = true
+            continue
+        }
+        if line.starts_with("!") {
+            catalog.problems.push(line[1u64..].clone())
+            continue
+        }
+        let fields = line.split("\t")
+        if fields.len() == 2u64 && fields[0] == "@number" {
+            if catalog.commands.find_index(|c| c.key == fields[1]) is .Some(i) {
+                catalog.commands[i].number_argument = true
+            }
+            continue
+        }
+        if fields.len() < 3u64 || fields.len() > 4u64 { continue }
+        let window = fields.len() == 4u64 && fields[3] == "@window"
+        let icon = if window { "monitor" } else if fields.len() == 4u64 { fields[3].clone() } else { "terminal" }
+        let key = fields[0].split(":")
+        if key.len() != 3u64 || key[0] != "plugin" { continue }
+        catalog.commands.push(PluginCommand { icon, key: fields[0].clone(), title: fields[1].clone(), provider: if window { "Window Management" } else { key[1].clone() }, confirm: fields[2] == "1" })
+    }
+    install_catalog(mut s, move catalog)
+}
+
+fn query_event(mut s: State, text: str) {
+    let response = QueryResponse {}
+    let lines = text.lines()
+    if lines.len() > 0u64 {
+        let header = lines[0].split("\t")
+        if header[0] == "error" && header.len() == 2u64 {
+            response.error = header[1].clone()
+        } else if header[0] == "results" {
+            if header.len() == 3u64 && header[2].starts_with("https://") {
+                response.source = .Some((header[1].clone(), header[2].clone()))
+            }
+            for i in 1u64..lines.len() {
+                let fields = lines[i].split("\t")
+                if fields.len() < 2u64 { continue }
+                let note = if fields.len() > 2u64 { fields[2].clone() } else { "" }
+                response.items.push(QueryItem { title: fields[0].clone(), copy: fields[1].clone(), note })
+            }
+        }
+    }
+    apply_query(mut s, move response)
+}
+
+fn read_preferences(mut s: State) needs { PluginHost } {
+    let bytes = Vec.filled<u8>(1048576u64, 0u8)
+    let n = PluginHost.preferences_load(mut bytes)
+    let text = std.text.from_utf8_slice(bytes.view_of()[0u64..n]) ?? "!Could not read plugin settings"
+    preference_catalog(mut s, text)
+}
+
+fn save_preferences(mut s: State, provider: str, reset: bool) needs { PluginHost } {
+    let data = provider.clone()
+    if !reset {
+        for f in s.plugin_prefs {
+            if f.provider == provider { data.push("\n${f.id}\t${f.value}") }
+        }
+    }
+    if PluginHost.preferences_save(data) == 1u64 {
+        preferences_saved(mut s, provider, reset)
+    } else {
+        pane_note(mut s, "Could not save $provider settings. Check the values or reload with ⌘R.", true)
+    }
+}

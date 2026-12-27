@@ -1,0 +1,58 @@
+namespace bloodcast
+
+test "a suggested alias is opt-in and survives reopening the launcher" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = State {}
+        plugin_catalog(mut s, "plugin:audio:toggle\tPlay or Pause\t0\n")
+        preference_catalog(mut s, "@suggest\tplugin:audio:toggle\tzq\t\n")
+        update(mut s, .SetQuery("zq"))
+        assert s.results.find_index(|r| r.key == "plugin:audio:toggle") is .None
+        assert suggestion_label(s, "plugin:audio:toggle") == "zq"
+
+        // #when
+        update(mut s, .Pane(.Suggestion("plugin:audio:toggle")))
+        assert save_bindings(s.binding_edits)
+        let reopened = State {}
+        plugin_catalog(mut reopened, "plugin:audio:toggle\tPlay or Pause\t0\n")
+        load_all(mut reopened)
+        update(mut reopened, .SetQuery("zq"))
+
+        // #then
+        assert reopened.results[0].key == "plugin:audio:toggle"
+    }
+}
+
+test "a plugin cannot replace a custom shortcut or take another command's alias" {
+    // #given
+    let s = State { bindings: [
+        Binding { target: "view:clipboard", alias: "his" }
+        Binding { target: "plugin:audio:toggle", shortcut: "ctrl+shift+l" }
+    ] }
+    plugin_catalog(mut s, "plugin:audio:toggle\tPlay or Pause\t0\n")
+    preference_catalog(mut s, "@suggest\tplugin:audio:toggle\tHIS\toption+p\n")
+    assert suggestion_label(s, "plugin:audio:toggle") == "HIS"
+
+    // #when
+    update(mut s, .Pane(.Suggestion("plugin:audio:toggle")))
+
+    // #then
+    assert s.pane.note_bad && s.binding_edits.len() == 0u64 && s.pane.try_hotkey == ""
+    assert shortcut_of(s, "plugin:audio:toggle") == "ctrl+shift+l"
+}
+
+test "a shortcut suggestion uses the same conflict checks as the recorder" {
+    // #given
+    let s = State { bindings: [Binding { target: "view:clipboard", shortcut: "shift+cmd+v" }] }
+    plugin_catalog(mut s, "plugin:audio:toggle\tPlay or Pause\t0\n")
+    preference_catalog(mut s, "@suggest\tplugin:audio:toggle\tzq\tcmd+shift+v\n")
+    assert suggestion_label(s, "plugin:audio:toggle") == "zq · ⇧⌘V"
+
+    // #when
+    update(mut s, .Pane(.Suggestion("plugin:audio:toggle")))
+
+    // #then
+    assert s.pane.note_bad && s.binding_edits.len() == 0u64 && s.pane.try_hotkey == ""
+    assert shortcut_of(s, "view:clipboard") == "shift+cmd+v"
+}

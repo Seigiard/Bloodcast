@@ -1,5 +1,7 @@
 # Architecture
 
+See the [local plugin protocol](plugins/README.md) for commands, inline search results, live application status and example messages.
+
 ## Files
 
 | File | Holds |
@@ -14,6 +16,15 @@
 | `sources.blood` | Apps, commands, snippets, settings panes, system actions |
 | `clips.blood` | Clipboard history |
 | `updates.blood` | Asking GitHub for the latest version, and telling of a newer one |
+| `plugins.blood`, `accessories.blood` | Plugin command targets, query results, visible rows and status layout |
+| `plugin_host.blood` | Native service, request encoding and decoding of catalogue entries, events and query replies |
+| `command_feedback.blood` | Palette feedback, selection review, progress, result state and permitted actions |
+| `native/plugin_platform.h` | Platform operations available to the runtime |
+| `native/transform.inc`, `native/selection.inc` | Transform lifetime and macOS selection access, respectively |
+| `native/plugin_catalog.inc`, `native/plugin_runtime.m`, `native/plugin_runner.inc` | Package approval, request scheduling and child processes |
+| `plugin_controls.blood`, `plugin_preferences.blood` | Settings forms, drafts, validation feedback and opt-in shortcut suggestions |
+| `native/plugin_preferences.inc` | Reading and atomically saving settings for approved plugins |
+| `plugins/windows/main.rb`, `native/windows.inc` | The Windows plugin computes layouts. AppKit checks the focused window, applies bounded frames and keeps restore history |
 | `bindings.blood` | Aliases, and global shortcuts for what the search finds |
 | `habits.blood` | Learned ranking and favorites |
 | `files.blood` | Reading and writing `~/.bloodcast` without ever losing a file |
@@ -26,6 +37,50 @@
 
 `update` has no side effects. It records what should happen in `State`, and the loop in `main.blood`
 has it done. That is what makes nearly everything testable without a window.
+
+## Row decorations
+
+A package without `run` can opt into a local binding hint. After approval, the native loader sends
+each requested source once per catalogue. Bloodcast resolves the current binding by result key
+and draws the alias after the title or the shortcut at the trailing edge. The package receives no
+binding data. Reloading replaces the set of sources without changing search or shortcut registration.
+
+Live app status follows a separate path. The runtime schedules approved decorators for visible apps
+and combines their replies by app. The palette fits this status into the space left by the title,
+binding hints and actions.
+
+## Command flow
+
+Search and shortcuts share catalogue keys and activation rules. A numeric argument belongs to the action.
+The key used for favorites, bindings and usage stays the same. The event loop drains global shortcuts in
+order so each action can complete its dispatch before the next takes its place.
+
+The plugin adapter translates the native wire format into Blood values. The palette decides how to present
+them. Explicit failures can summon the palette. Background decoration failures leave focus alone. Only a
+host permission failure can offer a link to Accessibility settings. A plugin message cannot request it.
+
+`command_feedback.blood` owns the footer and pending notices. A requested result takes precedence
+over a deferred launch failure. Opening the palette consumes one notice. A text preview leaves
+pending notices alone. The queue holds up to 16 distinct notices. At capacity, a new explicit
+request displaces the last notice and a new background error is dropped.
+
+The native adapter distinguishes unknown commands, busy plugins, changed or disabled packages,
+and invalid arguments. A process that exits unsuccessfully reports its numeric exit code. The
+runner discards stderr and ignores stdout on failure because either stream may contain private data.
+
+An external process replies to one JSON v1 request. The runtime validates its request ID and result kind.
+Search uses request identity even when a query returns to the same spelling. A text transform owns a
+cancellable session. Closing the result or editing the search retires that session. Replacement rechecks
+the original selection. The macOS adapter owns the window and field references and copies secrets
+directly to the pasteboard. Neither references nor passwords belong in the palette state.
+
+Run `tests/plugins/run.sh` with Blood on PATH. It checks direct service dependencies using the Blood
+compiler and checks the native runtime's transitive imports using Clang. It exercises both permitted
+and rejected dependencies. The manager tests compare the host windows before and after plugin
+operations. The runner tests cover process limits, cancellation and safe exit diagnostics.
+These checks cover application code. Installed executables still run as
+the local user.
+
 
 The window is layered, bottom to top: panel `NSGlassEffectView`, dark scrim, the Metal view with the
 rows, one `NSGlassEffectView` for each control and the open menu, then Blood's overlay Metal view with

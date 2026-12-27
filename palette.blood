@@ -128,8 +128,6 @@ pub struct Pointer {
 }
 
 pub struct State {
-    pub decorators: RowDecorators = RowDecorators {}
-    pub accessories: Vec<RowAccessories> = []
     pub query: str = ""
     pub mode: Mode = .All
     pub sel: u64 = 0
@@ -139,6 +137,18 @@ pub struct State {
     pub scroll_push: bool = false
     pub apps: Vec<AppEntry> = []
     pub commands: Vec<CommandEntry> = []
+    pub plugin_prefs: Vec<PluginPref> = []
+    pub preference_errors: Vec<str> = []
+    pub preference_request: Option<(str, bool)> = .None
+    pub suggestions: Vec<Binding> = []
+    pub suggested_alias: str = ""
+    pub transform: TextSession = TextSession {}
+    pub plugin_commands: Vec<PluginCommand> = []
+    pub decorators: RowDecorators = RowDecorators {}
+    pub has_queries: bool = false
+    pub plugin_query: PluginQuery = PluginQuery {}
+    pub plugin_problems: Vec<str> = []
+    pub accessories: Vec<RowAccessories> = []
     pub snippets: Vec<SnippetEntry> = []
     pub system: Vec<SystemEntry> = []
     pub clipboard: Vec<Clip> = []
@@ -149,12 +159,11 @@ pub struct State {
     pub status: str = ""
     /// `status` reports a problem.
     pub status_bad: bool = false
+    pub access_link: bool = false
     pub action: Action = .None
     /// Commands started and not known to have failed, newest last.
     pub runs: Vec<Started> = []
-    /// Something that went wrong while the palette was hidden, for when it opens.
-    pub notice: str = ""
-    /// Said on screen without the palette, once the action worked.
+    pub notices: Vec<PaletteNotice> = []
     pub tell: str = ""
     /// Files that could not be read, and lines in them that make no sense.
     pub problems: Vec<str> = []
@@ -191,7 +200,8 @@ pub struct State {
     /// Aliases and global shortcuts, in the order of their file, and what the window changed in them.
     pub bindings: Vec<Binding> = []
     pub binding_edits: Vec<BindingEdit> = []
-    /// The targets whose shortcuts macOS has now. The first one has the number after `HOTKEY_ID`.
+    /// Events can still be queued after unregistration, so a new set uses fresh IDs.
+    pub first_binding_id: u32 = 2u32
     pub bound: Vec<str> = []
     pub pane: Pane = Pane {}
     pub news: News = News {}
@@ -230,6 +240,7 @@ pub enum Msg {
     Pick(u64)
     ToggleFavorite
     OpenSettings
+    OpenAccessibility
     /// Something in the settings window.
     Pane(PaneMsg)
     SetMode(Mode)
@@ -245,7 +256,7 @@ pub enum Msg {
     /// The clip that came with this clipboard change turned out to be a secret.
     ClipboardMarked(i64)
     /// A command ended with this exit code.
-    CommandFailed { run: u64, code: u64 }
+    CommandFailed { run: u64, code: u64, visible: bool }
 }
 
 @derive(Copy, Eq)
@@ -282,7 +293,8 @@ pub fn load_all(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     s.favorites = load_favorites(mut unread)
     for u in unread { s.problems.push(u.clone()) }
     settle_habits(mut s.habits, s.now)
-    s.notice = problem_summary(s)
+    let problem = problem_summary(s)
+    if problem.len() > 0u64 { defer_failure(mut s, problem) }
     rebuild(mut s)
 }
 
@@ -295,10 +307,12 @@ pub fn problem_summary(s: State) -> str {
 /// Reload commands, snippets, settings and bindings from disk, keeping apps and clipboard history.
 pub fn reload_files(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     let problems: Vec<str> = []
+    for p in s.plugin_problems { problems.push(p.clone()) }
+    for p in s.preference_errors { problems.push(p.clone()) }
     s.prefs = load_prefs(mut problems)
     s.commands = load_commands(mut problems)
     s.snippets = load_snippets(mut problems)
-    s.bindings = load_bindings(s.prefs.hotkey, mut problems)
+    s.bindings = load_bindings(s, mut problems)
     s.problems = problems
     rebuild(mut s)
 }
@@ -321,18 +335,6 @@ pub fn item_top(s: State, index: u64) -> f32 {
     let y: f32 = 0.0
     for i in 0..index { y += section_height(s, i) + item_height(s, i) }
     y
-}
-
-/// Report a result in the footer.
-pub fn say(mut s: State, text: str) {
-    s.status = text.clone()
-    s.status_bad = false
-}
-
-/// Report a problem in the footer.
-pub fn complain(mut s: State, text: str) {
-    s.status = text.clone()
-    s.status_bad = true
 }
 
 /// The results `first..end` near enough to the viewport to be drawn.
@@ -380,15 +382,17 @@ pub fn reveal_selection(mut s: State) {
 
 /// Whether the middle of the selected row can be seen above the footer.
 pub fn selection_in_view(s: State) -> bool {
+    if s.sel >= s.results.len() { return false }
     let middle = item_top(s, s.sel) + section_height(s, s.sel) + item_height(s, s.sel) / 2.0
     middle >= s.scroll && middle <= s.scroll + LIST_H - FOOTER_H
 }
 
 /// Rebuild for a new query or mode, starting again from the top.
 priv fn restart(mut s: State) {
+    reset_plugin_query(mut s)
     s.sel = 0
     s.pointer = Pointer {}
-    s.status = ""
+    say(mut s, "")
     rebuild(mut s)
     scroll_to(mut s, 0.0)
 }
@@ -398,11 +402,14 @@ priv fn close_menu(mut s: State) {
     s.pointer = Pointer {}
 }
 
-priv fn open_confirm(mut s: State, title: str, act: Action, from: Option<(f32, f32)>) {
+priv fn open_confirm(mut s: State, item: ResultItem, from: Option<(f32, f32)>) {
+    let title = item.title.clone()
+    let act = action_of(s, item)
     s.pointer = Pointer {}
     s.menu = Menu {
         open: true
         asks: true
+        key: item.key.clone()
         title: if title == "Empty Trash" { "Empty the Trash for good?" } else { "$title now?" }
         items: [
             MenuItem { label: "Cancel", act: .Close }
@@ -494,8 +501,9 @@ pub fn point_at(mut s: State, x: f32, y: f32, row: Option<u64>) {
     } else {
         if i == s.sel || i >= s.results.len() { return }
         s.sel = i
+        s.plugin_query.moved = true
         // A problem stays until it can have been read.
-        if !s.status_bad { s.status = "" }
+        if !s.status_bad { say(mut s, "") }
     }
     s.dirty = true
 }
@@ -545,6 +553,9 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
     let main = action_of(s, item)
     let clip = item.kind is .Clipboard
     let first: Vec<MenuItem> = [MenuItem { label: primary_label(s, item), act: .Run(main.clone()) }]
+    if item.kind is .Calculator && s.plugin_query.source is .Some(source) {
+        first.push(source.clone())
+    }
     if main is .Paste(text) { first.push(MenuItem { label: "Copy", act: .Run(.Copy(text.clone())), hint: "⌘↩" }) }
     if item.kind is .App {
         first.push(MenuItem { label: "Show in Finder", act: .Run(.Reveal(item.payload.clone())), hint: "⌘↩" })
@@ -623,21 +634,24 @@ pub fn activate_at(mut s: State, index: u64) {
     let .Some(item) = s.results.get_cloned(index) else { return }
     s.sel = index
     reveal_selection(mut s)
+    activate_item(mut s, item, false)
+}
+
+fn activate_item(mut s: State, item: ResultItem, shortcut: bool) {
     if item.confirm {
-        open_confirm(mut s, item.title, item.action, .None)
+        if shortcut {
+            s.mode = .All
+            s.query = item.title.clone()
+            restart(mut s)
+            follow(mut s, item.key)
+            s.summon = true
+        }
+        open_confirm(mut s, item, .None)
         return
     }
     let act = action_of(s, item)
+    if shortcut && act is .Copy(_) { s.tell = "“${item.title}” is copied. Press Cmd+V to paste it" }
     run_item(mut s, item.key, act)
-}
-
-/// Ask about `item` as if it had been searched for and chosen, so that the question stands at its row.
-pub fn ask_first(mut s: State, item: ResultItem) {
-    s.mode = .All
-    s.query = item.title.clone()
-    restart(mut s)
-    follow(mut s, item.key)
-    open_confirm(mut s, item.title, item.action, .None)
 }
 
 /// Do `act`, and remember that `key` was used.
@@ -698,12 +712,14 @@ priv fn pick(mut s: State, index: u64) {
             say(mut s, "Past use forgotten")
         }
         .Run(act) => {
-            if item is .Some(it) {
-                // The menu's first row on something that needs confirming still has to ask.
-                if it.confirm && !choice.danger {
-                    open_confirm(mut s, it.title, it.action, from)
+            // A shortcut may ask for confirmation even if search hides that entire category.
+            if choice.danger {
+                run_item(mut s, about, act)
+            } else if item is .Some(it) && it.key == about {
+                if it.confirm {
+                    open_confirm(mut s, it, from)
                 } else {
-                    run_item(mut s, if index == 0u64 || choice.danger && it.confirm { it.key.clone() } else { "" }, act)
+                    run_item(mut s, if index == 0u64 { about.clone() } else { "" }, act)
                 }
             }
         }
@@ -731,6 +747,7 @@ priv fn query_of(text: str) -> str {
 /// `state.action`, `state.want_hide`, `state.want_quit`, `state.need_reload`, `state.habits_dirty`,
 /// `state.changed`, `state.binding_edits` and `state.pane`.
 pub fn update(mut s: State, move msg: Msg) {
+    if text_input(mut s, msg) { return }
     let menu = s.menu.open
     match move msg {
         .SetQuery(text) => {
@@ -749,8 +766,9 @@ pub fn update(mut s: State, move msg: Msg) {
                 return
             }
             if s.results.len() == 0u64 { return }
+            s.plugin_query.moved = true
             s.sel = one_row(s.sel, s.results.len(), delta)
-            s.status = ""
+            say(mut s, "")
             reveal_selection(mut s)
         }
         // A click outside an open menu only closes it.
@@ -783,6 +801,7 @@ pub fn update(mut s: State, move msg: Msg) {
             }
             if row_at(s, x, y) is .Some(i) {
                 s.sel = i
+                s.plugin_query.moved = true
                 open_actions(mut s, .Some((x, y)))
             }
         }
@@ -810,6 +829,11 @@ pub fn update(mut s: State, move msg: Msg) {
             s.mode = .All
             restart(mut s)
         }
+        .OpenAccessibility => {
+            if s.access_link && s.status.len() > 0u64 {
+                s.action = .Open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            }
+        }
         .OpenSettings => {
             close_menu(mut s)
             s.action = .OpenSettings
@@ -825,7 +849,7 @@ pub fn update(mut s: State, move msg: Msg) {
             change_clips(mut s) { mut items => clipboard_push(mut items, clip.clone()) }
         }
         .ClipboardMarked(stamp) => change_clips(mut s) { mut items => items.retain(|c| c.stamp != stamp) },
-        .CommandFailed { run, code } => {
+        .CommandFailed { run, code, visible } => {
             let .Some(at) = s.runs.find_index(|r| r.run == run) else { return }
             let name = s.runs[at].name.clone()
             let text = match s.runs[at].doing {
@@ -834,8 +858,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 .Users => "“$name” failed with exit code $code"
             }
             s.runs.retain(|r| r.run != run)
-            complain(mut s, text)
-            s.notice = text
+            if visible { complain(mut s, text) } else { defer_failure(mut s, text) }
         }
     }
 }
@@ -909,6 +932,7 @@ pub fn clipboard_turn(mut s: State, stamp: i64, ms: i64, from: str) -> bool {
 
 /// Clear the transient session state when the palette hides so the next summon starts fresh.
 pub fn reset_after_hide(mut s: State) {
+    s.transform = TextSession {}
     s.query = ""
     s.mode = .All
     s.action = .None

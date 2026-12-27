@@ -9,7 +9,7 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["bloodcast_*"]
         macos: Link {
-            c_sources: ["native/bloodcast_mac.m"]
+            c_sources: ["native/bloodcast_mac.m", "native/plugin_runtime.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "Carbon", "QuartzCore", "ServiceManagement", "UniformTypeIdentifiers"]
         }

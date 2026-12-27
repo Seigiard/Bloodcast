@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+sh tests/plugins/boundary.sh native/plugin_runtime.m scripts/plugin.m
+sh tests/plugins/boundary_controls.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 clang -fobjc-arc -framework Foundation native/plugin_runner_tests.m -o "$tmp/runner"

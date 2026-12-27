@@ -1,0 +1,153 @@
+namespace bloodcast
+
+@derive(Copy)
+pub enum TextStage {
+    Idle
+    Review
+    Working
+    Result
+    Replaceable
+}
+
+pub struct TextSession {
+    pub stage: TextStage = .Idle
+    pub text: str = ""
+    pub clear: bool = false
+}
+
+pub enum CommandFeedback {
+    AccessDenied
+    Failure(str)
+    TransformFailure(str)
+    Decoration(str, Vec<Accessory>)
+    Success(str)
+    Text(TextStage, str)
+}
+
+@derive(Eq)
+pub enum PaletteNotice {
+    Result(str)
+    Problem(str)
+    AccessDenied
+}
+
+/// Report a result in the footer.
+pub fn say(mut s: State, text: str) {
+    s.access_link = false
+    s.status = text.clone()
+    s.status_bad = false
+}
+
+/// Report a problem in the footer.
+pub fn complain(mut s: State, text: str) {
+    s.access_link = false
+    s.status = text.clone()
+    s.status_bad = true
+}
+
+priv fn display_notice(mut s: State, move notice: PaletteNotice) {
+    match move notice {
+        .Result(text) => say(mut s, text),
+        .Problem(text) => complain(mut s, text),
+        .AccessDenied => {
+            complain(mut s, "Bloodcast needs Accessibility access")
+            s.access_link = true
+        }
+    }
+}
+
+// A hidden palette can receive many failures from repeated shortcuts. Keep the
+// same number of reports as the run history, reserving the front for explicit requests.
+priv const MAX_NOTICES: u64 = 16u64
+
+fn defer_failure(mut s: State, text: str) {
+    let problem = PaletteNotice.Problem(text.clone())
+    if s.notices.len() < MAX_NOTICES && s.notices.find_index(|old| old == problem) is .None {
+        s.notices.push(move problem)
+    }
+}
+
+priv fn requested_notice(mut s: State, move notice: PaletteNotice, visible: bool) {
+    s.notices.retain(|old| old != notice)
+    if visible {
+        display_notice(mut s, move notice)
+        return
+    }
+    let pending: Vec<PaletteNotice> = []
+    pending.push(move notice)
+    for older in s.notices {
+        if pending.len() == MAX_NOTICES { break }
+        pending.push(older.clone())
+    }
+    s.notices = move pending
+    s.summon = true
+}
+
+fn forget_plugin_results(mut s: State) {
+    s.notices.retain(|notice| !(notice is .Result(_)))
+}
+
+fn show_notices(mut s: State) {
+    say(mut s, "")
+    if !(s.transform.stage is .Idle) { return }
+    let .Some(next) = s.notices.get_cloned(0u64) else { return }
+    s.notices = s.notices.slice(1u64, s.notices.len())
+    display_notice(mut s, move next)
+}
+
+fn present_feedback(mut s: State, move feedback: CommandFeedback, visible: bool) {
+    match move feedback {
+        .AccessDenied => requested_notice(mut s, .AccessDenied, visible),
+        .Decoration(key, items) => {
+            set_accessories(mut s, key, move items)
+            return
+        }
+        .TransformFailure(message) => {
+            s.transform = TextSession { clear: true }
+            requested_notice(mut s, .Problem(message), visible)
+        }
+        .Failure(message) => {
+            requested_notice(mut s, .Problem(message), visible)
+        }
+        .Success(message) => {
+            let result = if message.len() > 0u64 { message } else { "Done" }
+            requested_notice(mut s, .Result(result), visible)
+        }
+        .Text(stage, text) => {
+            close_menu(mut s)
+            s.transform = TextSession { stage, text }
+            say(mut s, "")
+            if !visible { s.summon = true }
+        }
+    }
+    s.dirty = true
+}
+
+pub fn TextStage.can_replace(stage: TextStage) -> bool { stage is .Replaceable }
+
+pub fn TextStage.can_copy(stage: TextStage) -> bool { stage is .Result | .Replaceable }
+
+fn leave_transform(mut s: State) {
+    if s.transform.stage is .Idle { return }
+    if s.action is .SendSelection | .ReplaceSelection { s.action = .None }
+    s.transform = TextSession { clear: true }
+}
+
+fn text_input(mut s: State, msg: Msg) -> bool {
+    if s.transform.stage is .Idle { return false }
+    if msg is .ActivateSelected {
+        if s.transform.stage is .Review { s.action = .SendSelection }
+        if s.transform.stage.can_copy() { s.action = .Copy(s.transform.text.clone()) }
+        return true
+    }
+    if msg is .SecondAction {
+        if s.transform.stage.can_replace() { s.action = .ReplaceSelection }
+        return true
+    }
+    if msg is .Hide { s.want_hide = true; return true }
+    if msg is .SetQuery(_) | .SetMode(_) | .CycleMode(_) | .Back {
+        leave_transform(mut s)
+        return false
+    }
+    msg is .Move(_) | .Activate(_) | .OpenActions | .RightClick { .. } | .ToggleFavorite
+}

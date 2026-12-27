@@ -386,6 +386,28 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, panes: Vec<PaneWindow>, mu
         45 => {
             expect(mut c, "the palette opens beside Settings", p.visible && panes.len() == 1u64)
             expect(mut c, "nothing else was carried out", c.dropped == 2u64)
+            update(mut s, .SetMode(.All))
+            present_feedback(mut s, .AccessDenied, true)
+        }
+        46 => {
+            let link = p.w.rect_of(footer_id().child("access")) ?? ui.Rect.zero()
+            expect(mut c, "permission recovery stays in the palette", p.visible && link.w > 0.0 && link.x + link.w <= WIN_W)
+            save_palette(mut c, s, p, "22-permission")
+            plugin_event(mut s, "working\t", true)
+        }
+        47 => {
+            expect(mut c, "no copy while a command is running", p.w.rect_of(footer_id().child("primary")) is .None)
+            plugin_event(mut s, "replace\tDobrý deň. Ako sa máte?\nĎakujem za pomoc.", true)
+        }
+        48 => {
+            let copy = p.w.rect_of(footer_id().child("primary")) ?? ui.Rect.zero()
+            let replace = p.w.rect_of(footer_id().child("replace")) ?? ui.Rect.zero()
+            expect(mut c, "copy and replace fit in the palette", replace.w > 0.0 && replace.x + replace.w <= copy.x && copy.w > 0.0 && copy.x + copy.w <= WIN_W)
+            save_palette(mut c, s, p, "23-result")
+            post_click(p.sh, copy.x + copy.w / 2.0, copy.y + copy.h / 2.0)
+        }
+        49 => {
+            expect(mut c, "one click produces a single copy action", c.dropped == 3u64)
             c.finished = true
             let _ = p.sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
         }
