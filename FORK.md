@@ -10,13 +10,34 @@ For the packages and their permissions, see [the plugin guide](plugins/README.md
 | --- | --- |
 | `upstream/main` | Read-only source of author changes |
 | `origin/main` | Fast-forward mirror of upstream |
-| `origin/next` | Full fork, CI builds and integration target for new changes |
-| `series/*` | Original review snapshots and measurement evidence |
-| `feature/*` | New work based on next, with PRs into next |
-| `contrib/*` | One independent proposal based on the latest upstream main |
+| `origin/next` | Complete working build and fork CI |
+| `series/upstream` | Fixed upstream base for the original review series |
+| `series/*` | Review snapshots and measurement evidence |
+| `feature/*` | Integration work based on next |
+| `contrib/*` | Standalone proposals based on the latest upstream main |
 
-Set the pull request destination explicitly to **Seigiard/Bloodcast → next**.
-GitHub may suggest the original repository when opening a PR from a fork.
+## Keep review and integration separate
+
+**Leave demonstration PRs open.** Use them to discuss one improvement at a time.
+Integrate the code into `next` separately. Merging or retargeting the demonstration
+PR would remove the independent comparison.
+
+1. Choose a fixed base in the fork. Reuse `series/upstream` for changes based on
+   `9dc747a`. For a newer base, pin the upstream commit in a new branch such as
+   `series/base-<sha>`. For a dependent change, use its prerequisite review branch.
+2. Open the demonstration PR from `series/<change>` to that base, with both
+   branches in `Seigiard/Bloodcast`. Check that the diff shows only the intended
+   change. Keep the base fixed and the review branches available.
+3. For the working build, start a separate `feature/<change>` branch from
+   `origin/next`. Cherry-pick the relevant commits or adapt them to the fork.
+   Verify the result, then merge the integration PR into `next`. If the code is
+   already in `next`, link the existing integration and skip this step.
+4. Record the demonstration and integration links below. Confirm the
+   demonstration PR remains open after integration.
+
+For example, [#11](https://github.com/Seigiard/Bloodcast/pull/11) shows Linux CI
+against the author's code. [#10](https://github.com/Seigiard/Bloodcast/pull/10)
+integrated the fork version, including its extra plugin tests.
 
 ## Update the fork
 
@@ -34,7 +55,10 @@ that branch into next. Keep conflict resolution off main.
 
 ## Propose a change upstream
 
-Start a fresh branch at upstream/main. Cherry-pick only the relevant commits,
+Discuss the change in an upstream issue first. Link the demonstration PR.
+Wait for the maintainer’s response before opening an upstream PR.
+
+Start a fresh `contrib/<change>` branch at upstream/main. Cherry-pick only the relevant commits,
 or extract a standalone patch if a change depends on other fork features.
 Run the checks on that branch. Keep fork CI, local instructions and unrelated
 packages out of the proposal. Record the upstream PR and landed SHA below.
@@ -54,8 +78,9 @@ and registrations. Keep declined or pending features on next.
 | [#7](https://github.com/Seigiard/Bloodcast/pull/7) | Host and settings | Local |
 | [#8](https://github.com/Seigiard/Bloodcast/pull/8) | Seven optional packages | Local |
 | [#9](https://github.com/Seigiard/Bloodcast/pull/9) | Performance harness | Local |
+| [#11](https://github.com/Seigiard/Bloodcast/pull/11) | Linux CI, integrated via [#10](https://github.com/Seigiard/Bloodcast/pull/10) | [Issue #14](https://github.com/ChloeVPin/Bloodcast/issues/14) |
 
-These review snapshots are already included in next. macOS 15 compatibility
+The working build in `next` includes all the improvements above. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
 
 ## Build and verification
