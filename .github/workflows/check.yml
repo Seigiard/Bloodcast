@@ -4,6 +4,17 @@ on:
   push:
     branches: [main, next]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    # THIRD_PARTY.md and licenses/ ship in the app.
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**/*.md'
+      - 'FORK.md'
+      - 'benchmarks/README.md'
+      - 'plugins/README.md'
 
 # Pull requests run a stranger's code. This token can only read what is public anyway.
 permissions:
@@ -15,6 +26,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     # The oldest macOS that Bloodcast runs on, whose SDK has no Liquid Glass, and the one releases are built on.
     strategy:
       fail-fast: false

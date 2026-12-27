@@ -66,6 +66,15 @@ Run `scripts/make-app.sh` for an ad hoc signed build in `dist/Bloodcast.app`.
 The fork builds with `--release --opt s`. Compare identical compiler flags
 when attributing size changes to features.
 
+The Portable workflow runs Blood, benchmark comparison tests and four Ruby
+suites on Ubuntu ARM64 when a PR opens, reopens or receives commits.
+Changing draft status leaves that run alone. Check runs the macOS matrix
+independently for ready code PRs, including the transition to ready.
+Returning a PR to draft cancels its macOS run. Both workflows run on pushes
+to next. Documentation-only PRs skip Check, except for notices bundled in
+the app. If enabling branch protection, require the portable job. A required
+workflow excluded by a path filter can stay pending.
+
 Pushes to next run checks on macOS 15 and 26. The macOS 26 job uploads
 `Bloodcast-next` for download. It also measures uninstrumented bundle sizes
 on pushes and pull requests into next. With Metal it runs offscreen UI checks
