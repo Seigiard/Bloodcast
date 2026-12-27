@@ -106,6 +106,35 @@ priv fn shows_note(item: ResultItem) -> bool {
     item.note.len() > 0u64 && !(item.kind is .Snippet && item.section == "Snippets") && !(item.kind is .Setting && item.section == "System Settings")
 }
 
+priv fn cap_width(mut v: ui.View<Msg>, key: str, font: ui.Font) -> f32 {
+    let width = std.f32.ceil(v.measure_text(key, font)) + 8.0
+    if width < 20.0 { 20.0 } else { width }
+}
+
+/// Status items arrive in priority order. Only plain text can be shortened.
+priv fn draw_status(mut v: ui.View<Msg>, items: Vec<Accessory>, room: f32, font: ui.Font, st: ui.StyleId) {
+    let left = room
+    for i in 0..items.len() {
+        let a = items[i]
+        let pill = a.kind is .Badge | .Counter
+        let pad = if pill { 12.0 } else { 0.0 }
+        let budget = left - pad - 8.0
+        if budget < 12.0 { break }
+        let text = if a.kind is .Text { fit(mut v, a.text, font, budget) } else { a.text.clone() }
+        let width = v.measure_text(text, font)
+        if width > budget || text == "…" { continue }
+        if pill {
+            let bg = v.style(ui.Style { bg: .Some(wash(0.055)), radius: if a.kind is .Counter { 10.0 } else { 5.0 }, pad: ui.Insets.xy(6.0, 0.0) })
+            v.row("status_$i", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, style: bg }) { mut v =>
+                v.text("text", text, st)
+            }
+        } else {
+            v.text("status_$i", text, st)
+        }
+        left -= width + pad + 8.0
+    }
+}
+
 /// Draw the whole palette from `s`: a translucent glass panel with a borderless search field, icon rows and
 /// a sheet beside texts. It is all greys, so that the one crimson key shows where Return goes.
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -139,6 +168,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let word_font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let quiet_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet) })
     let word_st = v.style(ui.Style { font: word_font, color: .Some(ink_title) })
+    let hint_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft) })
+    let badge_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let badge_st = v.style(ui.Style { font: badge_font, color: .Some(white(0.58)) })
+    let badge_on_st = v.style(ui.Style { font: badge_font, color: .Some(ink) })
+    let badge_bg = v.style(ui.Style { bg: .Some(wash(0.095)), radius: 5.0, corners: .Squircle })
+    let badge_on_bg = v.style(ui.Style { bg: .Some(wash(0.21)), radius: 5.0, corners: .Squircle })
+    let cap_st = v.style(ui.Style { bg: .Some(wash(0.075)), border: .Some(white(0.035)), border_w: 0.5, radius: 5.0, corners: .Squircle })
     let command_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft), pad: ui.Insets { left: 4.0 } })
     // Behind an open menu everything but the row it is about steps back.
     let faded: f32 = if menu { 0.45 } else { 1.0 }
@@ -294,19 +330,57 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     v.text("title", fit(mut v, item.title, title_font, room - KEY_ROOM), if on { title_sel_st } else { title_st })
                                     v.space()
                                 } else {
-                                    let word = if on { primary_label(s, item) } else if shows_note(item) { item.note.clone() } else { "" }
-                                    let left = room - KEY_ROOM - v.measure_text(word, word_font) - 16.0
-                                    let command = if on { shown_command(item) } else { "" }
+                                    let slots = row_decorations(s, item.key)
+                                    let badge = fit(mut v, slots.after_title_badge, badge_font, 90.0)
+                                    let primary = primary_label(s, item)
+                                    let note = if (!on || item.kind is .Calculator) && shows_note(item) && !menu { item.note.clone() } else { "" }
+                                    let action_w = std.f32.ceil(v.measure_text(primary, word_font))
+                                    let tail: f32 = 0.0
+                                    for key in slots.trailing_keycaps {
+                                        tail += cap_width(mut v, key, word_font) + if tail == 0.0 { 8.0 } else { 3.0 }
+                                    }
+                                    let hint = if badge.len() > 0u64 { std.f32.ceil(v.measure_text(badge, badge_font)) + 20.0 } else { 0.0 }
+                                    let left = room - KEY_ROOM - action_w - tail - hint - 16.0
+                                    let command = if on || badge.len() > 0u64 { shown_command(item) } else { "" }
                                     if item.kind is .Calculator {
                                         v.text("title", fit(mut v, item.title, answer_font, left), answer_st)
                                     } else {
                                         let title = fit(mut v, item.title, title_font, if command.len() > 0u64 { left / 2.0 } else { left })
                                         v.text("title", title, if on { title_sel_st } else { title_st })
-                                        if command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
+                                        if badge.len() > 0u64 {
+                                            v.row("alias", ui.Box { w: .Fixed { pt: hint - 8.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: if on { badge_on_bg } else { badge_bg } }) { mut v =>
+                                                v.text("label", badge, if on { badge_on_st } else { badge_st })
+                                            }
+                                        }
+                                        let rest = left - v.measure_text(title, title_font)
+                                        if on && command.len() > 0u64 {
+                                            v.text("command", fit(mut v, command, quiet_font, rest - 12.0), command_st)
+                                        } else if note.len() == 0u64 && rest > 0.0 && slots.status_index is .Some(at) {
+                                            draw_status(mut v, s.accessories[at].items, rest, quiet_font, hint_st)
+                                        }
                                     }
                                     v.space()
-                                    // An open menu says it all, so the row says nothing.
-                                    if word.len() > 0u64 && !menu { v.text(if on { "word" } else { "note" }, word, if on { word_st } else { quiet_st }) }
+                                    if note.len() > 0u64 {
+                                        let spare = left - v.measure_text(item.title, if item.kind is .Calculator { answer_font } else { title_font }) - 8.0
+                                        if spare > 16.0 { v.text("note", fit(mut v, note, quiet_font, spare), quiet_st) }
+                                    }
+                                    if slots.trailing_keycaps.len() > 0u64 {
+                                        v.row("shortcut", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 3.0 }) { mut v =>
+                                            for k in 0..slots.trailing_keycaps.len() {
+                                                let width = cap_width(mut v, slots.trailing_keycaps[k], word_font)
+                                                v.row_ix(k, ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, justify: .Center, style: cap_st }) { mut v =>
+                                                    v.text("key", slots.trailing_keycaps[k], word_st)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if on && !menu {
+                                        v.text_box("word", primary, .Fixed { pt: action_w }, .Hug, word_st)
+                                    } else if slots.trailing_keycaps.len() > 0u64 {
+                                        // Unselected rows already have 11 points of trailing padding.
+                                        let reserve = action_w + 8.0 + 24.0 + if on { 0.0 } else { MORE_W + 8.0 - 11.0 }
+                                        v.spacer("action_room", .Fixed { pt: reserve }, .Fill)
+                                    }
                                 }
                                 if on && !menu { return_key(mut v, s, plain) }
                                 if on {

@@ -1124,3 +1124,90 @@ test "the list stays put under an open menu, which belongs to one of its rows" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.menu.open && s.scroll == 0.0 && w.scroll_of(list_id()) == 0.0
 }
+
+test "the alias and shortcut stay on their app when the selection moves" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        // #given
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
+        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "app:/Applications/Ghostty.app\tt\tctrl+shift+cmd+t\n")?
+        let s = State {}
+        s.decorators = RowDecorators { binding_alias: true, binding_shortcut: true }
+        s.apps = [
+            AppEntry { name: "Ghostty", path: "/Applications/Ghostty.app" }
+            AppEntry { name: "Ghostty Beta", path: "/Applications/Ghostty Beta.app" }
+        ]
+        reload_files(mut s)
+        update(mut s, .SetQuery("ghostty"))
+        assert s.sel == 0u64 && s.results[0].title == "Ghostty" && s.results[1].title == "Ghostty Beta"
+        let app = list_id().index(0u64)
+        let other = list_id().index(1u64)
+        let before = drawn(s)
+        let row = before.rect_of(app) ?? ui.Rect.zero()
+        let title = before.rect_of(app.child("title")) ?? ui.Rect.zero()
+        let alias = before.rect_of(app.child("alias")) ?? ui.Rect.zero()
+        let shortcut = before.rect_of(app.child("shortcut")) ?? ui.Rect.zero()
+        let action = before.rect_of(app.child("word")) ?? ui.Rect.zero()
+
+        // #when
+        update(mut s, .Move(1))
+        let after = drawn(s)
+
+        // #then
+        assert s.sel == 1u64 && after.rect_of(other.child("title")) is .Some(_)
+        assert alias.w > 0.0 && alias.h > 0.0 && shortcut.w > 0.0 && shortcut.h > 0.0
+        assert alias.y >= row.y && alias.y + alias.h <= row.y + row.h
+        assert shortcut.y >= row.y && shortcut.y + shortcut.h <= row.y + row.h
+        assert title.x + title.w < alias.x && alias.x + alias.w < shortcut.x && shortcut.x + shortcut.w < action.x
+        assert after.rect_of(app.child("alias")) == .Some(alias) && after.rect_of(app.child("shortcut")) == .Some(shortcut)
+        assert after.rect_of(other.child("alias")) is .None && after.rect_of(other.child("shortcut")) is .None
+    }
+}
+
+test "a long shell title keeps its alias in place when the preview appears" {
+    // #given
+    let s = State {}
+    s.decorators = RowDecorators { binding_alias: true, binding_shortcut: true }
+    let name = "Watch the build logs for the complete set of local development services and show the latest failures"
+    s.commands = [CommandEntry { name: name.clone(), kind: "shell", value: "tail -f /tmp/build.log" }]
+    s.bindings = [Binding { target: "cmd:$name", alias: "wl", shortcut: "" }]
+    s.apps = [AppEntry { name: "Watch", path: "/Applications/Watch.app" }]
+    update(mut s, .SetQuery("watch"))
+    assert s.results[1].title == name && s.sel == 0u64
+    let row = list_id().index(1u64)
+    let before = drawn(s)
+    let alias = before.rect_of(row.child("alias")) ?? ui.Rect.zero()
+    let title = before.rect_of(row.child("title")) ?? ui.Rect.zero()
+
+    // #when
+    update(mut s, .Move(1))
+    let selected = drawn(s)
+    let preview = selected.rect_of(row.child("command")) ?? ui.Rect.zero()
+    let action = selected.rect_of(row.child("word")) ?? ui.Rect.zero()
+
+    // #then
+    assert s.sel == 1u64 && preview.w > 0.0 && before.rect_of(row.child("command")) is .None
+    assert title.w > 0.0 && alias.w > 0.0 && title.x + title.w < alias.x
+    assert selected.rect_of(row.child("alias")) == .Some(alias)
+    assert selected.rect_of(row.child("title")) == .Some(title)
+    assert alias.x + alias.w < preview.x && preview.x + preview.w < action.x
+}
+
+test "a rejected global shortcut leaves its working alias visible" {
+    // #given
+    let s = fixture()
+    s.decorators = RowDecorators { binding_alias: true, binding_shortcut: true }
+    s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "sf", shortcut: "ctrl+shift+cmd+t" }]
+    update(mut s, .SetQuery("sf"))
+    let row = list_id().index(0u64)
+    assert s.results[0].title == "Safari"
+    assert drawn(s).rect_of(row.child("shortcut")) is .Some(k) && k.w > 0.0
+
+    // #when
+    s.bindings[0].refused = true
+    let after = drawn(s)
+
+    // #then
+    assert after.rect_of(row.child("alias")) is .Some(a) && a.w > 0.0
+    assert after.rect_of(row.child("shortcut")) is .None
+}
