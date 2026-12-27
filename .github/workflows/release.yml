@@ -31,7 +31,11 @@ jobs:
           [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "The tag is $GITHUB_REF_NAME, but package.blood says $VERSION"; exit 1; }
           mkdir out
           ./scripts/release-notes.sh "$VERSION" > out/notes.md
-          ditto -c -k --keepParent dist/Bloodcast.app "out/Bloodcast-$VERSION.zip"
+          # Extended attributes would become extra files in the zip, which break the signature for some unpackers.
+          ditto -c -k --norsrc --noextattr --keepParent dist/Bloodcast.app "out/Bloodcast-$VERSION.zip"
+          unzip -q "out/Bloodcast-$VERSION.zip" -d "$RUNNER_TEMP/unpacked"
+          codesign --verify --strict "$RUNNER_TEMP/unpacked/Bloodcast.app"
+          lipo "$RUNNER_TEMP/unpacked/Bloodcast.app/Contents/MacOS/bloodcast" -verify_arch arm64 x86_64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -39,9 +43,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  run:
+    needs: build
+    permissions: {}
+    # The app itself, on each kind of Mac it is for. It works on made-up data and reports what it finds.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Run the self-check
+        run: |
+          unzip -q Bloodcast-*.zip
+          codesign --verify --strict Bloodcast.app
+          mkdir home frames
+          echo "$(sw_vers -productVersion) on $(uname -m)"
+          HOME=$PWD/home CFFIXED_USER_HOME=$PWD/home BLOODCAST_VERIFY_DIR=$PWD/frames \
+            perl -e 'alarm 300; exec @ARGV' Bloodcast.app/Contents/MacOS/bloodcast
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frames-${{ matrix.os }}
+          path: frames
+          retention-days: 7
+
   # Only this job may write, and it runs nothing from the repository.
   draft:
-    needs: build
+    needs: [build, run]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

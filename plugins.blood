@@ -19,7 +19,7 @@ pub struct PluginQuery {
 
 fn reset_plugin_query(mut s: State) {
     if !s.has_queries { return }
-    let pending = s.mode is .All && s.query.trim().len() > 0u64
+    let pending = s.mode is .All && s.asking.link.len() == 0u64 && s.query.trim().len() > 0u64
     s.plugin_query = PluginQuery { reset: true, pending }
 }
 
@@ -89,11 +89,8 @@ fn apply_query(mut s: State, move response: QueryResponse) {
             action: .Copy(item.copy.clone()), score: 1900, section: "Answer"
         })
     }
-    let keep = if s.plugin_query.moved && s.results.get_view(s.sel) is .Some(r) { r.key.clone() } else { "" }
+    let keep: Option<ResultItem> = if s.plugin_query.moved { s.results.get_cloned(s.sel) } else { .None }
     rebuild(mut s)
-    if keep.len() > 0u64 && s.results.find_index(|r| r.key == keep) is .Some(i) {
-        s.sel = i
-        reveal_selection(mut s)
-    }
+    if keep is .Some(item) { let _ = follow(mut s, item) }
     s.dirty = true
 }

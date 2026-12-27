@@ -15,7 +15,8 @@ check_list() {
 }
 clang -fobjc-arc -framework Foundation scripts/plugin.m -o "$tmp/plugin"
 clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \
-    -framework ServiceManagement -framework UniformTypeIdentifiers tests/plugins/manager.m -o "$tmp/manager"
+    -framework ServiceManagement -framework UniformTypeIdentifiers -framework Quartz -framework CoreServices -framework QuickLookThumbnailing -framework Vision -framework Metal -framework ImageIO \
+    tests/plugins/manager.m native/settings_mac.m native/files_mac.m native/intel_mac.m -o "$tmp/manager"
 "$tmp/plugin" install tests/plugins/sample > "$tmp/details"
 digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
 test -n "$digest"

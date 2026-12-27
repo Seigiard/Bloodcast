@@ -1,23 +1,21 @@
 namespace bloodcast
 
-priv fn preference_window(mut s: State) -> ui.Scene<Msg> {
+priv fn preference_window(mut s: State) {
     s.pane.open = true
     update(mut s, .Pane(.Go(.Plugins)))
-    let scene = ui.Scene.open<Msg>(1024u64, PANE_W, PANE_H)
-    scene.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
-    scene
 }
 
-priv fn use_control(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) {
-    let r = scene.rect_of(id) ?? ui.Rect.zero()
-    assert r.w > 0.0 && r.y + r.h <= PANE_H && r.x + r.w <= PANE_W
-    scene.input_with(mut s, ui.Input.Down { x: r.x + 5.0, y: r.y + 5.0 }, draw_settings, on_msg)
-    scene.input_with(mut s, ui.Input.Up { x: r.x + 5.0, y: r.y + 5.0 }, draw_settings, on_msg)
-    scene.invalidate()
-    let sh = ui.FakeShell {}
-    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+priv fn use_control(mut s: State, key: str, value: str) {
+    let present = false
+    for line in form(s).lines() {
+        let f = line.split("\t")
+        if f[0] == "C" && f[2] == key { present = true }
+        if f[0] == "B" && "suggest:${f[1]}" == key && f[8].len() > 0u64 { present = true }
+    }
+    assert present
+    let event = pane_event(s, key, value)
+    assert event is .Some(_)
+    if event is .Some(msg) { update(mut s, .Pane(msg.clone())) }
 }
 
 test "plugin controls filter a long scrollable list and append a favorite without losing the first" {
@@ -26,43 +24,36 @@ test "plugin controls filter a long scrollable list and append a favorite withou
     let options = "USD"
     for i in 0..254u64 { options.push("|item$i") }
     preference_catalog(mut s, "quotes\tfavorites\tmultiselect\tFavorites\tUSD\t\t\t$options|UAH\tUSD\n")
-    let w = preference_window(mut s)
-    let page = page_id(.Plugins)
-    use_control(mut w, mut s, page.child("form").child("quotes").child("favorites").child("choose"))
-    let list = page.child("picker").child("options_quotes_favorites_")
-    w.input_with(mut s, ui.Input.Wheel { x: 300.0, y: 200.0, dy: 210.0, precise: true }, draw_settings, on_msg)
-    assert w.scroll_of(list) == 210.0
+    preference_window(mut s)
+    use_control(mut s, "plugin_show:quotes:favorites", "")
+    assert form(s).contains("R\tplugin_pick:quotes:favorites:0\tUSD\t")
 
     // #when
-    use_control(mut w, mut s, page.child("filter"))
-    w.input_with(mut s, ui.Input.Key { key: .Char { ch: 104u32 } }, draw_settings, on_msg)
-    w.invalidate()
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
-    use_control(mut w, mut s, page.child("picker").child("options_quotes_favorites_h").index(255u64))
-    use_control(mut w, mut s, page.child("choices").child("done"))
+    use_control(mut s, "plugin_filter", "h")
+    assert !form(s).contains("R\tplugin_pick:quotes:favorites:0\tUSD\t")
+    assert form(s).contains("R\tplugin_pick:quotes:favorites:255\tUAH\t")
+    use_control(mut s, "plugin_pick:quotes:favorites:255", "1")
+    use_control(mut s, "plugin_done", "")
 
     // #then
     assert s.plugin_prefs[0].value == "USD|UAH" && s.preference_request is .None
+    assert form(s).contains("R\tpref:quotes:favorites\tFavorites\tUSD, UAH\t")
 }
 
-test "plugin controls keep drafts separate and save only the plugin on display" {
+test "plugin controls keep drafts separate and save only the selected plugin" {
     // #given
     let s = State {}
     preference_catalog(mut s, "first\tlabel\ttext\tLabel\t\t\t\t\t\nsecond\tflag\tboolean\tFlag\ttrue\t\t\t\ttrue\n")
-    let w = preference_window(mut s)
-    let page = page_id(.Plugins)
-    use_control(mut w, mut s, page.child("form").child("first").child("label").child("value"))
-    w.input_with(mut s, ui.Input.Key { key: .Char { ch: 97u32 } }, draw_settings, on_msg)
+    preference_window(mut s)
+    use_control(mut s, "plugin_edit:first:label", "a")
 
     // #when
-    use_control(mut w, mut s, page.child("plugin").child("choose"))
-    use_control(mut w, mut s, page.child("picker").child("options___").index(1u64))
-    use_control(mut w, mut s, page.child("form").child("second").child("flag").child("switch"))
-    use_control(mut w, mut s, page.child("actions").child("save"))
+    use_control(mut s, "plugin_edit:second:flag", "0")
+    use_control(mut s, "plugin_save:second", "")
 
     // #then
-    assert s.plugin_prefs[0].value == "a" && s.plugin_prefs[1].value == "false"
+    assert form(s).contains("C\ttext\tplugin_edit:first:label\ta\n")
+    assert form(s).contains("C\tswitch\tplugin_edit:second:flag\t0\n")
     assert s.preference_request == .Some(("second", false))
 }
 
@@ -70,13 +61,12 @@ test "plugin controls require confirmation to reset the active plugin" {
     // #given
     let s = State {}
     preference_catalog(mut s, "notes\tlabel\ttext\tLabel\tcustom\t\t\t\t\n")
-    let w = preference_window(mut s)
-    let reset = page_id(.Plugins).child("actions").child("reset")
+    preference_window(mut s)
 
     // #when
-    use_control(mut w, mut s, reset)
+    use_control(mut s, "plugin_reset:notes", "")
     assert s.preference_request is .None
-    use_control(mut w, mut s, reset)
+    use_control(mut s, "plugin_reset:notes", "")
 
     // #then
     assert s.preference_request == .Some(("notes", true))
@@ -87,18 +77,16 @@ test "plugin controls apply the suggested alias only on a click in Shortcuts" {
     let s = State {}
     plugin_catalog(mut s, "plugin:player:next\tNext track\t0\n")
     preference_catalog(mut s, "@suggest\tplugin:player:next\tskip\t\n")
-    let w = preference_window(mut s)
+    preference_window(mut s)
     update(mut s, .Pane(.Go(.Shortcuts)))
     update(mut s, .Pane(.Find("player")))
-    w.invalidate()
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
-    assert s.bindings.len() == 0u64
+    assert s.bindings.len() == 0u64 && form(s).contains("\tskip\n")
 
     // #when
-    use_control(mut w, mut s, shortcuts_list_id().child("row_plugin:player:next").child("use"))
+    use_control(mut s, "suggest:plugin:player:next", "")
     update(mut s, .SetQuery("skip"))
 
     // #then
     assert s.results[0].key == "plugin:player:next"
+    assert !form(s).contains("\tskip\n")
 }

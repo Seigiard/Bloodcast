@@ -10,6 +10,7 @@ extern service PluginHost {
     fn transform_clear() = "bloodcast_transform_clear"
     fn transform_send() = "bloodcast_transform_send"
     fn transform_replace() -> u64 = "bloodcast_transform_replace"
+    fn plugins_busy() -> u64 = "bloodcast_plugins_busy"
     fn plugins_stop() = "bloodcast_plugins_stop"
 }
 

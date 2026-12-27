@@ -5,7 +5,21 @@ pub const MAX_CLIPBOARD: u64 = 60
 /// Longer copies are left out of the history, in bytes.
 pub const MAX_CLIP: u64 = 100000
 
+/// All kept images together take at most this many bytes, or the newest one alone.
+pub const MAX_IMAGE_BYTES: u64 = 16000000
+
+/// A copied picture. Its bytes stay on the native side, under `id`, which comes from what is in them: the same
+/// picture copied twice has the same one. 0 is no picture.
+@derive(Copy, Eq)
+pub struct Picture {
+    pub id: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub bytes: u64 = 0
+}
+
 pub struct Clip {
+    /// What was copied, or for a picture what to call it.
     pub text: str
     /// When it was copied, in seconds since 1970.
     pub at: i64 = 0
@@ -13,12 +27,16 @@ pub struct Clip {
     pub from: str = ""
     /// The clipboard change it came with, so that it can be found again when its mark comes late.
     pub stamp: i64 = 0
+    pub image: Picture = Picture {}
 }
+
+/// Whether two copies are of the same thing.
+pub fn Clip.same(a: Clip, b: Clip) -> bool { a.image.id == b.image.id && (a.image.id != 0u64 || a.text == b.text) }
 
 /// Put `clip` first, dropping an older copy of the same text and anything past the limit.
 pub fn clipboard_push(mut items: Vec<Clip>, move clip: Clip) {
     if clip.text.trim().len() == 0u64 { return }
-    items.retain(|c| c.text != clip.text)
+    items.retain(|c| !c.same(clip))
     items.push(move clip)
     let i = items.len() - 1u64
     while i > 0u64 {
@@ -26,6 +44,16 @@ pub fn clipboard_push(mut items: Vec<Clip>, move clip: Clip) {
         i -= 1u64
     }
     items.truncate(MAX_CLIPBOARD)
+    let room = MAX_IMAGE_BYTES
+    let full = false
+    let first = true
+    items.retain { c =>
+        if c.image.id == 0u64 { return true }
+        full = full || (!first && c.image.bytes > room)
+        first = false
+        if !full { room = if c.image.bytes > room { 0u64 } else { room - c.image.bytes } }
+        !full
+    }
 }
 
 /// Forget copies that are `hours` old. With 0 hours they stay.
@@ -35,7 +63,22 @@ pub fn drop_expired(mut items: Vec<Clip>, now: i64, hours: i64) {
 
 pub fn is_link(text: str) -> bool {
     let t = text.trim()
-    (t.starts_with("https://") || t.starts_with("http://")) && !t.contains(" ") && !t.contains("\n")
+    let host = if t.starts_with("https://") { 8u64 } else if t.starts_with("http://") { 7u64 } else { return false }
+    for i in host..t.len() { if t.byte(i) <= 32u8 { return false } }
+    t.len() > host
+}
+
+/// What a copy is: `image`, `link`, `color` or `text`.
+pub fn clip_kind(c: Clip) -> str {
+    if c.image.id != 0u64 { "image" } else if is_link(c.text) { "link" } else if hex_color(c.text) is .Some(_) { "color" } else { "text" }
+}
+
+/// Bytes as macOS counts them, in thousands.
+pub fn byte_size(n: u64) -> str {
+    if n < 1000u64 { "$n bytes" } else if n < 999500u64 { "${(n + 500u64) / 1000u64} KB" } else {
+        let tenths = (n + 50000u64) / 100000u64
+        "${tenths / 10u64}.${tenths % 10u64} MB"
+    }
 }
 
 /// The colour written as `#RGB` or `#RRGGBB`, as `0xRRGGBB`.
@@ -52,21 +95,17 @@ pub fn hex_color(text: str) -> Option<u32> {
     .Some(rgb)
 }
 
-/// How long ago `at` was, in words.
+/// How long ago `at` was, in words. It does not say "yesterday", which the list's headers decide by the
+/// user's own days: noon on Monday is two days before one in the morning on Wednesday.
 pub fn ago(now: i64, at: i64) -> str {
     let s = now - at
     if s < 60 { return "just now" }
     if s < 3600 { return count_ago(s / 60, "minute") }
     if s < 86400 { return count_ago(s / 3600, "hour") }
-    if s < 172800 { "yesterday" } else { count_ago(s / 86400, "day") }
+    count_ago(s / 86400, "day")
 }
 
 priv fn count_ago(n: i64, what: str) -> str { if n == 1 { "1 $what ago" } else { "$n ${what}s ago" } }
-
-/// Where a copy came from and when, in one line.
-pub fn clip_origin(c: Clip, now: i64) -> str {
-    if c.from.len() > 0u64 { "From ${c.from}, ${ago(now, c.at)}" } else { "Copied ${ago(now, c.at)}" }
-}
 
 /// The day a copy was made on, for the list's headers. Both times are in UTC, `offset` seconds behind
 /// the user's clock.
@@ -75,32 +114,32 @@ pub fn day_name(now: i64, at: i64, offset: i64) -> str {
     if days <= 0 { "Today" } else if days == 1 { "Yesterday" } else { "Earlier" }
 }
 
-/// "12 words", or the characters of a single one.
-pub fn text_size(text: str) -> str {
+/// The characters and the words in `text`. A family emoji or a letter with its accent is one character.
+pub fn text_counts(text: str) -> (u64, u64) {
     let chars: u64 = 0
     let words: u64 = 0
     let inside = false
-    for c in text.chars() {
+    let at: u64 = 0
+    while at < text.len() {
+        at = std.text.next_grapheme(text, at)
         chars += 1u64
+    }
+    for c in text.chars() {
         let space = c == 32u32 || (c >= 9u32 && c <= 13u32)
         if !space && !inside { words += 1u64 }
         inside = !space
     }
-    if words > 1u64 { return "$words words" }
-    if chars == 1u64 { "1 character" } else { "$chars characters" }
+    (chars, words)
 }
 
 /// The start of `text`, at most `max` characters, for the preview pane.
 pub fn head_of(text: str, max: u64) -> str {
-    let out = ""
-    let n: u64 = 0
-    for c in text.chars() {
-        if n >= max {
-            out.push("…")
-            break
-        }
-        std.text.push_scalar(mut out, c)
-        n += 1u64
+    let end: u64 = 0
+    for _ in 0..max {
+        if end >= text.len() { break }
+        end = std.text.next_grapheme(text, end)
     }
+    let out = text[0u64..end].clone()
+    if end < text.len() { out.push("…") }
     out
 }

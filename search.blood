@@ -2,8 +2,9 @@
 ///
 /// Scores are integers: higher is better, `-1` means "no match". Empty query matches
 /// everything with score `0`. The tiers are ordered so an exact title always outranks a
-/// prefix, a prefix outranks a word-start match, a word-start match outranks an interior
-/// substring, every substring outranks separate words, and those outrank a scattered subsequence.
+/// prefix, a prefix outranks the initials of the whole name, those outrank a word-start match, that outranks
+/// the initials of its first words, those outrank an interior substring, every substring outranks separate
+/// words, and those outrank a scattered subsequence.
 namespace bloodcast
 
 /// ASCII-lowercase of `b`; other bytes pass through unchanged.
@@ -24,7 +25,8 @@ pub fn eq_ci(a: str, b: str) -> bool {
 priv const BASE_LETTERS: str = "AAAAAA.CEEEEIIII.NOOOOO.OUUUUY..aaaaaa.ceeeeiiii.nooooo.ouuuuy.yAaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi..JjKk.LlLlLl..LlNnNnNn...OoOoOo..RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZz."
 
 /// `text` as it is searched: accents dropped, so that "cafe" finds "Café", and other scripts in lower
-/// case. ASCII stays as it is, because its capitals tell where words start.
+/// case. Marks that nobody sees are left out: some apps, such as WhatsApp, have one in their name. ASCII
+/// stays as it is, because its capitals tell where words start.
 pub fn plain(text: str) -> str {
     let ascii = for i in 0..text.len() { if text.byte(i) >= 128u8 { break false } } else { true }
     if ascii { return text.clone() }
@@ -32,6 +34,16 @@ pub fn plain(text: str) -> str {
     for c in text.chars() {
         // Combining marks follow their letter in names that come from the file system.
         if c >= 0x300u32 && c <= 0x36Fu32 { continue }
+        // Soft hyphens, direction marks, joiners and what picks the look of an emoji.
+        if c == 0xADu32 || (c >= 0x200Bu32 && c <= 0x200Fu32) || (c >= 0x202Au32 && c <= 0x202Eu32) || (c >= 0x2060u32 && c <= 0x2069u32) || c == 0xFE0Fu32 || c == 0xFEFFu32 { continue }
+        if c == 0xA0u32 || c == 0x202Fu32 {
+            std.text.push_scalar(mut out, 32u32)
+            continue
+        }
+        if c == 0x2018u32 || c == 0x2019u32 {
+            std.text.push_scalar(mut out, 39u32)
+            continue
+        }
         if c >= 0xC0u32 && c < 0x180u32 {
             let b = BASE_LETTERS.byte((c - 0xC0u32).to_u64())
             if b != 46u8 {
@@ -43,6 +55,8 @@ pub fn plain(text: str) -> str {
     }
     out
 }
+
+priv fn is_letter_or_digit(b: u8) -> bool { (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
 
 /// First byte offset `>= from` where `needle` occurs in `hay`, ignoring ASCII case.
 pub fn find_ci(needle: str, hay: str, from: u64) -> Option<u64> {
@@ -66,17 +80,15 @@ pub fn find_ci(needle: str, hay: str, from: u64) -> Option<u64> {
     .None
 }
 
-/// Whether `pos` starts a new word in `text`: the beginning, after a separator, or at a
-/// lower-to-upper camelCase step.
+/// Whether `pos` starts a new word in `text`: the beginning, after a space or a sign other than an
+/// apostrophe, or at a capital after a small letter or a digit, as in TextEdit and 1Password.
 pub fn is_boundary(text: str, pos: u64) -> bool {
     if pos == 0u64 { return true }
     if pos >= text.len() { return false }
     let prev = text.byte(pos - 1)
-    if prev == 32u8 || prev == 45u8 || prev == 95u8 || prev == 46u8 || prev == 47u8 || prev == 58u8 || prev == 40u8 {
-        return true
-    }
+    if prev < 128u8 && !is_letter_or_digit(prev) && prev != 39u8 { return true }
     let cur = text.byte(pos)
-    prev >= 97u8 && prev <= 122u8 && cur >= 65u8 && cur <= 90u8
+    ((prev >= 97u8 && prev <= 122u8) || (prev >= 48u8 && prev <= 57u8)) && cur >= 65u8 && cur <= 90u8
 }
 
 /// Score a scattered in-order subsequence match, or `-1` when `q` is not a subsequence.
@@ -124,11 +136,34 @@ priv fn words_score(q: str, text: str) -> i64 {
     if words > 1u64 { 420 } else { -1 }
 }
 
+/// Score `q` as the first letters of the first words in `text`, like "vsc" for Visual Studio Code, or `-1`.
+/// All of the words are better than the start of a later word: "as" is App Store before Migration Assistant.
+/// Some of them are not.
+priv fn initials_score(q: str, text: str) -> i64 {
+    if q.len() < 2u64 { return -1 }
+    let n: u64 = 0
+    for at in 0..text.len() {
+        if !is_boundary(text, at) || (text.byte(at) < 128u8 && !is_letter_or_digit(text.byte(at))) { continue }
+        if n == q.len() { return 660 }
+        if ascii_lower(text.byte(at)) != ascii_lower(q.byte(n)) { return -1 }
+        n += 1u64
+    }
+    if n == q.len() { 750 } else { -1 }
+}
+
 /// Score how well `query` matches `text`. `-1` means no match.
 pub fn score(query: str, text: str) -> i64 { score_plain(plain(query.trim()), plain(text)) }
 
 /// `score` for a query and a text that are both `plain` already.
 pub fn score_plain(q: str, text: str) -> i64 {
+    let whole = text_score(q, text)
+    if whole >= 800 { return whole }
+    let initials = initials_score(q, text)
+    if initials > whole { initials } else if whole >= 0 { whole } else { subseq_score(q, text) }
+}
+
+/// The same for a longer text, where scattered letters mean nothing: they are in nearly every one.
+pub fn text_score(q: str, text: str) -> i64 {
     if q.len() == 0u64 { return 0 }
     let tl = text.len()
     if tl == 0u64 { return -1 }
@@ -145,11 +180,16 @@ pub fn score_plain(q: str, text: str) -> i64 {
             let pen = if p > 40u64 { 40 } else { p.to_i64() }
             return 740 - pen
         }
+        // A later one may start a word: "art" in Smart Art.
+        let at = p
+        while find_ci(q, text, at + 1u64) is .Some(next) {
+            at = next
+            if is_boundary(text, at) { return 740 - (if at > 40u64 { 40 } else { at.to_i64() }) }
+        }
         let pen = if p > 60u64 { 60 } else { p.to_i64() }
         return 560 - pen
     }
-    let words = words_score(q, text)
-    if words > 0 { words } else { subseq_score(q, text) }
+    words_score(q, text)
 }
 
 /// Whether all of `q` from `qi` on stands in `text` from `ti` on, ignoring ASCII case.
@@ -190,11 +230,10 @@ pub fn has_word(q: str, text: str) -> bool {
     false
 }
 
-/// Best score over a title and an optional subtitle (subtitle matches are penalized).
+/// Best score over a title and an optional subtitle. Even the start of a subtitle counts for less than the
+/// start of a word in a title.
 pub fn best_score(query: str, title: str, subtitle: str) -> i64 {
     let a = score(query, title)
-    if subtitle.len() == 0u64 { return a }
-    let b = score(query, subtitle)
-    let c = if b > 0 { b - 110 } else { b }
-    if a >= c { a } else { c }
+    let b = text_score(plain(query.trim()), plain(subtitle))
+    if b > 0 && b - 240 > a { b - 240 } else { a }
 }

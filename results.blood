@@ -11,6 +11,7 @@ pub enum Kind {
     System
     Setting
     Fallback
+    File
 }
 
 /// A command line for `zsh`, and the name to report it under.
@@ -20,6 +21,13 @@ pub struct Shell {
     pub command: str
     /// Whether it comes from the user's file. It then runs without Bloodcast's own macOS permissions.
     pub users: bool
+}
+
+/// A link with a place for what the user types.
+@derive(Eq)
+pub struct Asking {
+    pub name: str = ""
+    pub link: str = ""
 }
 
 /// What activation does; the main loop carries it out.
@@ -33,6 +41,13 @@ pub enum Action {
     Copy(str)
     /// Put text on the clipboard, then press Cmd+V in the app the palette was opened over.
     Paste(str)
+    /// The same for a copied picture, by its number, and for a file.
+    CopyPicture(u64)
+    PastePicture(u64)
+    CopyFile(str)
+    PasteFile(str)
+    OpenWith { path: str, app: str }
+    Trash(str)
     /// Have macOS ask the user to allow pasting.
     AllowPaste
     RunShell(Shell)
@@ -48,6 +63,8 @@ pub enum Action {
     OpenSettings
     /// Open a view of the palette.
     Go(Mode)
+    /// Ask what to put into a link, and then open it.
+    Ask(Asking)
 }
 
 pub struct ResultItem {
@@ -68,11 +85,19 @@ pub struct ResultItem {
     pub running: bool = false
     /// For clips and snippets, the index in the list they came from.
     pub source: u64 = 0
+    /// Its place in a line of pictures.
+    pub col: u64 = 0
 }
 
 /// What Enter does with `item`. Texts are looked up only here: they can be long, and a copy of each in
 /// every result would be made on every key press.
 pub fn action_of(s: State, item: ResultItem) -> Action {
+    if item.kind is .File && s.mode is .Screenshots { return if s.can_paste { .PasteFile(item.payload.clone()) } else { .CopyFile(item.payload.clone()) } }
+    if item.kind is .Clipboard {
+        if s.clipboard.get_view(item.source) is .Some(c) {
+            if c.image.id != 0u64 { return if s.can_paste { .PastePicture(c.image.id) } else { .CopyPicture(c.image.id) } }
+        }
+    }
     let text: Option<str> = match item.kind {
         .Clipboard => if s.clipboard.get_view(item.source) is .Some(c) { .Some(c.text.clone()) } else { .None }
         .Snippet => if s.snippets.get_view(item.source) is .Some(n) { .Some(n.body.clone()) } else { .None }
@@ -112,12 +137,19 @@ priv struct Search {
 
 /// An alias typed in full comes before everything, a sum included.
 priv const ALIAS_SCORE: i64 = 3000
+priv const SUM_SCORE: i64 = 2000
+
+/// Typed text without accents and needless spaces.
+priv fn ready(typed: str) -> str {
+    let p = plain(typed)
+    one_line(p, p.len())
+}
 
 /// Get `query` ready to match.
 priv fn search_for(s: State, query: str) -> Search {
-    let f = Search { q: plain(query.trim()) }
+    let f = Search { q: ready(query) }
     for h in s.habits { f.heats.insert(h.key.clone(), h.heat_at(s.now)) }
-    for b in s.bindings { if b.alias.len() > 0u64 { f.aliases.insert(b.target.clone(), plain(b.alias)) } }
+    for b in s.bindings { if b.alias.len() > 0u64 { f.aliases.insert(b.target.clone(), ready(b.alias)) } }
     f
 }
 
@@ -147,7 +179,7 @@ priv fn rank(f: Search, sc: i64, bias: i64, key: str) -> Option<i64> {
     if short > best { best = short }
     if best <= 0 { return .None }
     let heat = f.heats.lookup_str(key) ?? 0.0
-    .Some(best + habit_points(heat))
+    .Some(best + habit_lift(if best == short { short } else { sc }, heat))
 }
 
 priv fn add(mut out: Vec<ResultItem>, move item: ResultItem) {
@@ -174,21 +206,6 @@ priv fn add_apps(mut out: Vec<ResultItem>, s: State, f: Search) {
             action: .Open(app.path.clone()), score, key, section: "Applications", running: is_running(s.running, app.path, shared)
         })
     }
-}
-
-priv fn add_commands(mut out: Vec<ResultItem>, s: State, f: Search) {
-    for c in s.commands {
-        let link = c.kind == "url"
-        if link && c.value.contains(QUERY_MARK) { continue }
-        let key = "cmd:${c.name}"
-        let .Some(score) = rank(f, fit_score(f, c.name, c.value), -10, key) else { continue }
-        let shell = c.kind == "shell"
-        add(mut out, ResultItem {
-            kind: .Command, title: c.name.clone(), payload: if link { "link" } else if shell { "terminal" } else { "external-link" }
-            action: if shell { .RunShell(Shell { name: c.name.clone(), command: c.value.clone(), users: true }) } else { .Open(open_target(c.value, s.home)) }
-            score, key, section: "Commands"
-        })
-    }
     for c in s.plugin_commands {
         let .Some(score) = rank(f, fit_score(f, c.title, c.provider), -10, c.key) else { continue }
         add(mut out, plugin_item(c, score, ""))
@@ -204,20 +221,48 @@ priv fn plugin_item(c: PluginCommand, score: i64, number: str) -> ResultItem {
     }
 }
 
+/// An address without what they all start with, unless that is typed too.
+priv fn site_of(q: str, link: str) -> str {
+    if find_ci("http", q, 0u64) == .Some(0u64) { return link.clone() }
+    let from = if find_ci("://", link, 0u64) is .Some(p) { p + 3u64 } else { 0u64 }
+    if find_ci("www.", link, from) == .Some(from) { from += 4u64 }
+    link[from..].clone()
+}
+
+priv fn add_commands(mut out: Vec<ResultItem>, s: State, f: Search) {
+    for c in s.commands {
+        let link = c.kind == "url"
+        let asks = link && c.value.contains(QUERY_MARK)
+        let key = "cmd:${c.name}"
+        let .Some(score) = rank(f, fit_score(f, c.name, if link { site_of(f.q, c.value) } else { c.value.clone() }), -10, key) else { continue }
+        let shell = c.kind == "shell"
+        add(mut out, ResultItem {
+            kind: .Command, title: c.name.clone(), payload: if asks { "search" } else if link { "link" } else if shell { "terminal" } else { "external-link" }
+            action: if asks { .Ask(Asking { name: c.name.clone(), link: c.value.clone() }) } else if shell { .RunShell(Shell { name: c.name.clone(), command: c.value.clone(), users: true }) } else { .Open(open_target(c.value, s.home)) }
+            score, key, section: "Commands"
+        })
+    }
+}
+
+priv fn view_named(kind: str) -> Option<Mode> {
+    match kind {
+        "clipboard" => .Some(.Clipboard)
+        "files" => .Some(.Files)
+        "screenshots" => .Some(.Screenshots)
+        "snippets" => .Some(.Snippets)
+        _ => .None
+    }
+}
+
 priv fn add_builtin(mut out: Vec<ResultItem>, f: Search) {
     for c in builtin_commands() {
         // Only the views are worth remembering: the rest is housekeeping.
-        let view = c.kind == "clipboard" || c.kind == "snippets"
+        let view = view_named(c.kind) is .Some(_)
         let key = if view { "view:${c.kind}" } else { "" }
         let .Some(score) = rank(f, fit_score(f, c.name, "Bloodcast"), if view { 5 } else { -10 }, key) else { continue }
-        let action: Action = match c.kind {
-            "clipboard" => .Go(.Clipboard)
-            "snippets" => .Go(.Snippets)
-            "reload" => .Reload
-            _ => .OpenSettings
-        }
+        let action: Action = if view_named(c.kind) is .Some(m) { .Go(m) } else if c.kind == "reload" { .Reload } else { .OpenSettings }
         add(mut out, ResultItem {
-            kind: .Command, title: c.name.clone(), note: if c.kind == "clipboard" { "⇥" } else { "" }, payload: c.value.clone()
+            kind: .Command, title: c.name.clone(), payload: c.value.clone()
             action, score, key, section: "Commands"
         })
     }
@@ -241,7 +286,7 @@ priv fn add_system(mut out: Vec<ResultItem>, s: State, f: Search) {
         add(mut out, ResultItem {
             kind: .System, title: en.name.clone(), payload: en.symbol.clone(), confirm: en.confirm
             action: if en.command == LOCK_COMMAND { .LockScreen } else { .RunShell(Shell { name: en.name.clone(), command: en.command.clone(), users: false }) }
-            score, key, section: "System Actions"
+            score, key, section: "System actions"
         })
     }
 }
@@ -260,35 +305,60 @@ priv fn add_settings(mut out: Vec<ResultItem>, s: State, f: Search) {
 priv fn add_clipboard(mut out: Vec<ResultItem>, s: State, f: Search) {
     for i in 0..s.clipboard.len() {
         let text = s.clipboard[i].text
-        let .Some(score) = rank(f, score(f.q, text), 0, "") else { continue }
-        let link = is_link(text)
+        let .Some(score) = rank(f, text_score(f.q, plain(text)), 0, "") else { continue }
+        let kind = clip_kind(s.clipboard[i])
+        if s.only.len() > 0u64 && kind != s.only { continue }
         add(mut out, ResultItem {
-            kind: .Clipboard, title: preview_of(text), payload: if link { "link" } else { "align-left" }, source: i, score
+            kind: .Clipboard, title: preview_of(text), payload: if kind == "link" { "link" } else if kind == "image" { "image" } else { "align-left" }, source: i, score
             section: if f.q.len() > 0u64 { "Results" } else { day_name(s.now, s.clipboard[i].at, s.utc_offset) }
         })
     }
 }
 
-/// Quicklinks with a `{query}` mark take whatever was typed; without any, offer a web search.
+/// What opens when `q` is put into the link `value`.
+fn filled(value: str, q: str, home: str) -> str { open_target(value.replace(QUERY_MARK, url_encode(q)), home) }
+
+/// The most links of the user's that are offered for whatever was typed. All of them are found by name.
+pub const MAX_FALLBACKS: u64 = 5
+
+/// Offer the first links with a `{query}` mark for whatever was typed, and the web search from the settings
+/// unless one of them is that.
 priv fn add_fallbacks(mut out: Vec<ResultItem>, s: State, q: str) {
-    let section = "Search the web"
+    let section = "Look elsewhere"
     let encoded = url_encode(q)
-    let any = false
+    let engine = engine_of(s.prefs)
+    let web = false
+    let n: u64 = 0
     for c in s.commands {
+        if !s.prefs.commands { break }
         if c.kind != "url" || !c.value.contains(QUERY_MARK) { continue }
-        any = true
-        add(mut out, ResultItem {
-            kind: .Fallback, title: c.name.clone(), payload: "search"
-            action: .Open(open_target(c.value.replace(QUERY_MARK, encoded), s.home)), section: section.clone()
-        })
+        // The line that Bloodcast starts the file with gives way to another engine from the settings.
+        if engine.0 != "google" && c.name == "Search Google" && c.value == "https://www.google.com/search?q=$QUERY_MARK" { continue }
+        if n == MAX_FALLBACKS { break }
+        n += 1u64
+        let what = filled(c.value, q, s.home)
+        if what == "${engine.2}$encoded" { web = true }
+        add(mut out, ResultItem { kind: .Fallback, title: c.name.clone(), payload: "search", action: .Open(what), section: section.clone() })
     }
-    if !any {
-        add(mut out, ResultItem { kind: .Fallback, title: "Search Google", payload: "globe", action: .Open("https://www.google.com/search?q=$encoded"), section })
-    }
+    if !web { add(mut out, ResultItem { kind: .Fallback, title: "Search ${engine.1}", payload: "globe", action: .Open("${engine.2}$encoded"), section: section.clone() }) }
+    if is_word(q) { add(mut out, ResultItem { kind: .Fallback, title: "Look Up in Dictionary", payload: "book", action: .Open("dict://$encoded"), section }) }
+}
+
+/// Whether `q` is a single word, which a dictionary may have.
+priv fn is_word(q: str) -> bool {
+    if q.len() < 2u64 { return false }
+    for c in q.chars() { if c < 128u32 && !(c == 45u32 || c == 39u32 || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)) { return false } }
+    true
 }
 
 /// The plugin matcher runs after input. A miss only needs the web links, not another full search.
 fn restore_fallbacks(mut s: State) {
+    // When Spotlight returned first, keep the files after the links and follow the selected file.
+    if s.results.find_index(|r| r.kind is .File) is .Some(_) {
+        rebuild_around(mut s)
+        s.dirty = true
+        return
+    }
     let extra: Vec<ResultItem> = []
     add_fallbacks(mut extra, s, s.query.trim())
     for item in extra { add(mut s.results, item.clone()) }
@@ -383,12 +453,16 @@ priv fn add_aliased(mut out: Vec<ResultItem>, s: State, typed: str) {
 
 /// Recompute `results` from the current query, mode, and data sources.
 pub fn rebuild(mut s: State) {
+    s.rows += 1
     let out: Vec<ResultItem> = []
     let typed = s.query.trim()
     let empty = typed.len() == 0u64
     let f = search_for(s, typed)
     match s.mode {
-        .All => {
+        .All => if s.asking.link.len() > 0u64 {
+            // One row, which opens the link with what was typed.
+            if !empty { add(mut out, ResultItem { kind: .Fallback, title: "${s.asking.name}: $typed", payload: "search", action: .Open(filled(s.asking.link, typed, s.home)), section: s.asking.name.clone() }) }
+        } else {
             add_all(mut out, s, f, false)
             if empty {
                 lead_with_habits(mut out, s, f)
@@ -402,20 +476,28 @@ pub fn rebuild(mut s: State) {
                 for r in mut out { r.section = if f.guess { "Did you mean" } else { "Results" } }
                 if sum is .Some(text) {
                     s.plugin_query.pending = false
-                    out.push(ResultItem { kind: .Calculator, title: text.clone(), payload: "equals", action: .Copy(text.clone()), score: 2000, section: "Answer" })
+                    // Whoever types 8x8 and has an app of that name means the app.
+                    for r in mut out { if r.kind is .App && find_ci(f.q, plain(r.title), 0u64) == .Some(0u64) { r.score += SUM_SCORE } }
+                    out.push(ResultItem { kind: .Calculator, title: text.clone(), payload: "equals", action: .Copy(text.clone()), score: SUM_SCORE, section: "Answer" })
                 } else {
                     for row in s.plugin_query.rows { add(mut out, row.clone()) }
                 }
             }
         }
         .Clipboard => add_clipboard(mut out, s, f),
+        .Files | .Screenshots => add_files(mut out, s, f.q),
         .Snippets => {
             add_snippets(mut out, s, f)
             if !empty { for r in mut out { r.section = "Results" } }
         }
     }
     sort_results(mut out)
-    if s.mode is .All && !empty && !s.plugin_query.pending { add_fallbacks(mut out, s, typed) }
+    if s.mode is .All && !empty && s.asking.link.len() == 0u64 {
+        if !s.plugin_query.pending { add_fallbacks(mut out, s, typed) }
+        // Last, because they come a moment later: nothing above them moves.
+        add_files(mut out, s, f.q)
+    }
+    if s.mode.is_grid() { place_tiles(mut out) }
     s.results = out
     normalize(mut s)
 }

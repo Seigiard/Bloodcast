@@ -304,6 +304,12 @@ BCPluginStart bloodcast_plugins_invoke(const uint8_t *key,size_t n) {
     return [p.resultEntries containsObject:entry] ? BCStartAccepted : BCStartHide;
 }
 
+uint64_t bloodcast_plugins_busy(void) {
+    if (bc_active || bc_transform || bc_notices.count) return 1;
+    for (BCPlugin *p in bc_plugins) if (p.queue.count) return 1;
+    return 0;
+}
+
 void bloodcast_plugins_stop(void) {
     bloodcast_transform_clear();
     for (BCPlugin *p in bc_plugins) p.cancelled = YES;

@@ -90,6 +90,10 @@ test "shortcuts are drawn as keycaps" {
     assert std.text.join(hotkey_caps("shift+cmd+k"), " ") == "⇧ ⌘ K"
     assert std.text.join(hotkey_caps("option+space"), " ") == "⌥ Space"
     assert std.text.join(hotkey_caps("ctrl+f12"), " ") == "⌃ F12"
+    // By hand, the key may stand first.
+    assert std.text.join(hotkey_caps("k+cmd"), " ") == "⌘ K"
+    assert hotkey_letter("k+cmd") == 107u8
+    assert std.text.join(hotkey_caps("f5+cmd"), " ") == "⌘ F5"
     assert hotkey_letter("cmd+K") == 107u8 && hotkey_letter("option+space") == 0u8 && hotkey_letter("f5") == 0u8
 }
 
@@ -111,4 +115,40 @@ test "the shortcut label keeps the letter even when it precedes modifiers" {
     let caps = hotkey_caps(reordered)
     // #then
     assert std.text.join(caps, "") == "⌃⌘T"
+}
+
+test "names in the settings file are read in any case, and a wrong one says what fits" {
+    let bad: Vec<str> = []
+    let p = parse_prefs("web = Kagi\nfiles_in = MAC\n", mut bad)
+    assert p.web == "kagi" && p.files_in == "mac" && bad.len() == 0u64
+    let q = parse_prefs("web = altavista\nhotkey = banana\n", mut bad)
+    assert q.web == "google" && bad.len() == 2u64 && bad[0].contains("option+space")
+    for e in ENGINES { assert bad[1].contains(e.0) }
+}
+
+test "changing one setting keeps comments, unknown names and what was edited by hand meanwhile" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        let _ = load_prefs(mut bad)
+        std.sys.write_text("/home/tester/.bloodcast/settings.txt", "# mine\nfuture = 7\nweb = bing\nclipboard = on")?
+        assert save_setting("clipboard", "off")
+        assert std.sys.Fs.read_text("/home/tester/.bloodcast/settings.txt")? == "# mine\nfuture = 7\nweb = bing\nclipboard = off"
+    }
+}
+
+test "changing a setting keeps the line ends and the mark that an editor made" {
+    let text = "\u{FEFF}hotkey = cmd+k\r\n# mine\r\nclipboard = on"
+    let one = with_setting(with_setting(text, "clipboard", "off"), "hotkey", "f5")
+    assert one == "\u{FEFF}hotkey = f5\r\n# mine\r\nclipboard = off"
+    assert with_setting(one, "web", "kagi") == "$one\r\nweb = kagi\r\n" && with_setting("", "web", "kagi") == "web = kagi\n"
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert write_own("settings.txt", text)
+        assert save_setting("clipboard", "off") && save_setting("hotkey", "f5")
+        assert std.sys.Fs.read_text("/home/tester/.bloodcast/settings.txt")? == one
+        let bad: Vec<str> = []
+        let p = load_prefs(mut bad)
+        assert p.hotkey == "f5" && !p.clipboard && bad.len() == 0u64
+    }
 }

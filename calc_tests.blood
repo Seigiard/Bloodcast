@@ -103,7 +103,7 @@ test "nothing that nests can exhaust the stack" {
 
 test "numbers can be written the usual ways" {
     assert val("1,000 + 2") == 1002.0 && val("1,234,567.5*2") == 2469135.0
-    assert rejects("1,00") && rejects("1,0000") && rejects(",100")
+    assert rejects(",100") && rejects("1,") && rejects("1,00,000") && rejects("1,000,50") && rejects("1.000,50")
     assert val("max(1,200)") == 200.0 && val("max((1,200), 3)") == 1200.0
     assert val("2.5e3") == 2500.0 && val("1e-2*100") == 1.0 && val("0xff + 1") == 256.0
     assert val("2e") > 5.4 && val("2e") < 5.5
@@ -129,4 +129,64 @@ test "very large and small results do not pretend to be exact" {
     assert format_value(0.0000001) == "1e-7"
     assert (quick("2^1000") ?? "").len() < 20u64 && (quick("99999999999*99999999999") ?? "").ends_with("e21")
     assert quick("10^400") is .None
+}
+
+test "dividing by zero has an answer, and words with a slash are still searched for" {
+    assert (quick("1/0") ?? "") == "Undefined" && (quick("5 % 0") ?? "") != "0" && (quick("0/4") ?? "") == "0"
+    assert quick("and/or") is .None && quick("24/7 support") is .None
+}
+
+test "a comma that cannot stand for thousands is a decimal one" {
+    assert val("2,5*2") == 5.0 && val("9,50+1,00") == 10.5 && val("1234,567") == 1234.567
+    assert val("0,125*8") == 1.0
+    assert val("max(1,5)") == 5.0 && val("max((1,5), 1)") == 1.5
+}
+
+test "a percentage of something is taken first" {
+    assert val("20% of 50") == 10.0 && val("20 % OF 1,000") == 200.0 && val("20%of 50") == 10.0
+    assert val("100 + 20% of 50") == 110.0 && val("100 - 20% of 50") == 90.0 && val("20% of 10 + 5") == 7.0
+    assert val("(10+20)% of 50") == 15.0 && val("1/2% of 100") == 0.5 && val("10*20% of 50") == 100.0
+    assert quick("20% of 30% of 100") is .Some { value: "6" }
+    assert rejects("20% of") && rejects("20 of 50") && rejects("20% often")
+    // A percentage in an exponent says nothing about the sum around it.
+    assert val("100 + 4^50%") == 102.0
+}
+
+test "what rounding leaves behind is not shown" {
+    assert val("0.1+0.2-0.3") == 0.0 && val("1.1-1.0-0.1") == 0.0 && val("100.1-100-0.1") == 0.0
+    assert val("1-1/3-1/3-1/3") == 0.0
+    assert val("sin(pi)") == 0.0 && val("cos(pi/2)") == 0.0 && val("sin(1e-20)") == 1.0e-20
+    assert quick("tan(pi/2)") is .Some { value: "Undefined" }
+    assert quick("1234567.1*3") is .Some { value: "3703701.3" }
+    // Small differences between large numbers are real.
+    assert val("9007199254740992-9007199254740991") == 1.0 && val("1000000000000000.5-1000000000000000") == 0.5
+    assert val("1e-20*2") == 2.0e-20 && val("1e20-1e20+0.3") == 0.3
+}
+
+test "numbers next to a power of ten are shown" {
+    assert quick(".00001^-3") is .Some { value: "1e15" }
+    assert format_value(999999999999999.4) == "999999999999999" && format_value(-999999999999999.9) == "-1e15"
+    assert format_value(0.00000123456789) == "0.00000123456789"
+}
+
+test "a sum still being typed shows no wrong answer" {
+    for q in ["2e", "=", "==", "2=", "1/0+", "1/0 days", "2+2=5"] { assert quick(q) is .None }
+    assert quick("2+2=") is .Some { value: "4" } && quick("=2e") is .Some { value: "5.4365636569" }
+    assert quick("0x1e") is .Some { value: "30" }
+    assert quick("1/(1/0)") is .Some { value: "Undefined" } && quick("0^-1") is .Some { value: "Undefined" }
+}
+
+test "dates and phone numbers are not sums, unless asked" {
+    for q in ["2026-12-26", "2026/12/26", "12/26/2026", "26-12-2026", "212-555-0142", "1-800-555-0199", "+1-212-555-0142", "+44-20-7946-0958", "+15555550142", "+1 (212) 555-0142"] {
+        assert quick(q) is .None
+    }
+    assert quick("=2026-12-26") is .Some { value: "1988" } && quick("2026 - 12 - 26") is .Some { value: "1988" }
+    assert quick("100-20-30") is .Some { value: "50" } && quick("150-1200") is .Some { value: "-1050" }
+    assert quick("2000/10/5") is .Some { value: "40" } && quick("99999999999999999999999-1") is .Some { value: "1e23" }
+}
+
+test "log is the decimal logarithm, and functions of constants need no digit" {
+    assert val("log(100)") == 2.0 && val("ln(e^2)") == 2.0
+    assert quick("sqrt(pi)") is .Some { value: "1.7724538509" }
+    assert quick("rest(api)") is .None && quick("e-mail") is .None && quick("pi") is .None
 }

@@ -18,9 +18,19 @@ def measure(ref):
         run("tar", "-xf", archive, cwd=tree)
         run("scripts/make-app.sh", cwd=tree, env={**os.environ, "BLOODCAST_SIGN_ID": "-"})
         app = tree / "dist/Bloodcast.app"
+        executable = app / "Contents/MacOS/bloodcast"
+        architectures = run("lipo", "-archs", executable).split()
+        slices = {}
+        for arch in architectures:
+            binary = executable
+            if len(architectures) > 1:
+                binary = tree / f"slice-{arch}"
+                run("lipo", executable, "-thin", arch, "-output", binary)
+            slices[arch] = binary.stat().st_size
         return {
             "commit": revision,
-            "executable_bytes": (app / "Contents/MacOS/bloodcast").stat().st_size,
+            "executable_bytes": executable.stat().st_size,
+            "slice_bytes": slices,
             "app_bytes": sum(
                 f.stat().st_size for f in app.rglob("*") if not f.is_symlink() and f.is_file()
             ),

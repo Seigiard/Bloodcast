@@ -1,6 +1,6 @@
 export PATH := $(PATH):$(HOME)/Library/Caches/Bloodcast/blood-0.0.23
 
-.PHONY: check test test-ui screenshots test-native benchmark verify
+.PHONY: check test test-ui screenshots test-native test-windows benchmark verify
 
 verify: check test test-ui
 
@@ -9,15 +9,20 @@ check:
 	env blood check
 	env blood lint
 
-test:
+test: test-windows
 	env blood test
 	python3 -B benchmarks/test_compare.py
 	./tests/plugins/run.sh
 	@set -e; for suite in tests/*/*_test.rb; do /usr/bin/ruby "$$suite"; done
+
+test-windows:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \
-	    -framework ServiceManagement -framework UniformTypeIdentifiers \
-	    native/windows_tests.m -o "$$tmp/window-tests"; \
+	clang -fobjc-arc -framework AppKit -framework Carbon -framework CoreServices \
+	    -framework ImageIO -framework Metal -framework QuartzCore -framework Quartz \
+	    -framework QuickLookThumbnailing -framework ServiceManagement \
+	    -framework UniformTypeIdentifiers -framework Vision \
+	    native/windows_tests.m native/settings_mac.m native/files_mac.m native/intel_mac.m \
+	    -o "$$tmp/window-tests"; \
 	"$$tmp/window-tests"
 
 screenshots: test-ui

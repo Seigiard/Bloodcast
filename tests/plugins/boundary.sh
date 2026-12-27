@@ -23,10 +23,10 @@ end
 
 # Blood files share one namespace. Compiler edges also catch a local provide
 # that could hide a service from the function's public needs declaration.
-windows = %w[actions.blood art.blood main.blood selfcheck.blood settings_window.blood]
+windows = %w[actions.blood art.blood main.blood rest.blood selfcheck.blood settings_window.blood]
 allowed = {
   'bloodcast.PluginHost' => %w[actions.blood main.blood plugin_host.blood],
-  'bloodcast.Native' => windows + %w[native.blood updates.blood],
+  'bloodcast.Native' => windows + %w[look.blood native.blood raycast_tests.blood undo.blood undo_tests.blood updates.blood],
   'ui.WindowHost' => windows
 }
 report = JSON.parse(File.read(File.join(dir, 'callers')))

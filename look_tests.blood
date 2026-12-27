@@ -1,0 +1,380 @@
+namespace bloodcast
+
+priv fn answer_with(mut s: State, files: Vec<str>) {
+    s.look.asked = wanted_files(s)
+    let text = s.look.asked.replace("\n", "\t")
+    for f in files { text.push("\n$f") }
+    take_found(mut s, text)
+}
+
+priv fn line(path: str, day: str) -> str { "$path\ti\t100\t2000\t9:41\t$day" }
+
+/// Seven screenshots: four of today, then three of another day.
+priv fn gallery() -> State {
+    let s = State { home: "/Users/you" }
+    update(mut s, .SetMode(.Screenshots))
+    let files: Vec<str> = []
+    for i in 0..7u64 { files.push(line("/Users/you/Desktop/Screenshot 2026-12-2$i at 9.41.0$i.png", if i < 4u64 { "Today" } else { "Friday" })) }
+    answer_with(mut s, files)
+    s
+}
+
+test "files are asked for only where they are wanted" {
+    let s = State {}
+    assert wanted_files(s) == ""
+    update(mut s, .SetQuery("re"))
+    assert wanted_files(s) == ""
+    update(mut s, .SetQuery("rep\tort"))
+    assert wanted_files(s) == "few\n-\nhome\n0\nrep ort"
+    s.prefs.files = false
+    assert wanted_files(s) == ""
+    update(mut s, .SetMode(.Files))
+    update(mut s, .OpenFilter)
+    assert s.menu.open && s.menu.items.len() == 7u64 && s.menu.keys == "⌘P"
+    update(mut s, .Pick(2u64))
+    assert s.only == "i" && wanted_files(s) == "files\ni\nhome\n0\nrep\tort".replace("\t", " ")
+    update(mut s, .SetMode(.Screenshots))
+    assert s.only == "" && wanted_files(s).starts_with("screenshots\n-\nhome\n1\n")
+    update(mut s, .SetMode(.Clipboard))
+    assert wanted_files(s) == ""
+}
+
+test "found files stand last, open, and never move what is above them" {
+    let s = State {}
+    s.apps = [AppEntry { name: "Reports", path: "/Applications/Reports.app" }]
+    update(mut s, .SetQuery("report"))
+    let before = s.results.len()
+    update(mut s, .Move(1))
+    answer_with(mut s, [line("/Users/you/Documents/report.pdf", "Today"), line("/Users/you/Desktop/Report 2.pdf", "Today")])
+    assert s.results.len() == before + 2u64 && s.sel == 1u64 && s.results[0].title == "Reports"
+    let file = s.results[before]
+    assert file.kind is .File && file.title == "report.pdf" && file.section == "Files" && row_note(file) == "Documents"
+    assert primary_label(s, file) == "Open" && action_of(s, file) is .Open(_)
+    // The next letters drop what no longer fits at once, before the answer to them is there.
+    s.look.waiting = true
+    update(mut s, .SetQuery("report 2"))
+    assert s.results[s.results.len() - 1u64].title == "Report 2.pdf" && s.results.find_index(|r| r.title == "report.pdf") is .None
+}
+
+test "an answer that comes too late changes nothing, and one in time keeps the selection on its file" {
+    let s = State {}
+    update(mut s, .SetMode(.Files))
+    answer_with(mut s, [line("/a/one.txt", "Today"), line("/a/two.txt", "Today")])
+    update(mut s, .Move(1))
+    let late = s.look.asked.replace("\n", "\t")
+    s.look.asked = "something else"
+    take_found(mut s, late)
+    assert s.results.len() == 2u64
+    answer_with(mut s, [line("/a/new.txt", "Today"), line("/a/one.txt", "Today"), line("/a/two.txt", "Today"), "damaged"])
+    assert s.results.len() == 3u64 && selected_file(s) == "/a/two.txt"
+}
+
+test "a file has its actions, and Quick Look goes with the arrows and Esc" {
+    let s = State {}
+    update(mut s, .SetMode(.Files))
+    answer_with(mut s, [line("/a/one.txt", "Today"), line("/a/two.txt", "Today")])
+    update(mut s, .SecondAction)
+    assert s.action is .Reveal(_)
+    update(mut s, .Peek)
+    assert s.look.peek
+    update(mut s, .Move(1))
+    assert s.look.peek && selected_file(s) == "/a/two.txt"
+    update(mut s, .Hide)
+    assert !s.look.peek && s.mode is .Files && !s.want_hide
+    update(mut s, .OpenActions)
+    let last = s.menu.items[s.menu.items.len() - 1u64]
+    assert last.label == "Move to Trash" && last.danger && last.apart
+    let with = s.menu.items.find_index(|m| m.act is .OpenWith(_)) ?? 99u64
+    update(mut s, .Pick(with))
+    assert s.look.open_with == "/a/two.txt" && !s.menu.open
+    update(mut s, .Openers { path: "/a/two.txt", apps: "/Applications/A.app\tA\n/Applications/B.app\tB\n" })
+    assert s.menu.open && s.menu.items.len() == 2u64
+    update(mut s, .Pick(1u64))
+    assert s.action is .OpenWith { .. }
+    update(mut s, .Openers { path: "/a/two.txt", apps: "" })
+    assert s.status_bad && !s.menu.open
+}
+
+test "screenshots stand three to a line, and each day starts a new one" {
+    let s = gallery()
+    let cols: Vec<u64> = [0, 1, 2, 0, 0, 1, 2]
+    for i in 0..7u64 { assert s.results[i].col == cols[i] && s.results[i].title == "9:41" }
+    assert item_top(s, 3u64) == FIRST_SECTION_H + TILE_H && item_top(s, 7u64) == FIRST_SECTION_H + SECTION_H + 3.0 * TILE_H
+    // Down from the first one, past the short line, and back.
+    let path: Vec<u64> = [1, 3, 4, 4]
+    update(mut s, .Side(1))
+    assert s.sel == path[0]
+    for i in 1..4u64 {
+        update(mut s, .Move(1))
+        assert s.sel == path[i]
+    }
+    update(mut s, .Side(1))
+    update(mut s, .Side(1))
+    update(mut s, .Side(1))
+    assert s.sel == 6u64
+    update(mut s, .Move(-1))
+    update(mut s, .Move(-1))
+    assert s.sel == 0u64
+}
+
+test "the pointer finds the tile that is drawn under it, and gaps belong to none" {
+    let s = gallery()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for i in 0..4u64 {
+        let r = w.rect_of(list_id().index(200000u64 + i - s.results[i].col).index(i)) ?? ui.Rect.zero()
+        assert r.w == TILE_W && r.h == TILE_H - ROW_GAP
+        assert row_at(s, r.x + 5.0, r.y + 5.0) == .Some(i) && row_at(s, r.x + r.w - 5.0, r.y + r.h - 5.0) == .Some(i)
+        assert row_at(s, r.x + r.w + 3.0, r.y + 5.0) is .None && row_at(s, r.x + 5.0, r.y + r.h + 2.0) is .None
+    }
+    // The empty places of a short line.
+    assert row_at(s, tile_x(1u64) + 20.0, HEADER_H + item_top(s, 3u64) + 40.0) is .None
+}
+
+test "a screenshot is pasted, and its menu stands beside it" {
+    let s = gallery()
+    assert action_of(s, s.results[0]) is .CopyFile(_) && primary_label(s, s.results[0]) == "Copy"
+    s.can_paste = true
+    assert action_of(s, s.results[0]) is .PasteFile(_)
+    for i in 0..3u64 {
+        s.sel = i
+        update(mut s, .OpenActions)
+        let left = tile_x(i)
+        assert (s.menu.x >= left + TILE_W || s.menu.x + MENU_W <= left) && s.menu.x >= EDGE && s.menu.x + MENU_W <= WIN_W - EDGE
+        update(mut s, .CloseMenu)
+    }
+}
+
+test "copied pictures are pasted, narrowed to, deleted and handed over" {
+    let s = State { now: 500 }
+    update(mut s, .ClipboardCaptured { text: "words", from: "Notes" })
+    update(mut s, .PictureCaptured { image: Picture { id: 77, w: 1200, h: 800, bytes: 34000 }, from: "Safari" })
+    update(mut s, .SetMode(.Clipboard))
+    assert s.results[0].title == "Image 1200 × 800" && action_of(s, s.results[0]) is .CopyPicture(77)
+    assert facts(s)[0].1 == "Safari" && facts(s)[1].1 == "1200 × 800" && facts(s)[2].1 == "34 KB"
+    let next = State {}
+    assert unpack(mut next, pack(s)) && next.clipboard.len() == 2u64 && next.clipboard[0].same(s.clipboard[0]) && next.clipboard[0].image.w == 1200u64
+    update(mut s, .OpenFilter)
+    update(mut s, .Pick(3u64))
+    assert s.only == "image" && s.results.len() == 1u64
+    update(mut s, .OpenActions)
+    let drop = s.menu.items.find_index(|m| m.act is .DeleteClip { .. }) ?? 99u64
+    update(mut s, .Pick(drop))
+    assert s.clipboard.len() == 1u64 && s.results.len() == 0u64 && empty_subtitle(s).contains("⌘P")
+}
+
+test "one word is offered to the dictionary, and the web is searched where the user wants" {
+    let s = State {}
+    s.prefs.web = "duckduckgo"
+    update(mut s, .SetQuery("serendipity"))
+    assert s.results.find_index(|r| r.title == "Look Up in Dictionary") is .Some(_)
+    assert s.results.find_index(|r| r.title == "Search DuckDuckGo") is .Some(_)
+    update(mut s, .SetQuery("two words"))
+    assert s.results.find_index(|r| r.title == "Look Up in Dictionary") is .None
+}
+
+test "every view has a button that opens it, clear of the search field" {
+    let s = State {}
+    for m in MODES {
+        update(mut s, .SetMode(m))
+        let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let strip = main_id().child("header").child("search_row").child("views")
+        let field = w.rect_of(search_id()) ?? ui.Rect.zero()
+        for i in 0..MODES.len() {
+            let r = w.rect_of(strip.index(i)) ?? ui.Rect.zero()
+            assert r.w == VIEW_W && r.x >= field.x + field.w && r.x + r.w <= WIN_W - 19.0
+        }
+        let r = w.rect_of(strip.index(3u64)) ?? ui.Rect.zero()
+        w.input_with(mut s, ui.Input.Down { x: r.x + 9.0, y: r.y + 9.0 }, draw, on_msg)
+        w.input_with(mut s, ui.Input.Up { x: r.x + 9.0, y: r.y + 9.0 }, draw, on_msg)
+        assert s.mode is .Screenshots
+    }
+}
+
+test "no screenshot found is not said for sure while some are unread" {
+    let s = gallery()
+    update(mut s, .SetQuery("invoice"))
+    answer_with(mut s, [])
+    s.look.unread = 1
+    assert s.results.len() == 0u64 && empty_title(s) == "Still reading your screenshots" && empty_subtitle(s).contains("1 left")
+    s.look.slow = true
+    assert empty_subtitle(s).contains("about a minute")
+    s.look.unread = 0
+    assert empty_title(s) == "No results" && empty_subtitle(s).starts_with("Nothing here matches")
+}
+
+priv fn shown(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+/// The text that is drawn at `id`.
+priv fn text_at(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    let d = w.slab.v.decl
+    for i in 0..d.id.len() {
+        if d.id[i] == id { return std.text.from_utf8_slice(d.bytes.view_of()[d.text_at[i].to_u64()..(d.text_at[i] + d.text_len[i]).to_u64()]) ?? "" }
+    }
+    ""
+}
+
+test "a long folder leaves room for the file's name, which keeps its end" {
+    let s = State {}
+    update(mut s, .SetQuery("report"))
+    let folder = "a folder with a name that goes on and on and says far more than anyone needs to know about what is in it"
+    answer_with(mut s, [line("/Users/you/one/report.pdf", "Today"), line("/Users/you/$folder/report about everything that happened in the year and what it cost, version 12.pdf", "Today")])
+    let at = s.results.len() - 1u64
+    let w = shown(s)
+    let title = text_at(w, list_id().index(at).child("title"))
+    let note = w.rect_of(list_id().index(at).child("note")) ?? ui.Rect.zero()
+    let r = w.rect_of(list_id().index(at).child("title")) ?? ui.Rect.zero()
+    assert title.starts_with("report about") && title.ends_with("on 12.pdf") && title.contains("…")
+    assert note.w > 100.0 && note.w <= WORD_ROOM && r.x + r.w < note.x
+}
+
+test "a long path is cut before its last folder" {
+    let s = State {}
+    update(mut s, .SetMode(.Files))
+    answer_with(mut s, [line("/a/one.txt", "Today")])
+    s.look.facts = [("Where", "~/Library/Application Support/Something/Quite/Deep/And/Deeper/Still/Until/It/Ends/Reports")]
+    let w = shown(s)
+    let value = text_at(w, list_id().index(0u64))
+    assert value == ""
+    let side = main_id().child("body").child("side").index(s.results[0].source).child("facts").index(0u64).child("value")
+    assert text_at(w, side).starts_with("~/Library") && text_at(w, side).ends_with("…/Reports")
+}
+
+test "a file that is gone says so in words" {
+    let gone = read_facts("gone\t1")
+    assert gone.len() == 1u64 && gone[0].0 == "Where" && gone[0].1 == "Moved or deleted"
+    let known = read_facts("Where\t~/Desktop\ndamaged\nKind\tFolder")
+    assert known.len() == 2u64 && known[1].1 == "Folder"
+}
+
+test "a button lights up under the pointer, in a grid too" {
+    let s = gallery()
+    let w = shown(s)
+    let back = back_id().child("press")
+    let views = main_id().child("header").child("search_row").child("views")
+    for id in [back, views.index(0u64).child("press"), selected_more_id(s)] {
+        let r = w.rect_of(id) ?? ui.Rect.zero()
+        w.input_with(mut s, ui.Input.Move { x: r.x + 5.0, y: r.y + 5.0 }, draw, on_msg)
+        assert r.w > 0.0 && w.hovered() == id
+    }
+    // The colour under the pointer belongs to the button itself, as only that one has the pointer.
+    let d = w.slab.v.decl
+    for id in [back, views.index(0u64).child("press")] {
+        let i = d.id.find_index(|x| x == id) ?? 0u64
+        assert !(d.styles[d.style[i].to_u64()].hover_bg == .Some(ui.Color.clear()))
+    }
+}
+
+test "VoiceOver finds the selected row, headings, and no button that does nothing" {
+    let s = State {}
+    s.apps = [AppEntry { name: "Notes", path: "/Applications/Notes.app" }]
+    rebuild(mut s)
+    let w = shown(s)
+    assert w.a11y.speak(list_id().index(0u64)).ends_with("button, selected") && !w.a11y.speak(list_id().index(1u64)).contains("selected")
+    assert w.a11y.speak(list_id().index(100000u64).child("label")).contains("heading")
+    assert w.a11y.speak(footer_id()) == "group" && w.a11y.speak(footer_id().child("settings")).starts_with("Settings")
+    update(mut s, .OpenActions)
+    let m = shown(s)
+    assert m.a11y.speak(ui.key("root").child("close")) == "Close Menu, button" && m.a11y.speak(ui.key("root").child("chrome")) == "group"
+    assert m.a11y.speak(menu_id()) == "group" && m.a11y.speak(menu_id().index(0u64)).ends_with("button, selected")
+    update(mut s, .SetMode(.Clipboard))
+    let views = main_id().child("header").child("search_row").child("views")
+    let c = shown(s)
+    assert c.a11y.speak(views.index(1u64).child("press")) == "Clipboard History, button, selected" && c.a11y.speak(views.index(0u64).child("press")) == "Search, button"
+    assert c.a11y.speak(main_id().child("header").child("search_row").child("filter")).contains("Filter: Everything")
+}
+
+test "a message is told too, before what is selected now" {
+    let s = State {}
+    s.clipboard = [Clip { text: "one" }, Clip { text: "two" }]
+    update(mut s, .SetMode(.Clipboard))
+    let before = spoken(s)
+    say(mut s, "Deleted")
+    assert spoken(s) == "Deleted. $before"
+    s.menu.open = true
+    assert !spoken(s).contains("Deleted")
+}
+
+test "an empty history says why it is empty" {
+    let s = State {}
+    update(mut s, .SetMode(.Clipboard))
+    assert empty_title(s) == "Nothing copied yet"
+    s.paused = true
+    assert empty_title(s) == "Clipboard history is paused" && empty_subtitle(s).contains("menu bar")
+    s.prefs.clipboard = false
+    assert empty_title(s) == "Clipboard history is off"
+    update(mut s, .SetMode(.Files))
+    s.only = "a"
+    assert empty_subtitle(s).starts_with("Showing Audio only.")
+}
+
+test "text that is written from right to left stands at the right" {
+    assert is_rtl("שלום") && is_rtl("(1) مرحبا") && !is_rtl("Hello שלום") && !is_rtl("“Ελλάδα”") && !is_rtl("123") && !is_rtl("")
+    let s = State {}
+    s.clipboard = [Clip { text: "שלום עולם" }]
+    update(mut s, .SetMode(.Clipboard))
+    let r = shown(s).rect_of(main_id().child("body").child("side").index(0u64).child("text").child("words")) ?? ui.Rect.zero()
+    assert r.w > 350.0 && r.h > 0.0
+}
+
+test "Return never opens a file that does not fit what was typed last, before anybody asked for that" {
+    let s = State {}
+    update(mut s, .SetMode(.Files))
+    answer_with(mut s, [line("/a/one.jpg", "Today"), "/a/two.txt\tt\t100\t2000\t9:41\tToday"])
+    // Both come in one turn of the main loop, which asks only after it.
+    update(mut s, .SetQuery("two"))
+    assert s.results.len() == 1u64 && selected_file(s) == "/a/two.txt"
+    update(mut s, .SetQuery("zebra"))
+    update(mut s, .ActivateSelected)
+    assert s.action is .None
+    update(mut s, .SetQuery(""))
+    update(mut s, .OpenFilter)
+    update(mut s, .Pick(1u64))
+    assert s.only == "t" && s.results.len() == 1u64 && selected_file(s) == "/a/two.txt"
+}
+
+test "what one view found is not shown in the next, and is asked for again on the way back" {
+    let s = State {}
+    update(mut s, .SetMode(.Files))
+    answer_with(mut s, [line("/a/one.jpg", "Today")])
+    update(mut s, .SetMode(.Screenshots))
+    update(mut s, .ActivateSelected)
+    assert s.results.len() == 0u64 && s.action is .None
+    update(mut s, .SetMode(.Files))
+    assert s.look.asked != wanted_files(s)
+}
+
+test "the menu of a file goes when Spotlight does not find it any more" {
+    let s = State {}
+    update(mut s, .SetMode(.Files))
+    answer_with(mut s, [line("/a/one.txt", "Today"), line("/a/two.txt", "Today")])
+    update(mut s, .OpenActions)
+    answer_with(mut s, [line("/a/new.txt", "Today"), line("/a/one.txt", "Today")])
+    assert s.menu.open && selected_file(s) == "/a/one.txt"
+    answer_with(mut s, [line("/a/new.txt", "Today")])
+    assert !s.menu.open && s.sel == 0u64
+}
+
+test "a late conversion leaves Return on the file the user selected" {
+    let s = State { home: "/Users/you" }
+    plugin_catalog(mut s, "@queries\n")
+    update(mut s, .SetQuery("report"))
+    answer_with(mut s, [line("/a/report.pdf", "Today"), line("/b/report.pdf", "Today")])
+    update(mut s, .Move(1))
+    assert s.results[s.sel].payload == "/b/report.pdf"
+    query_event(mut s, "results\n4.20 EUR\t4.20\t\n")
+    assert s.results[0].title == "4.20 EUR"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Open("/b/report.pdf")
+}

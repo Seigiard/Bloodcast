@@ -32,7 +32,8 @@ jobs:
       - run: blood pkg fetch
       - run: blood check
       - run: blood lint
-      - run: blood test
+      # Some tests compare file names the way the disk of a Mac does.
+      - run: blood test --skip-tag mac
       - run: python3 -B benchmarks/test_compare.py
       - name: Check portable plugins
         run: |

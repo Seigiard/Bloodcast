@@ -10,6 +10,14 @@ const MAX_ART: u64 = 200
 /// before it opens, so that it appears complete.
 const ART_PER_TURN: u64 = 5
 const ART_TO_OPEN: u64 = 28
+/// Pictures are large, so only a few more than fit on screen are kept.
+const MAX_THUMBS: u64 = 30
+/// What stands above the facts in the pane beside the list.
+pub const LOOK_W: f32 = 394.0
+pub const LOOK_H: f32 = 178.0
+
+/// What `draw_icon` says of an icon that is still being made.
+const ICON_LATER: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 
 const ROW_ICON: f32 = 28.0
 const GLYPH_BOX: f32 = 20.0
@@ -18,6 +26,9 @@ const ROW_GLYPH: f32 = 16.0
 pub const INK_SOFT: u32 = 0xB0B0B5u32
 pub const INK_FAINT: u32 = 0x88888Eu32
 pub const INK_GLYPH: u32 = 0xDCD9DAu32
+/// Words that warn, on the glass of a menu or a message, and on a menu's lit row, which is much brighter.
+pub const INK_DANGER: u32 = 0xFF8A82u32
+pub const INK_DANGER_LIT: u32 = 0xFFE4E1u32
 /// Bloodcast's crimson. It fills one thing at a time: what the Return key, or the shortcut, stands on.
 pub const INK_BRAND: u32 = 0xC8152Fu32
 /// The same for a line as thin as the caret, which needs more light to be seen.
@@ -27,6 +38,8 @@ pub const INK_CARET: u32 = 0xE0243Fu32
 pub enum ArtKind {
     File
     Glyph
+    /// A picture of what is in a file, or of a copied picture when the name is `#` and its number.
+    Thumb
 }
 
 @derive(Eq)
@@ -35,6 +48,8 @@ pub struct ArtSpec {
     /// A path, or a name in `native/icons.inc`.
     pub name: str
     pub size: f32
+    /// Its height, where that is not the same.
+    pub tall: f32 = 0.0
     /// The drawing's size in points. They are made on a grid of 16, so 16 and 32 are the sharpest.
     pub pt: f32 = 0.0
     pub ink: u32 = 0u32
@@ -57,9 +72,9 @@ pub fn glyph(name: str, pt: f32, ink: u32) -> ArtSpec {
     ArtSpec { kind: .Glyph, name: name.clone(), size: GLYPH_BOX, pt, ink }
 }
 
-/// Commands can share an installed app's cached image without taking its launch action.
+/// A command can share an installed app's cached image without taking its launch action.
 pub fn row_art(item: ResultItem) -> ArtSpec {
-    if item.payload.starts_with("/") || item.kind is .App | .Setting { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
+    if item.payload.starts_with("/") || item.kind is .App | .Setting | .File { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
     ArtSpec { size: ROW_ICON, ..glyph(item.payload, ROW_GLYPH, INK_GLYPH) }
 }
 
@@ -70,16 +85,38 @@ pub fn more_art() -> ArtSpec { glyph("more", 16.0, INK_GLYPH) }
 /// On the pill that tells of a newer version: it leads out of the app.
 pub fn update_art() -> ArtSpec { ArtSpec { size: 12.0, ..glyph("out", 16.0, INK_GLYPH) } }
 /// At the start of the search field: a lens, or the way back out of a view.
-pub fn lead_art(m: Mode) -> ArtSpec { ArtSpec { size: 24.0, ..glyph(if m is .All { "search" } else { "back" }, 20.0, INK_SOFT) } }
+pub fn lead_art(inside: bool) -> ArtSpec { ArtSpec { size: 24.0, ..glyph(if !inside { "search" } else { "back" }, 20.0, INK_SOFT) } }
 pub fn empty_art(m: Mode) -> ArtSpec { ArtSpec { size: 40.0, ..glyph(m.symbol(), 32.0, INK_FAINT) } }
+
+/// On the button of a view.
+pub fn view_art(m: Mode, on: bool) -> ArtSpec { ArtSpec { size: 16.0, ..glyph(m.symbol(), 16.0, if on { INK_GLYPH } else { INK_FAINT }) } }
+/// On the button that narrows a view.
+pub fn filter_art() -> ArtSpec { ArtSpec { size: 12.0, ..glyph("choose", 9.0, INK_SOFT) } }
+/// The picture in a tile, and the large one beside the list.
+pub fn tile_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .Thumb, name: item.payload.clone(), size: TILE_W - 2.0 * TILE_PAD, tall: TILE_PIC_H } }
+pub fn look_art(s: State, item: ResultItem) -> ArtSpec {
+    ArtSpec { kind: .Thumb, name: if item.kind is .File { item.payload.clone() } else { "#${s.clipboard[item.source].image.id}" }, size: LOOK_W, tall: LOOK_H }
+}
+/// Instead of a picture while there is none.
+pub fn large_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .File, name: item.payload.clone(), size: 96.0 } }
 
 /// Every icon the palette's next frame shows.
 pub fn wanted_art(s: State) -> Vec<ArtSpec> {
-    let out: Vec<ArtSpec> = [lead_art(s.mode), key_art(), more_art()]
+    let out: Vec<ArtSpec> = [lead_art(is_inside(s)), key_art(), more_art()]
     if newer_version(s).len() > 0u64 { out.push(update_art()) }
     if s.results.len() == 0u64 { out.push(empty_art(s.mode)) }
     let span = drawn_rows(s)
-    for i in span.0..span.1 { out.push(row_art(s.results[i])) }
+    for m in MODES { out.push(view_art(m, m == s.mode)) }
+    if filters(s.mode).len() > 0u64 { out.push(filter_art()) }
+    for i in span.0..span.1 {
+        let art = if s.mode.is_grid() { tile_art(s.results[i]) } else { row_art(s.results[i]) }
+        if s.mode.is_grid() && s.art.lacks(art) { out.push(large_art(s.results[i])) }
+        out.push(art)
+    }
+    if s.mode.has_preview() && s.results.get_view(s.sel) is .Some(item) {
+        if item.kind is .File { out.push(large_art(item)) }
+        if item.kind is .File || (item.kind is .Clipboard && s.clipboard[item.source].image.id != 0u64) { out.push(look_art(s, item)) }
+    }
     out
 }
 
@@ -88,6 +125,12 @@ pub fn Shelf.find(h: Shelf, spec: ArtSpec) -> ui.ImageId {
         if a.spec == spec { return a.image }
     }
     ui.ImageId.none()
+}
+
+/// Whether it is known that there is no such picture.
+pub fn Shelf.lacks(h: Shelf, spec: ArtSpec) -> bool {
+    for a in h.art { if a.spec == spec { return a.image == ui.ImageId.none() } }
+    false
 }
 
 priv fn Shelf.has(h: Shelf, spec: ArtSpec) -> bool {
@@ -104,6 +147,12 @@ fn Shelf.drop_all_but(mut h: Shelf, mut sh: ui.Window, keep: Vec<ArtSpec>) needs
     h.art.retain(|a| keep.contains(a.spec))
 }
 
+/// Let go of the pictures that are not in `keep`.
+fn Shelf.drop_thumbs_but(mut h: Shelf, mut sh: ui.Window, keep: Vec<ArtSpec>) needs { ui.WindowHost } {
+    for a in h.art { if a.spec.kind is .Thumb && !keep.contains(a.spec) { sh.release_image(a.image) } }
+    h.art.retain(|a| !(a.spec.kind is .Thumb) || keep.contains(a.spec))
+}
+
 /// Draw and upload the icons in `wanted` that are missing, at most `limit`. Returns whether there are
 /// new ones to show; the rest follow on the next turn.
 fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f32, limit: u64) -> bool needs { ui.WindowHost, Native } {
@@ -112,21 +161,35 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f
         h.scale = scale
     }
     if h.art.len() > MAX_ART { h.drop_all_but(mut sh, wanted) }
+    let thumbs: u64 = 0
+    for a in h.art { if a.spec.kind is .Thumb { thumbs += 1u64 } }
+    if thumbs > MAX_THUMBS { h.drop_thumbs_but(mut sh, wanted) }
     h.more = false
     let made: u64 = 0
     let bytes: Vec<u8> = []
     for spec in wanted {
         if h.has(spec) { continue }
+        if spec.kind is .Thumb {
+            let w = std.f32.round(spec.size * scale).to_u64()
+            let tall = std.f32.round(spec.tall * scale).to_u64()
+            let need = w * tall * 4u64
+            if bytes.len() < need { bytes = Vec.filled<u8>(need, 0u8) }
+            let state = Native.thumb(spec.name, spec.size, spec.tall, scale, 6.0, mut bytes)
+            // It is being made, and wakes the loop when it is there.
+            if state == 0u64 { continue }
+            made += 1u64
+            h.art.push(Art { spec: spec.clone(), image: if state == 1u64 { sh.upload_image(bytes.view_of()[0u64..need], w, tall) } else { ui.ImageId.none() } })
+            continue
+        }
         if made >= limit {
             h.more = true
             break
         }
         if bytes.len() == 0u64 { bytes = Vec.filled<u8>(262144u64, 0u8) }
-        let kind = match spec.kind {
-            .File => 0u64
-            .Glyph => 1u64
-        }
+        let kind = if spec.kind is .File { 0u64 } else { 1u64 }
         let side = Native.draw_icon(kind, spec.size, spec.pt, scale, spec.ink, spec.name, mut bytes)
+        // macOS is slow with this one, which wakes the loop when it is there.
+        if side == ICON_LATER { continue }
         made += 1u64
         // A name without an icon is remembered too, or every turn would try it again.
         let image = if side == 0u64 { ui.ImageId.none() } else { sh.upload_image(bytes.view_of()[0u64..side * side * 4u64], side, side) }

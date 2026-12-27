@@ -20,7 +20,7 @@ test "a newer version is told, the same or an older one is not" {
     assert newer_version(with_versions("0.1.1", "v0.1.0")) == ""
     // An answer that makes no sense is as good as none, and nothing of it is shown.
     let odd = with_versions("0.1.1", "<b>9.9.9</b>")
-    assert newer_version(odd) == "" && odd.news.latest == "" && news_line(odd) == "Could not reach GitHub"
+    assert newer_version(odd) == "" && odd.news.latest == "" && news_line(odd) == "Could not reach GitHub. Trying again within the hour"
 }
 
 test "GitHub is asked once a day, again after an hour without an answer, and never when that is off" {

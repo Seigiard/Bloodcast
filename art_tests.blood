@@ -14,7 +14,7 @@ test "a frame asks for the icons of its rows and controls" {
     let s = many(3u64)
     let wanted = wanted_art(s)
     assert wanted.contains(row_art(s.results[0u64])) && wanted.contains(key_art())
-    assert wanted.contains(lead_art(.All)) && lead_art(.All).name == "search" && lead_art(.Clipboard).name == "back"
+    assert wanted.contains(lead_art(false)) && lead_art(false).name == "search" && lead_art(true).name == "back"
 }
 
 test "only rows near the viewport ask for icons" {
@@ -35,7 +35,7 @@ test "row icons sit on whole points, or a 1x display blurs them" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     let r = w.rect_of(list_id().index(3u64).child("icon").child("face").child("ic")) ?? ui.Rect.zero()
     assert r.w == ROW_ICON && r.x == std.f32.round(r.x) && r.y == std.f32.round(r.y)
-    let lead = w.rect_of(back_id().child("ic")) ?? ui.Rect.zero()
+    let lead = w.rect_of(back_id().child("face").child("ic")) ?? ui.Rect.zero()
     assert lead.w == 24.0 && lead.x == std.f32.round(lead.x) && lead.y == std.f32.round(lead.y)
     // Titles start where the typed text does.
     let title = w.rect_of(list_id().index(3u64).child("title")) ?? ui.Rect.zero()
@@ -72,4 +72,47 @@ test "apps and System Settings panes show their real icons, the rest a plain sym
     assert row_art(s.results[0u64]).kind is .File && row_art(s.results[0u64]).name.ends_with("/Bluetooth.appex")
     update(mut s, .SetQuery("sleep"))
     assert row_art(s.results[0u64]).kind is .Glyph
+}
+
+test "glass under a control starts and ends on whole points" {
+    let s = many(3u64)
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for text in ["", "A message"] {
+        s.status = text.clone()
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        for name in ["settings", if text.len() > 0u64 { "say" } else { "hints" }] {
+            let r = w.rect_of(footer_id().child(name)) ?? ui.Rect.zero()
+            assert r.w > 0.0 && r.x == std.f32.round(r.x) && r.y == std.f32.round(r.y) && r.w == std.f32.round(r.w)
+        }
+    }
+}
+
+priv fn luminance(rgb: u32) -> f64 {
+    let sum: f64 = 0.0
+    let shares: [f64; 3] = [0.2126, 0.7152, 0.0722]
+    for i in 0..3u64 {
+        let c = (rgb / [65536u32, 256u32, 1u32][i] % 256u32).to_f64() / 255.0
+        sum += shares[i] * if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+    }
+    sum
+}
+
+/// The contrast of two colours as WCAG counts it.
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+test "words and signs can be told from what they stand on" {
+    // Measured in docs/screenshot.png: the panel, a menu's glass and its lit row.
+    let panel: u32 = 0x120F11
+    let glass: u32 = 0x393738
+    let lit: u32 = 0x686667
+    assert contrast(0xFFFFFFu32, 0u32) > 20.9 && contrast(0xFFFFFFu32, INK_BRAND) >= 4.5
+    assert contrast(INK_DANGER, glass) >= 4.5 && contrast(INK_DANGER_LIT, lit) >= 4.5
+    assert contrast(INK_FAINT, panel) >= 4.5 && contrast(INK_SOFT, panel) >= 4.5
 }

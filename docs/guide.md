@@ -6,11 +6,13 @@
 |---|---|
 | Option+Space | Show or hide, from any app |
 | Return | Open, run or paste the selected item |
-| Cmd+Return | The next most useful thing: show an app in Finder, copy a clip without pasting it |
+| Cmd+Return | The next most useful thing: show an app in Finder, copy without pasting |
 | Cmd+1 to Cmd+9 | Run that result |
 | Cmd+K | What else you can do with the item. Type to pick a line of the menu |
 | Cmd+F | Add to or remove from favorites |
-| Tab, Shift+Tab | Search, Clipboard History, Snippets |
+| Tab, Shift+Tab | Search, Clipboard History, Files, Screenshots, Snippets, or the rows of an open menu |
+| Cmd+P | Narrow the clipboard history or the files to one kind |
+| Cmd+Y | Quick Look at a file or a screenshot |
 | Esc | One step back: the menu, the text, the view, then hide |
 | Cmd+, | Settings |
 | Cmd+R, Cmd+Q | Reload your files, or quit |
@@ -23,7 +25,8 @@ With a mouse, the highlight follows the pointer. Click to open. The button at th
 - **An alias.** A short name of your own, such as `dc` for Discord. It puts that result first.
 - **A sum or a conversion.** `1,000 x 3`, `100 + 10%`, `sqrt(81)`, `500 km to mi`, `100 c to f`.
 - **A system action or a settings pane.** Lock, sleep, dark mode, mute, Empty Trash, restart and more. The ones you can't undo ask first.
-- **Anything else.** Search the web for it, in your browser.
+- **A file name,** from three letters on.
+- **Anything else.** Search the web for it, in your browser, or look a word up in Dictionary.
 
 ## Settings
 
@@ -33,42 +36,9 @@ Press Cmd+, or click Settings. Changes apply at once.
 
 ## Aliases and shortcuts
 
-In Settings, Shortcuts, find an app, a command, a view, a snippet, a settings pane or a system action. Then type an alias, or click Record and press the keys. To take a shortcut away, click it and press Backspace.
+In Settings, Shortcuts, find an app, a command, a view, a snippet, a settings pane or a system action. Then type an alias, or click Record and press the keys. To take a shortcut away, click it and press Delete.
 
 A shortcut works from any app and does what Return does. A view opens in Bloodcast, and the same keys hide it again. Actions you can't undo still ask first. You can have 31 shortcuts besides the one for Bloodcast.
-
-## Window management
-
-Install the [Windows plugin](../plugins/README.md#windows) and enable window access. Search for **Window Management** in the launcher or in **Settings → Shortcuts**. Assign shortcuts there or add the following tab-separated examples to `bindings.tsv` and press Cmd+R.
-
-```tsv
-plugin:windows:left-half		ctrl+shift+cmd+left
-plugin:windows:right-half		ctrl+shift+cmd+right
-plugin:windows:center-half		ctrl+shift+cmd+down
-plugin:windows:maximize		ctrl+shift+cmd+up
-```
-
-Bloodcast still reads old `window:` targets for shortcuts, favorites and ranking. Open **Settings → Plugins → Windows** to adjust the gap or turn off cycling.
-
-Left Half, Right Half and Center Half cycle through half, one third and two thirds of the available width. On a portrait screen, Center Half changes the height instead. Maximize fills the usable area without entering full screen. The monitor containing the largest part of the window wins.
-
-Restore Window (`plugin:windows:restore`) returns the window to its position before the first layout. A manual change of more than two points or a change of work area starts a new sequence. Bloodcast remembers up to 32 windows until it quits.
-
-Allow Bloodcast in **System Settings → Privacy & Security → Accessibility**. Window commands use the focused window of the app you came from. Full-screen, minimized and fixed-size windows are excluded. Apps can impose a minimum size.
-
-## Local plugins
-
-Open **Settings → Plugins** and choose an enabled plugin. Bloodcast shows the controls the plugin declares. To choose several values, search for each one and select it. The order of selection sets the order of the list. Click **Done**, then **Save**. Switching plugins keeps unsaved edits separate. **Reset to Defaults…** asks for a second click and affects only the selected plugin.
-
-Each plugin reads its own `~/.bloodcast/plugin-data/<id>/settings.json`. If you change the file outside Bloodcast, press **Cmd+R** to reload it. Reload discards unsaved edits across all plugins. Bloodcast refuses to overwrite an unreadable or externally changed file.
-
-In **Settings → Shortcuts**, click **Use** to accept a suggested alias or shortcut. Suggestions only fill empty fields. If either value conflicts with an existing assignment, Bloodcast leaves both fields unchanged. You can also type an alias or record your own shortcut.
-
-The optional [currency plugin](../plugins/README.md) converts amounts directly in Search. Type `200 uah` for favorites, `200 uah in` for the list, or `200 uah in eur` for one currency. Press Return to copy the number. The plugin downloads one USD rate table and calculates locally. [Rates By Exchange Rate API](https://www.exchangerate-api.com).
-
-Follow the [Spotify installation guide](../plugins/README.md) to review and enable commands. After Cmd+R, find the commands in Settings → Shortcuts. A plugin command keeps its alias when its title changes. Its target in `bindings.tsv` looks like `plugin:spotify:toggle`. Search results show aliases and registered shortcuts beside the title.
-
-Plugins run as your user and can use files and the network. Enable only code you trust. Approve automatic track updates separately.
 
 ## Menu bar
 
@@ -76,16 +46,22 @@ The bolt in the menu bar opens Bloodcast, a view or Settings. It can also pause 
 
 ## Clipboard history
 
-The last 60 texts, with a preview and the app each came from. Text only. In Settings you can turn it off or have it forget each text after an hour, 8 hours, a day or a week.
+The last 60 copies, with a preview and the app each came from. Images count too, the newest ones up to 16 MB together. In Settings you can turn it off, leave out images or some apps, or have it forget each copy after an hour, 8 hours, a day or a week.
 
 <img src="clipboard.png" alt="Clipboard history with a preview" width="480">
+
+## Files and screenshots
+
+Files finds what Spotlight knows, by name. Choose where to look in Settings, Files. Screenshots shows those taken with macOS, and finds them by name, by day such as `yesterday`, or by the text in them. The first time, macOS needs about a minute to get ready for that.
+
+Return opens a file, and pastes or copies a screenshot. Cmd+K has the rest, such as Open With and Move to Trash.
 
 ## Pasting into other apps
 
 macOS needs your permission. Turn on "Paste into other apps" in Settings, General: System Settings opens on the right page, and the switch turns on by itself once you have allowed it. Without it, Return and a snippet's shortcut copy instead.
 
-- **macOS 27.3 and later:** on the System & App Protection Override page, click +, choose Bloodcast under Recently Requested, and allow every app or only the ones you pick. For those, choose At Any Time.
-- **Before that:** turn on Bloodcast in the list, which older versions call Accessibility.
+- **macOS 27.3 and later:** on the System & App Protection Override page, click +, choose Bloodcast under Recently Requested, and allow every app or only the ones you pick. For those, choose Always.
+- **Before that:** turn on Bloodcast under Accessibility.
 
 Bloodcast is signed ad hoc, so macOS forgets this after each update and you have to allow it again. To avoid that, set `BLOODCAST_SIGN_ID` to a signing identity before building.
 
@@ -99,9 +75,10 @@ Everything is in `~/.bloodcast/`, created on first run. Press Cmd+R after an edi
 | `commands.tsv` | One `name<TAB>kind<TAB>value` per line. `kind` is `url`, `shell` or `app` |
 | `bindings.tsv` | Your aliases and shortcuts, one `target<TAB>alias<TAB>shortcut` per line. Made by your first change in Settings |
 | `snippets/` | One `.md` or `.txt` file per snippet |
-| `favorites.txt`, `habits.tsv` | Written by Bloodcast. Delete them to start fresh |
+| `import-undo.json` | What your imports from Raycast changed, so that you can undo them |
+| `favorites.txt`, `habits.tsv` | Written by Bloodcast. To start fresh, quit it and delete them |
 
-A `url` that contains `{query}` becomes a search link for whatever you type:
+A `url` that contains `{query}` asks what to put there. Find it by its name or alias and press Return, then type. The first five are also offered for whatever you type in the search:
 
 ```
 Wikipedia	url	https://en.wikipedia.org/w/index.php?search={query}
@@ -112,10 +89,20 @@ A `shell` line runs in `zsh` from your home folder. The row shows the command be
 In `bindings.tsv`, either the alias or the shortcut can be empty. The name after `cmd:` is the one in `commands.tsv`:
 
 ```
-app:/Applications/Discord.app	dc
+app:/Applications/Discord.app	dc	
 cmd:Play or Pause	sp	ctrl+option+p
 view:clipboard	cb	cmd+shift+v
 ```
+
+## From Raycast
+
+In Raycast, run Export Snippets or Export Quicklinks. Then click Import in Settings, Search and choose the `.json` file. Nothing changes until you click Import in the preview.
+
+- **Snippets** become files in `snippets/`. A keyword becomes an alias, which finds the snippet but doesn't expand while you type. Placeholders such as `{date}` are pasted as they are written.
+- **Quicklinks** become lines in `commands.tsv`. One `{argument}` becomes `{query}`. Links that need more than one or something like `{clipboard}`, and files that run something, such as `.command`, are left out. The preview says why.
+- **Names you already use** keep what you have, unless you choose Raycast's or both.
+
+Undo in the same place takes back the last import, then the one before it. What you changed since stays, and what the import had replaced comes back beside it as `NAME before import`. Until then, `import-undo.json` holds it. Bloodcast can't read `.rayconfig` files.
 
 ## Updates
 
@@ -123,16 +110,16 @@ When a newer version is out, a pill at the bottom left of the palette says so. C
 
 ## Privacy
 
-Bloodcast asks GitHub for the number of the latest release, when it starts and then once a day, or hourly until it gets an answer. GitHub sees your IP address, as with any visit, and Bloodcast sends nothing else about you. Turn it off in Settings, About. This setting does not control network requests from plugins you enable. What you copy stays in memory and is never written to disk. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit.
+Bloodcast goes online for one thing: it asks GitHub for the number of the latest release, when it starts and then once a day, or hourly until it gets an answer. GitHub sees your IP address, as with any visit, and Bloodcast sends nothing else about you. Turn it off in Settings, About. What you copy stays in memory and is never written to disk. The text in your screenshots is read on this Mac and kept in a file only your account can open, `~/Library/Caches/io.github.chloevpin.bloodcast/screenshots.tsv`. Turning it off in Settings, Files deletes that file. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit.
 
 ## If something doesn't work
 
-- **Option+Space does nothing.** Another app may have it, which macOS doesn't tell Bloodcast. Open Bloodcast again from Applications, press Cmd+, and record another shortcut.
-- **There is no Dock icon.** That is intended. Open at login is in Settings, General.
-- **macOS asks for permission.** It does so the first time you use dark mode, Empty Trash, log out, restart or shut down.
+- **Option+Space does nothing, opens two apps or can't be recorded.** Another app has it too, which Bloodcast can't always tell. Change or turn it off in that app, such as Raycast, ChatGPT or Claude, then record it again. Or open Bloodcast from Applications, press Cmd+, and record another one.
+- **There is no Dock icon.** That is intended. One shows only while Settings is open. Open at login is in Settings, General.
+- **macOS asks for permission.** It does so the first time you use dark mode, Empty Trash, log out, restart or shut down, and when Bloodcast first shows a file or screenshot from Desktop, Documents or Downloads.
 
 ## Limits
 
-- No file search.
+- No currency conversion.
+- Files are found by name, not by what is in them.
 - Lock Screen uses a private macOS call, because there is no public one.
-- Apple silicon only.
