@@ -300,19 +300,24 @@ static NSArray *bc_installed(NSString *root) {
     return names ? packages : nil;
 }
 
-static BOOL bc_switch(NSString *root, NSString *name, BOOL enabled) {
+static BOOL bc_switch(NSString *root, NSString *key, BOOL enabled) {
+    NSArray *parts = [key componentsSeparatedByString:@":"];
+    BOOL command = parts.count == 3 && [parts[0] isEqual:@"plugin"] && bc_name(parts[2]);
+    NSString *name = command ? parts[1] : key;
     if (!bc_name(name)) return NO;
     NSString *packages = [root stringByAppendingPathComponent:@"plugins"];
     if (!bc_dir(packages)) return NO;
-    NSString *digest = bc_package([packages stringByAppendingPathComponent:name],NULL);
+    NSDictionary *manifest = nil;
+    NSString *digest = bc_package([packages stringByAppendingPathComponent:name],&manifest);
+    if (command && (bc_paused(root,name) || ![[manifest[@"commands"] valueForKey:@"id"] containsObject:parts[2]])) return NO;
     NSString *approval = bc_read_approval(root,name);
     if (![digest isEqual:[approval componentsSeparatedByString:@" "].firstObject]) return NO;
-    NSString *file = bc_pause_file(root,name);
+    NSString *file = bc_pause_file(root,key);
     NSString *dir = file.stringByDeletingLastPathComponent;
     NSFileManager *fm = NSFileManager.defaultManager;
     if (!enabled && ![fm createDirectoryAtPath:dir withIntermediateDirectories:YES
             attributes:@{NSFilePosixPermissions:@0700} error:nil]) return NO;
-    if (!bc_paused(root,name) && enabled) return YES;
+    if (!bc_paused(root,key) && enabled) return YES;
     if (!bc_dir(dir)) return NO;
     if (enabled) return unlink(file.fileSystemRepresentation) == 0;
     return [NSData.data writeToFile:file options:NSDataWritingAtomic error:nil];

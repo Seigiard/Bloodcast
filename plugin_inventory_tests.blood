@@ -1,0 +1,25 @@
+namespace bloodcast
+
+test "switching off a command keeps its file binding for the next reload" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = State {}
+        assert write_own("bindings.tsv", "plugin:spotify:next\tspn\tcmd+shift+n\nplugin:spotify:play\tsp\t\n")
+        let play = "plugin:spotify:play\tPlay or Pause\t0\n"
+        plugin_catalog(mut s, play)
+        read_inventory(mut s, "package\tspotify\tenabled\ncommand\tplugin:spotify:next\tNext Track\t0\ncommand\tplugin:spotify:play\tPlay or Pause\t1\n")
+        load_all(mut s)
+        assert s.problems.len() == 0u64
+        assert shortcut_of(s, "plugin:spotify:next") == ""
+        assert find_target(s, "plugin:spotify:next") is .None
+        update(mut s, .SetQuery("spn"))
+        assert s.results.find_index(|r| r.key == "plugin:spotify:next") is .None
+        update(mut s, .SetQuery("sp"))
+        assert s.results[0].key == "plugin:spotify:play"
+        plugin_catalog(mut s, "${play}plugin:spotify:next\tNext Track\t0\n")
+        reload_files(mut s)
+        assert shortcut_of(s, "plugin:spotify:next") == "cmd+shift+n"
+        update(mut s, .SetQuery("spn"))
+        assert s.results[0].key == "plugin:spotify:next"
+    }
+}

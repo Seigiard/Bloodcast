@@ -372,6 +372,16 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         Native.turn()
         if headless { Native.offscreen_turn() }
         if state.sandbox { selfcheck_tick(mut check, p, mut state) }
+        if state.plugin_switch_request.clone() is .Some((key, enabled)) {
+            state.plugin_switch_request = .None
+            if !state.sandbox {
+                if PluginHost.plugins_switch(key, if enabled { 1u64 } else { 0u64 }) == 1u64 {
+                    state.need_reload = true
+                } else {
+                    pane_note(mut state, "Could not change plugin. Reload and check its approval", true)
+                }
+            }
+        }
         if state.need_reload {
             state.need_reload = false
             if !state.sandbox {

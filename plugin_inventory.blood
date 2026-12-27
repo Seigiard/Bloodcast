@@ -1,0 +1,38 @@
+namespace bloodcast
+
+pub struct InstalledPlugin {
+    pub id: str
+    pub state: str
+    pub commands: Vec<InstalledCommand>
+}
+
+pub struct InstalledCommand {
+    pub key: str
+    pub title: str
+    pub enabled: bool
+}
+
+fn read_inventory(mut s: State, text: str) {
+    s.installed.clear()
+    for line in text.lines() {
+        if line.starts_with("!") {
+            s.plugin_problems.push(line[1u64..].clone())
+            continue
+        }
+        let fields = line.split("\t")
+        if fields.len() == 3u64 && fields[0] == "package" {
+            s.installed.push(InstalledPlugin { id: fields[1].clone(), state: fields[2].clone(), commands: [] })
+        } else if fields.len() == 4u64 && fields[0] == "command" && s.installed.len() > 0u64 {
+            let at = s.installed.len() - 1u64
+            if !fields[1].starts_with("plugin:${s.installed[at].id}:") { continue }
+            s.installed[at].commands.push(InstalledCommand { key: fields[1].clone(), title: fields[2].clone(), enabled: fields[3] == "1" })
+        }
+    }
+}
+
+fn inactive_binding(s: State, target: str) -> bool {
+    for p in s.installed {
+        if p.commands.find_index(|c| c.key == target && (p.state != "enabled" || !c.enabled)) is .Some(_) { return true }
+    }
+    false
+}

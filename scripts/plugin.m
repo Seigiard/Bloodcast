@@ -27,18 +27,18 @@ int main(int argc, char **argv) {
             }
             return 0;
         }
-        if (argc < 3) return fail(@"Usage: scripts/plugin list | install DIR | inspect ID | enable ID DIGEST [TRIGGER ...] | pause ID | resume ID | disable ID");
+        if (argc < 3) return fail(@"Usage: scripts/plugin list | install DIR | inspect ID | enable ID DIGEST [TRIGGER ...] | pause ID|plugin:ID:COMMAND | resume ID|plugin:ID:COMMAND | disable ID");
         NSString *action = @(argv[1]), *arg = @(argv[2]);
         BOOL install = [action isEqual:@"install"];
         NSString *name = install ? arg.lastPathComponent : arg;
-        if (!bc_name(name)) return fail(@"Invalid plugin ID");
-        NSString *dir = [packages stringByAppendingPathComponent:name];
-        NSString *receipt = bc_receipt(root,name);
         if (argc == 3 && ([action isEqual:@"pause"] || [action isEqual:@"resume"])) {
             if (!bc_switch(root,name,[action isEqual:@"resume"])) return fail(@"Review the package and its approval first");
             puts("Reload Bloodcast with Cmd+R.");
             return 0;
         }
+        if (!bc_name(name)) return fail(@"Invalid plugin ID");
+        NSString *dir = [packages stringByAppendingPathComponent:name];
+        NSString *receipt = bc_receipt(root,name);
         if ([action isEqual:@"disable"] && argc == 3) {
             if (!bc_read_approval(root,name) || ![fm removeItemAtPath:receipt error:nil])
                 return fail(@"Cannot remove approval");

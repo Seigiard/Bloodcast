@@ -390,6 +390,23 @@ static int checkMode(int argc, char **argv) {
         }
         NSString *commands = @"plugin:sample:fire\tFire once\t1\t/System/Library/CoreServices/Finder.app\nplugin:sample:bad\tWrong request ID\t0\t/System/Library/CoreServices/Finder.app\nplugin:sample:report\tReport\t0\t/System/Library/CoreServices/Finder.app\n";
         NSString *finder = @"/System/Library/CoreServices/Finder.app";
+        if ([mode isEqual:@"switches"]) {
+            expect(catalog,commands);
+            NSData *key = [fire dataUsingEncoding:NSUTF8StringEncoding];
+            assert(!bc_switch(bc_root,@"plugin:sample:missing",NO));
+            assert(!bc_switch(bc_root,@"plugin:sample:../fire",NO));
+            assert(bloodcast_plugins_switch(key.bytes,key.length,0));
+            assert(invoke(fire) == BCStartDisabled);
+            expect(exchange(home,YES),[commands substringFromIndex:[commands rangeOfString:@"plugin:sample:bad"].location]);
+            uint64_t count = bloodcast_plugins_inventory(bytes,sizeof(bytes));
+            expect(text_of(bytes,count),@"package\tsample\tenabled\ncommand\tplugin:sample:fire\tFire once\t0\ncommand\tplugin:sample:bad\tWrong request ID\t1\ncommand\tplugin:sample:report\tReport\t1\n");
+            assert(invoke(fire) == BCStartUnknown);
+            assert(![preferences() containsString:@"@suggest\tplugin:sample:fire"]);
+            assert(bloodcast_plugins_switch(key.bytes,key.length,1));
+            expect(exchange(home,YES),commands);
+            assert([preferences() containsString:@"@suggest\tplugin:sample:fire"]);
+            return 0;
+        }
         if ([mode isEqual:@"manual"]) {
             expect(catalog,commands);
             NSDictionary *invalid = @{@"protocol":@1, @"id":@"sample", @"run":@[@"/bin/true"],
