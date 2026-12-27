@@ -86,16 +86,23 @@ def benchmark(args, parent):
     )
     envs = {name: prepare(parent, name, manager) for name in PROFILES}
     samples = {name: [] for name in PROFILES}
+    # A Williams design balances both position and the preceding profile.
+    orders = [
+        [PROFILES[(i + offset) % 4] for offset in (0, 1, 3, 2)]
+        for i in range(4)
+    ]
+    cycles = {name: [] for name in PROFILES}
     for i in range(-1, args.rounds):
-        start = max(i, 0) % len(PROFILES)
-        for name in PROFILES[start:] + PROFILES[:start]:
+        for name in orders[i % 4]:
             binary = binaries["upstream" if name == "upstream" else "fork"]
             sample = json.loads(
                 run(sys.executable, HERE / "measure.py", binary, env=envs[name])
             )
+            raw = sample.pop("cycles_ns")
             print(i + 1, name, sample, file=sys.stderr, flush=True)
             if i >= 0:
                 samples[name].append(sample)
+                cycles[name].append(raw)
     return {
         "commits": commits,
         "workload": hashlib.sha256(
@@ -112,6 +119,8 @@ def benchmark(args, parent):
             for name, rows in samples.items()
         },
         "samples": samples,
+        "cycles_ns": cycles,
+        "order": [orders[i % 4] for i in range(args.rounds)],
     }
 
 
@@ -119,7 +128,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", default="upstream/main")
     parser.add_argument("--fork", default="HEAD")
-    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--rounds", type=int, default=8)
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")

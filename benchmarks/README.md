@@ -16,7 +16,7 @@ Replace the example upstream hash with the one in `before.json`. Set `--fork` to
 
 The runner instruments disposable Git archives and signs the apps ad hoc. It leaves the running launcher alone. An upstream build and three profiles of the same fork binary use the built-in self-check data. Each profile has a separate temporary home. The fork loads either zero packages, the two binding decorators, or those decorators plus Spotify, Windows, Currency, Password and Writing. The manager approves the shipped packages only in the temporary profiles. Bloodcast loads their catalogues and preferences. It does not execute external commands, poll the clipboard or register global shortcuts.
 
-Each profile gets one discarded warm-up process. Subsequent rounds rotate the first profile. Choose a multiple of four rounds to balance order. Each measured process renders an initial frame, waits hidden, then performs 100 open/search/hide cycles with ten fixed prefixes. Metal completes rendering offscreen. The benchmark excludes focus changes, hotkey delivery, compositor delay, scanning personal apps and background plugin activity.
+Each profile gets one discarded warm-up process. Each block of four rounds balances each position and each adjacent pair of profiles within a round. The default is eight measured rounds. Each measured process renders an initial frame, waits hidden, then performs 100 open/search/hide cycles with ten fixed prefixes. Metal completes rendering offscreen. The benchmark excludes focus changes, hotkey delivery, compositor delay, scanning personal apps and background plugin activity.
 
 ## Reading the JSON
 
@@ -26,7 +26,21 @@ Each profile gets one discarded warm-up process. Subsequent rounds rotate the fi
 - `idle_mib` and `end_mib` are macOS physical footprint before and after the cycles. `growth_mib` includes caches and allocator retention. It cannot prove a leak.
 - `peak_rss_mib` is maximum resident set size over the process lifetime. Its accounting differs from physical footprint.
 
+The process waits for the sampler at both idle boundaries and after the last cycle.
+`order` lists the profiles in execution order. Each entry in `cycles_ns` contains 100
+open and search durations in nanoseconds. Cycle index modulo ten identifies the
+prefix in `workload.py`. Include all cycles when investigating slow queries.
+Offscreen allocations contribute to the final footprint even on upstream.
+Use idle memory for launcher comparisons.
+
 The top-level medians summarize the per-process samples. A median of p95 values is not a pooled p95. Compare on the same Mac, display setup, power mode and background load. Keep the raw samples to inspect variation.
+
+For each round, `compare.py` divides the fork value by that round’s upstream
+value. It compares medians of these ratios and prints each relative median
+absolute deviation (MAD). A shared slowdown cancels in the ratio. Inspect
+absolute durations as well as ratios before drawing conclusions. Relative
+MAD describes variation and does not establish statistical significance.
+Use the same upstream commit in both runs.
 
 The optional budget checks each fork profile's launch, median open, median search, idle footprint and peak RSS. Exit 1 means an increase above the chosen percentage. Exit 2 means invalid or incompatible input. Omit the threshold for a descriptive comparison. Choose a budget from repeated unchanged runs before gating CI. Changes in CPU model, macOS, compiler, measurement scripts or round count require a new baseline.
 

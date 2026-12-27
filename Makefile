@@ -11,6 +11,7 @@ check:
 
 test:
 	env blood test
+	python3 -B benchmarks/test_compare.py
 	./tests/plugins/run.sh
 	@set -e; for suite in tests/*/*_test.rb; do /usr/bin/ruby "$$suite"; done
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \

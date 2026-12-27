@@ -63,12 +63,17 @@ def collect(child, started):
         if actual != name:
             raise ValueError(f"Expected {name}, got {actual!r}")
 
+    def checkpoint(name):
+        expect(name)
+        reading = sample(child.pid)
+        child.stdin.write(b"+")
+        child.stdin.flush()
+        return reading
+
     expect("BC_FIRST")
     launch_ns = time.monotonic_ns() - started
-    expect("BC_IDLE_START")
-    start_ns, start_cpu, _ = sample(child.pid)
-    expect("BC_IDLE_END")
-    stop_ns, stop_cpu, idle = sample(child.pid)
+    start_ns, start_cpu, _ = checkpoint("BC_IDLE_START")
+    stop_ns, stop_cpu, idle = checkpoint("BC_IDLE_END")
     elapsed_ns = stop_ns - start_ns
     if elapsed_ns < 1_000_000_000 or stop_cpu < start_cpu:
         raise ValueError("Invalid idle interval")
@@ -81,8 +86,7 @@ def collect(child, started):
             raise ValueError(f"Missing or invalid latency marker {event!r}")
         samples[name].append(int(ns))
 
-    expect("BC_END")
-    _, _, end = sample(child.pid)
+    _, _, end = checkpoint("BC_END")
     if next(events, None) is not None:
         raise ValueError("Unexpected marker after BC_END")
 
@@ -99,6 +103,7 @@ def collect(child, started):
         key = name[3:].lower()
         values[f"{key}_median_ms"] = statistics.median(durations) / 1e6
         values[f"{key}_p95_ms"] = sorted(durations)[94] / 1e6
+    values["cycles_ns"] = samples
     return values
 
 
@@ -111,7 +116,7 @@ def measure(executable):
     started = time.monotonic_ns()
     with subprocess.Popen(
         [os.path.abspath(executable)],
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     ) as child:

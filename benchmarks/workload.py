@@ -24,6 +24,12 @@ UPSTREAM = """
 # Drain AppKit's event queue and autorelease pool while idle. No command dispatch,
 # clipboard polling, plugin execution or global hotkey registration in this binary.
 PAUSE = """
+fn acknowledged() -> bool needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let count: Option<u64> = try std.sys.Stdio.read_in(mut buf)
+    count is .Some(1u64)
+}
+
 fn bench_wait(mut p: PaletteWindow, mut s: State, ms: u64) needs { ui.WindowHost, Native, std.sys.Clock } {
     let end = std.sys.Clock.now() + ms * 1000000u64
     while true {
@@ -47,9 +53,10 @@ WORKLOAD = """
     p.hide(mut state)
     bench_wait(mut p, mut state, 150u64)
     std.sys.Stdio.eprintln("BC_IDLE_START")
+    if !acknowledged() { return 7u8 }
     bench_wait(mut p, mut state, 2000u64)
     std.sys.Stdio.eprintln("BC_IDLE_END")
-    bench_wait(mut p, mut state, 50u64)
+    if !acknowledged() { return 7u8 }
 
     let queries = ["n", "no", "not", "c", "cal", "s", "sa", "m", "ma", "t"]
     for i in 0u64..100u64 {
@@ -73,7 +80,7 @@ WORKLOAD = """
     }
     bench_wait(mut p, mut state, 150u64)
     std.sys.Stdio.eprintln("BC_END")
-    bench_wait(mut p, mut state, 150u64)
+    if !acknowledged() { return 7u8 }
 """
 
 
