@@ -1,0 +1,33 @@
+#!/bin/sh
+# A scheduled run must never check out upstream code in the developer's worktree.
+set -eu
+cd "$(dirname "$0")/.."
+fork=https://github.com/Seigiard/Bloodcast.git
+source=https://github.com/ChloeVPin/Bloodcast.git
+if [ "$(git remote get-url --push --all origin)" != "$fork" ] ||
+   [ "$(git remote get-url origin)" != "$fork" ] ||
+   [ "$(git remote get-url upstream)" != "$source" ]; then
+    echo "Expected origin=$fork and upstream=$source" >&2
+    exit 1
+fi
+
+git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main refs/heads/next:refs/remotes/origin/next
+git fetch --no-tags upstream refs/heads/main:refs/remotes/upstream/main
+old=$(git rev-parse origin/main)
+new=$(git rev-parse upstream/main)
+git merge-base --is-ancestor "$old" "$new" || {
+    echo 'The fork has diverged from upstream. Review the history.' >&2
+    exit 1
+}
+if [ "$old" != "$new" ]; then
+    git diff --quiet "$old" "$new" -- .github/workflows || {
+        echo 'Review changed workflows before updating the default branch.' >&2
+        exit 1
+    }
+    git push origin "$new:refs/heads/main"
+fi
+if git merge-base --is-ancestor "$new" origin/next; then
+    echo "Already integrated $new"
+else
+    echo "Integration required for $new (main into next)"
+fi
