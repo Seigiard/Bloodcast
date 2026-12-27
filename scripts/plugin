@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+/usr/bin/clang -fobjc-arc -framework Foundation "$dir/plugin.m" -o "$tmp/plugin"
+"$tmp/plugin" "$@"

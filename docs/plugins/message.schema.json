@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One Bloodcast request or response, draft 1",
+  "type": "object",
+  "required": ["v", "id"],
+  "properties": {
+    "v": {"const": 1},
+    "id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}
+  },
+  "unevaluatedProperties": false,
+  "oneOf": [
+    {
+      "required":["op","entry","text"],
+      "properties":{
+        "op":{"const":"invoke"},
+        "entry":{"$ref":"#/$defs/name"},
+        "text":{"type":"string","pattern":"\\S"}
+      }
+    },
+    {
+      "required":["kind","text"],
+      "properties":{
+        "kind":{"const":"text"},
+        "text":{"type":"string","pattern":"\\S"}
+      }
+    },
+    {
+      "required":["op","entry","number"],
+      "properties":{
+        "op":{"const":"invoke"},
+        "entry":{"$ref":"#/$defs/name"},
+        "number":{"type":"integer","minimum":0,"maximum":999999999}
+      }
+    },
+    {
+      "required":["kind","value","seconds"],
+      "properties":{
+        "kind":{"const":"secret"},
+        "value":{"type":"string","minLength":1,"maxLength":1024,"pattern":"^[^\\u0000-\\u001f]+$"},
+        "seconds":{"type":"integer","minimum":5,"maximum":600}
+      }
+    },
+    {
+      "required":["op","entry","window"],
+      "properties":{
+        "op":{"const":"invoke"},
+        "entry":{"$ref":"#/$defs/name"},
+        "window":{
+          "type":"object","additionalProperties":false,"required":["width","height","repeat"],
+          "properties":{
+            "width":{"type":"integer","minimum":1},
+            "height":{"type":"integer","minimum":1},
+            "repeat":{"type":"integer","minimum":0}
+          }
+        }
+      }
+    },
+    {
+      "required":["kind","x","y","width","height","anchor"],
+      "properties":{
+        "kind":{"const":"frame"},
+        "x":{"type":"integer","minimum":0},
+        "y":{"type":"integer","minimum":0},
+        "width":{"type":"integer","minimum":1},
+        "height":{"type":"integer","minimum":1},
+        "anchor":{"type":"integer","minimum":0,"maximum":2}
+      }
+    },
+    {
+      "required":["kind"],
+      "properties":{"kind":{"const":"restore"}}
+    },
+    {
+      "required": ["op", "entry"],
+      "not":{"anyOf":[{"required":["window"]},{"required":["number"]},{"required":["text"]}]},
+      "properties": {
+        "op": {"enum": ["invoke", "decorate"]},
+        "entry": {"$ref": "#/$defs/name"}
+      }
+    },
+    {
+      "required": ["op", "entry", "tokens"],
+      "properties": {
+        "op": {"const": "query"},
+        "entry": {"$ref": "#/$defs/name"},
+        "tokens": {"type":"array", "minItems":2, "maxItems":8,
+          "items":{"type":"string", "minLength":1, "maxLength":64}}
+      }
+    },
+    {
+      "required": ["kind"],
+      "properties": {
+        "kind": {"const":"done"},
+        "message": {"$ref":"#/$defs/label"}
+      }
+    },
+    {
+      "required": ["kind", "message"],
+      "properties": {
+        "kind": {"const":"error"},
+        "message": {"$ref":"#/$defs/label"}
+      }
+    },
+    {
+      "required": ["kind", "items"],
+      "properties": {
+        "kind": {"const":"status"},
+        "items": {"type":"array", "maxItems":8, "items":{
+          "type":"object", "additionalProperties":false,
+          "required":["kind","text","priority"],
+          "properties":{
+            "kind":{"enum":["text","badge","counter","icon"]},
+            "text":{"$ref":"#/$defs/label"},
+            "priority":{"type":"integer","minimum":0,"maximum":100}
+          }
+        }}
+      }
+    },
+    {
+      "required": ["kind", "items"],
+      "properties": {
+        "kind": {"const":"results"},
+        "items": {"type":"array", "maxItems":256, "items":{
+          "type":"object", "additionalProperties":false,
+          "required":["id","title","copy"],
+          "properties":{
+            "id":{"$ref":"#/$defs/name"},
+            "title":{"$ref":"#/$defs/label"},
+            "note":{"$ref":"#/$defs/label"},
+            "copy":{"type":"string","minLength":1,"maxLength":1024}
+          }
+        }}
+      }
+    }
+  ],
+  "$defs": {
+    "name": {"type":"string","pattern":"^[a-z][a-z0-9-]{0,47}$"},
+    "label": {"type":"string","minLength":1,"maxLength":256,"pattern":"^[^\\u0000-\\u001f]+$"}
+  }
+}

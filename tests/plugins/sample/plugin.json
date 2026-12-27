@@ -1,0 +1,21 @@
+{
+  "protocol": 1,
+  "iconBundle": "com.apple.finder",
+  "id": "sample",
+  "run": ["/usr/bin/ruby", "sample.rb"],
+  "commands": [
+    {"id": "fire", "title": "Fire once", "confirm": true, "suggestedAlias": "fire", "suggestedShortcut": "cmd+shift+f"},
+    {"id": "bad", "title": "Wrong request ID", "presentation": "silent"},
+    {"id": "report", "title": "Report", "presentation": "result"}
+  ],
+  "preferences": [
+    {"id": "message", "type": "text", "title": "Label", "default": ""},
+    {"id": "stepSize", "type": "number", "title": "Step", "min": -5, "max": 10, "default": 1},
+    {"id": "notify", "type": "boolean", "title": "Notifications", "default": true},
+    {"id": "tone", "type": "select", "title": "Tone", "options": ["Bell", "Tap"], "default": "Bell"},
+    {"id": "targets", "type": "multiselect", "title": "Targets", "options": ["Dock", "Menu bar"], "default": []}
+  ],
+  "decorators": [
+    {"id": "info", "bundle": "com.apple.finder", "intervalSec": 5, "ttlSec": 5}
+  ]
+}

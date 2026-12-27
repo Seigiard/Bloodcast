@@ -11,6 +11,7 @@ check:
 
 test:
 	env blood test
+	./tests/plugins/run.sh
 
 screenshots: test-ui
 

@@ -1,0 +1,9 @@
+{
+  "protocol": 1,
+  "id": "quotes",
+  "run": ["/usr/bin/ruby", "quotes.rb"],
+  "currencies": ["EUR", "USD", "UAH"],
+  "queries": [
+    {"id": "convert", "match": ["<decimal>", "<code3>", "in|to", "<code3>"]}
+  ]
+}

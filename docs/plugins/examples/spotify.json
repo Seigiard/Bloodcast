@@ -1,0 +1,17 @@
+{
+  "protocol": 1,
+  "id": "spotify",
+  "iconBundle": "com.spotify.client",
+  "run": ["/usr/bin/osascript", "-l", "JavaScript", "main.js"],
+  "commands": [
+    {"id": "toggle", "title": "Play or Pause"},
+    {"id": "next", "title": "Next Track"},
+    {"id": "previous", "title": "Previous Track"},
+    {"id": "louder", "title": "Volume Up"},
+    {"id": "quieter", "title": "Volume Down"},
+    {"id": "now", "title": "Now Playing", "presentation": "result"}
+  ],
+  "decorators": [
+    {"id": "track", "bundle": "com.spotify.client", "intervalSec": 5, "ttlSec": 15}
+  ]
+}

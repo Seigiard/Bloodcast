@@ -1,0 +1,32 @@
+[
+  {
+    "plugin": "spotify",
+    "request": {"v": 1, "id": "1", "op": "invoke", "entry": "toggle"},
+    "response": {"v": 1, "id": "1", "kind": "done", "message": "Playing"}
+  },
+  {
+    "plugin": "spotify",
+    "request": {"v": 1, "id": "2", "op": "decorate", "entry": "track"},
+    "response": {"v": 1, "id": "2", "kind": "status", "items": [
+      {"kind": "text", "text": "♫ Midnight City · M83", "priority": 50},
+      {"kind": "badge", "text": "Playing", "priority": 20}
+    ]}
+  },
+  {
+    "plugin": "spotify",
+    "request": {"v": 1, "id": "3", "op": "decorate", "entry": "track"},
+    "response": {"v": 1, "id": "3", "kind": "status", "items": []}
+  },
+  {
+    "plugin": "currency",
+    "request": {"v": 1, "id": "4", "op": "query", "entry": "convert", "tokens": ["200", "UAH", "in", "EUR"]},
+    "response": {"v": 1, "id": "4", "kind": "results", "items": [
+      {"id": "quote", "title": "4.00 EUR", "note": "Example rate · 1 EUR = 50 UAH", "copy": "4.00"}
+    ]}
+  },
+  {
+    "plugin": "spotify",
+    "request": {"v": 1, "id": "5", "op": "invoke", "entry": "next"},
+    "response": {"v": 1, "id": "5", "kind": "error", "message": "Open Spotify first"}
+  }
+]

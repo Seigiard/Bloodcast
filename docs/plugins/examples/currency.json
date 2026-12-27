@@ -1,0 +1,9 @@
+{
+  "protocol": 1,
+  "id": "currency",
+  "run": ["/usr/bin/ruby", "main.rb"],
+  "currencies": ["EUR", "UAH", "USD"],
+  "queries": [
+    {"id": "convert", "match": ["<decimal>", "<code3>", "in|to", "<code3>"]}
+  ]
+}
