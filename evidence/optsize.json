@@ -1,0 +1,12 @@
+{
+  "upstream": {
+    "commit": "9dc747afb6c112c5155396e79f64fde424fe9714",
+    "executable_bytes": 2166528,
+    "app_bytes": 5756581
+  },
+  "fork": {
+    "commit": "b21b871a03ce1301f0f2e6caf5f2797e911b826d",
+    "executable_bytes": 2023552,
+    "app_bytes": 5613605
+  }
+}

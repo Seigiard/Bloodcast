@@ -1,0 +1,21 @@
+Profile / upstream, median of paired ratios (relative MAD)
+bare   launch_ms          0.9688 (1.56%) -> 0.9807 (3.51%)   +1.22%
+bare   open_median_ms     0.9898 (3.32%) -> 1.0237 (3.52%)   +3.42%
+bare   search_median_ms   0.9949 (2.17%) -> 0.9951 (2.15%)   +0.01%
+bare   idle_mib           0.9930 (7.48%) -> 0.9865 (0.34%)   -0.65%
+bare   peak_rss_mib       0.9975 (0.04%) -> 0.9960 (0.03%)   -0.15%
+hints  launch_ms          0.9807 (2.11%) -> 1.0490 (1.89%)   +6.96%
+hints  open_median_ms     1.0196 (2.38%) -> 1.0088 (7.01%)   -1.05%
+hints  search_median_ms   1.0388 (3.93%) -> 1.0200 (4.95%)   -1.81%
+hints  idle_mib           1.0003 (0.14%) -> 0.9923 (0.20%)   -0.80%
+hints  peak_rss_mib       1.0004 (0.08%) -> 0.9987 (0.06%)   -0.17%
+full   launch_ms          1.0069 (3.14%) -> 1.0271 (1.47%)   +2.02%
+full   open_median_ms     1.0422 (2.56%) -> 0.9713 (3.31%)   -6.80%
+full   search_median_ms   1.0823 (2.85%) -> 1.0616 (6.13%)   -1.91%
+full   idle_mib           1.0041 (0.12%) -> 0.9978 (0.29%)   -0.63%
+full   peak_rss_mib       1.0056 (0.04%) -> 1.0037 (0.08%)   -0.19%
+Pooled search p95 in ms (cycles 1–20 / 21–100)
+upstream 8.710 / 0.498 -> 9.127 / 0.504
+bare     9.979 / 0.497 -> 9.341 / 0.511
+hints    9.588 / 0.527 -> 8.915 / 0.530
+full     8.822 / 0.550 -> 9.483 / 0.567
