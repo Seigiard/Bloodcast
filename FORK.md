@@ -70,7 +70,7 @@ and registrations. Keep declined or pending features on next.
 
 | Fork review | Scope | Upstream status |
 | --- | --- | --- |
-| [#2](https://github.com/Seigiard/Bloodcast/pull/2) | Offscreen checks, integrated in [2e1dacc](https://github.com/Seigiard/Bloodcast/commit/2e1dacc) | Local draft |
+| [#2](https://github.com/Seigiard/Bloodcast/pull/2) | Offscreen checks, integrated in [2e1dacc](https://github.com/Seigiard/Bloodcast/commit/2e1dacc) | [PR #16](https://github.com/ChloeVPin/Bloodcast/pull/16) |
 | [#3](https://github.com/Seigiard/Bloodcast/pull/3) | Catalogue ownership | Local |
 | [#4](https://github.com/Seigiard/Bloodcast/pull/4) | Result row slots | Local |
 | [#5](https://github.com/Seigiard/Bloodcast/pull/5) | Protocol and approvals | Local |
@@ -79,10 +79,10 @@ and registrations. Keep declined or pending features on next.
 | [#8](https://github.com/Seigiard/Bloodcast/pull/8) | Seven optional packages | Local |
 | [#9](https://github.com/Seigiard/Bloodcast/pull/9) | Performance harness | Local |
 | [#11](https://github.com/Seigiard/Bloodcast/pull/11) | Linux CI, integrated via [#10](https://github.com/Seigiard/Bloodcast/pull/10) | [Issue #14](https://github.com/ChloeVPin/Bloodcast/issues/14) |
-| [#12](https://github.com/Seigiard/Bloodcast/pull/12) | Packaging flags, integrated in [b21b871](https://github.com/Seigiard/Bloodcast/commit/b21b871) | Local draft |
-| [#13](https://github.com/Seigiard/Bloodcast/pull/13) | CI size summary against the PR base, review only | Local draft |
+| [#12](https://github.com/Seigiard/Bloodcast/pull/12) | Packaging flags, integrated in [b21b871](https://github.com/Seigiard/Bloodcast/commit/b21b871) | [PR #15](https://github.com/ChloeVPin/Bloodcast/pull/15) |
+| [#13](https://github.com/Seigiard/Bloodcast/pull/13) | CI size summary against the PR base, integrated via [#14](https://github.com/Seigiard/Bloodcast/pull/14) | [PR #17](https://github.com/ChloeVPin/Bloodcast/pull/17) |
 
-The working build in `next` includes all the improvements above except the CI size summary. macOS 15 compatibility
+The working build in `next` includes all the improvements above. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
 
 ## Build and verification
@@ -101,6 +101,10 @@ Returning a PR to draft cancels its macOS run. Both workflows run on pushes
 to next. Documentation-only PRs skip Check, except for notices bundled in
 the app. If enabling branch protection, require the portable job. A required
 workflow excluded by a path filter can stay pending.
+
+Each macOS job reports executable and bundle bytes in its Actions summary.
+PR jobs also build the exact base commit on the same runner and show the
+difference. Size increases alone do not fail the job.
 
 Pushes to next run checks on macOS 15 and 26. The macOS 26 job uploads
 `Bloodcast-next` for download. It also measures uninstrumented bundle sizes

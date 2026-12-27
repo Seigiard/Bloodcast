@@ -67,6 +67,10 @@ jobs:
           app=dist/Bloodcast.app/Contents
           plutil -extract LSMinimumSystemVersion raw "$app/Info.plist" | grep -Fx 15.0
           xcrun vtool -show-build "$app/MacOS/bloodcast" | grep -E '^[[:space:]]*minos 15\.0$'
+      - name: Report packaged size
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ./scripts/report-size.sh >> "$GITHUB_STEP_SUMMARY"
       - name: Package the fork
         if: matrix.os == 'macos-26' && github.event_name == 'push' && github.ref == 'refs/heads/next'
         run: ditto -c -k --keepParent dist/Bloodcast.app dist/Bloodcast-next.zip
