@@ -44,36 +44,34 @@ jobs:
       - run: blood pkg fetch
       - run: blood check
       - run: blood lint
-      - run: blood test
-      - run: python3 -B benchmarks/test_compare.py
-      - name: Check plugin approvals, settings and commands
-        run: |
-          ./tests/plugins/run.sh
-          /usr/bin/ruby tests/currency/currency_test.rb
-          /usr/bin/ruby tests/spotify/spotify_test.rb
-          /usr/bin/ruby tests/windows/windows_test.rb
-          /usr/bin/ruby tests/password/password_test.rb
-          /usr/bin/ruby tests/writing/writing_test.rb
-      - name: Check window geometry and restore history
-        run: |
-          clang -fobjc-arc -framework AppKit -framework Carbon -framework QuartzCore \
-            -framework ServiceManagement -framework UniformTypeIdentifiers \
-            native/windows_tests.m -o "$RUNNER_TEMP/window-tests"
-          "$RUNNER_TEMP/window-tests"
+      - run: make test
       - run: ./scripts/make-app.sh
       - name: Check the minimum macOS version of the app and executable
         shell: bash
         run: |
           app=dist/Bloodcast.app/Contents
           plutil -extract LSMinimumSystemVersion raw "$app/Info.plist" | grep -Fx 15.0
-          xcrun vtool -show-build "$app/MacOS/bloodcast" | grep -E '^[[:space:]]*minos 15\.0$'
+          xcrun vtool -show-build "$app/MacOS/bloodcast" | grep -cE '^[[:space:]]*minos 15\.0$' | grep -Fx 2
+          lipo "$app/MacOS/bloodcast" -verify_arch arm64 x86_64
       - name: Report packaged size
+        # A pull request builds its base too, so once is enough.
+        if: matrix.os == 'macos-26'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: ./scripts/report-size.sh >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        if: matrix.os == 'macos-26'
+        run: ditto -c -k --norsrc --noextattr --keepParent dist/Bloodcast.app Bloodcast-check.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'macos-26'
+        with:
+          name: app
+          path: Bloodcast-check.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Package the fork
         if: matrix.os == 'macos-26' && github.event_name == 'push' && github.ref == 'refs/heads/next'
-        run: ditto -c -k --keepParent dist/Bloodcast.app dist/Bloodcast-next.zip
+        run: cp Bloodcast-check.zip dist/Bloodcast-next.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.os == 'macos-26' && github.event_name == 'push' && github.ref == 'refs/heads/next'
         with:
@@ -110,3 +108,31 @@ jobs:
         with:
           name: fork-measurements
           path: dist/metrics/
+
+  run:
+    needs: check
+    # The app itself, on each kind of Mac it is for. It works on made-up data and reports what it finds.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+      - name: Run the self-check
+        run: |
+          unzip -q Bloodcast-*.zip
+          codesign --verify --strict Bloodcast.app
+          mkdir home frames
+          echo "$(sw_vers -productVersion) on $(uname -m)"
+          HOME=$PWD/home CFFIXED_USER_HOME=$PWD/home BLOODCAST_VERIFY_DIR=$PWD/frames \
+            perl -e 'alarm 300; exec @ARGV' Bloodcast.app/Contents/MacOS/bloodcast
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frames-${{ matrix.os }}
+          path: frames
+          retention-days: 7

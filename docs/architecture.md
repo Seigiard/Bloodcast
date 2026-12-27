@@ -10,11 +10,12 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `results.blood` | What matches a query, in which order |
 | `view.blood` | Drawing the palette |
 | `menus.blood` | The rows of the menus macOS draws |
-| `settings.blood` | The settings window's state, update function and drawing |
+| `settings.blood` | The settings window's state, update function and what each page holds |
 | `main.blood`, `settings_window.blood` | The two windows and the event loop |
 | `actions.blood` | Carrying out actions, the clipboard, the shortcut |
 | `sources.blood` | Apps, commands, snippets, settings panes, system actions |
 | `clips.blood` | Clipboard history |
+| `look.blood` | Files and screenshots: what is asked for, what came back, the grid |
 | `updates.blood` | Asking GitHub for the latest version, and telling of a newer one |
 | `plugins.blood`, `accessories.blood` | Plugin command targets, query results, visible rows and status layout |
 | `plugin_host.blood` | Native service, request encoding and decoding of catalogue entries, events and query replies |
@@ -26,12 +27,17 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `native/plugin_preferences.inc` | Reading and atomically saving settings for approved plugins |
 | `plugins/windows/main.rb`, `native/windows.inc` | The Windows plugin computes layouts. AppKit checks the focused window, applies bounded frames and keeps restore history |
 | `bindings.blood` | Aliases, and global shortcuts for what the search finds |
+| `raycast.blood` | Importing Raycast's snippets and quicklinks: reading, what becomes of each, the preview |
+| `undo.blood` | Writing an import, and undoing it |
+| `rest.blood` | Starting anew without a window once hidden for a minute, to give memory back |
 | `habits.blood` | Learned ranking and favorites |
 | `files.blood` | Reading and writing `~/.bloodcast` without ever losing a file |
 | `prefs.blood` | `settings.txt` and hotkey parsing |
 | `search.blood` | Fuzzy matching |
 | `calc.blood`, `units.blood` | Arithmetic; percentages and units |
 | `native.blood`, `native/bloodcast_mac.m` | Glass, menus, right clicks, opening, running commands, pasting, clipboard marks, login item, screen lock, the request to GitHub |
+| `native/files_mac.m` | Spotlight, the text in screenshots, copied images, thumbnails, Quick Look |
+| `native/settings_mac.m` | The settings window, in AppKit |
 | `art.blood` | Which icons a frame needs, and keeping them ready |
 | `selfcheck.blood` | The live self-check |
 
@@ -105,7 +111,7 @@ Actions are pinned to commits, and Blood to a checksum in `scripts/get-blood.sh`
 ## Icons
 
 Interface icons come from [iconmcp.com](https://iconmcp.com) and are bundled in `native/icons.inc`. To
-use another one, add its name to `scripts/fetch-icons.py` and run it.
+use another one, add its name to `scripts/fetch-icons.py` and run it. `folder`, `image` and `book` are our own.
 
 `native/bloodcast_mac.m` draws every icon at its exact pixel size, and `art.blood` uploads it as an
 image. Keep icons on whole points: on a 1x display anything else blurs. Don't use Blood's `v.icon`; it

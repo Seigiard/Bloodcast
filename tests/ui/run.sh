@@ -16,8 +16,8 @@ cp -R ./*.blood package.lock native scripts assets licenses LICENSE THIRD_PARTY.
 app="$tmp/dist/Bloodcast.app/Contents/MacOS/bloodcast"
 mkdir "$tmp/home"
 if [ "$mode" = native ]; then
-    HOME="$tmp/home" BLOODCAST_HEADLESS=0 BLOODCAST_VERIFY_DIR="$frames" "$app"
+    HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" BLOODCAST_HEADLESS=0 BLOODCAST_VERIFY_DIR="$frames" "$app"
 else
     clang -fobjc-arc -framework AppKit tests/ui/verify.m -o "$tmp/verify"
-    HOME="$tmp/home" BLOODCAST_HEADLESS=1 BLOODCAST_VERIFY_DIR="$frames" "$tmp/verify" "$app" "$frames"
+    HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" BLOODCAST_HEADLESS=1 BLOODCAST_VERIFY_DIR="$frames" "$tmp/verify" "$app" "$frames"
 fi

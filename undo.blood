@@ -1,0 +1,659 @@
+/// Writing what an import from Raycast brings, and taking it back. What each import changed is kept in
+/// `~/.bloodcast/import-undo.json`, newest last, so that all of them can be undone one after the other. Nothing
+/// that the user wrote is ever lost: what they changed since stays, and what it had replaced comes back beside it.
+namespace bloodcast
+
+pub const UNDO_FILE: str = "import-undo.json"
+
+/// A file that an import changed: whether it was there, and its text before and after.
+@derive(std.Json)
+pub struct ChangedFile {
+    pub name: str
+    pub had: bool
+    pub before: str
+    pub after: str
+}
+
+@derive(std.Json)
+pub struct ImportRecord {
+    pub what: str
+    pub files: Vec<ChangedFile>
+    /// What the import brought that had a line in `bindings.tsv` before, which so has to stay.
+    pub bound: Vec<str>
+}
+
+/// The file itself.
+@derive(std.Json)
+pub struct UndoFile {
+    pub version: u64
+    pub imports: Vec<ImportRecord>
+}
+
+/// How it was before there could be more than one.
+@derive(std.Json)
+pub struct OldUndoFile {
+    pub version: u64
+    pub what: str
+    pub files: Vec<ChangedFile>
+}
+
+/// The user's files that an import looks at or changes.
+pub struct Own {
+    pub had_commands: bool = false
+    pub commands: str = ""
+    pub had_bindings: bool = false
+    pub bindings: str = ""
+    pub snippets: Vec<OwnSnippet> = []
+    /// Why nothing can be imported, or `""`.
+    pub problem: str = ""
+}
+
+// Taking back, line by line
+
+/// A line without what an editor may add to it or drop.
+priv fn bare(line: str) -> str {
+    let l = std.text.strip_prefix(line, "\u{FEFF}") ?? line.clone()
+    std.text.strip_suffix(l, "\r") ?? l
+}
+
+/// `text` in place of `line`, with what an editor added to that.
+priv fn instead(line: str, text: str) -> str { "${if line.starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }}$text${if line.ends_with("\r") { "\r" } else { "" }}" }
+
+priv fn whole_lines(text: str) -> Vec<str> {
+    let lines = text.split("\n")
+    if lines.len() > 0u64 && lines[lines.len() - 1u64].len() == 0u64 { lines.truncate(lines.len() - 1u64) }
+    lines
+}
+
+/// Whether nothing is left in `text` but comments that the import `made` the file with.
+priv fn says_nothing(text: str, made: str) -> bool {
+    let theirs = [bare(l) for l in made.lines()]
+    for l in text.lines() {
+        let line = bare(l)
+        if line.trim().len() > 0u64 && !(line.trim().starts_with("#") && theirs.contains(line)) { return false }
+    }
+    true
+}
+
+/// The name in a line of `commands.tsv`, or `""` when it holds no command.
+priv fn command_in(line: str) -> str {
+    let skipped: Vec<u64> = []
+    let found = parse_commands(bare(line), mut skipped)
+    if found.len() == 1u64 { found[0].name.clone() } else { "" }
+}
+
+/// The lines with `line` in front of number `at`.
+priv fn with_line(lines: Vec<str>, at: u64, line: str) -> Vec<str> {
+    let out: Vec<str> = [l.clone() for l in lines[0u64..at]]
+    out.push(line.clone())
+    for l in lines[at..] { out.push(l.clone()) }
+    out
+}
+
+priv fn without_line(lines: Vec<str>, at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..lines.len() { if i != at { out.push(lines[i].clone()) } }
+    out
+}
+
+/// Where the last line is that `fits`.
+priv fn last_line(lines: Vec<str>, fits: |str| -> bool) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..lines.len() { if fits(lines[i]) { at = .Some(i) } }
+    at
+}
+
+/// How many lines hold `line`, whatever an editor did to their ends.
+priv fn count_line(lines: Vec<str>, line: str) -> u64 {
+    let n: u64 = 0
+    for l in lines { if bare(l) == line { n += 1u64 } }
+    n
+}
+
+/// A text that an import is taken out of.
+pub struct TakenOut {
+    pub text: str
+    /// How many things of the import the user has changed since. They stay.
+    pub kept: u64 = 0
+    /// The names that go with the import.
+    pub gone: Vec<str> = []
+}
+
+/// The names that imports brought and undoing them takes away again, so that nothing is kept under one of them.
+priv fn brought_by(imports: Vec<ImportRecord>) -> Set<str> {
+    let out: Set<str> = Set.new<str>()
+    for r in imports {
+        for f in r.files {
+            if f.name == "commands.tsv" {
+                let lines = whole_lines(f.after)
+                for i in (if f.had { whole_lines(f.before).len() } else { 0u64 })..lines.len() { let _ = out.insert("cmd:${name_key(command_in(lines[i]))}") }
+            } else if !f.had { let _ = out.insert(name_key(f.name)) }
+        }
+    }
+    out
+}
+
+/// Put `line`, which the import had replaced, below line `at`, where the user has changed what replaced it.
+priv fn put_below(mut lines: Vec<str>, at: u64, line: str, brought: Set<str>) {
+    let skipped: Vec<u64> = []
+    let found = parse_commands(bare(line), mut skipped)
+    // An import only ever replaces a command.
+    if found.len() == 0u64 { return }
+    let entry = found[0]
+    let name = entry.name
+    for n in 1..1000u64 {
+        let other = if n == 1u64 { "$name before import" } else { "$name before import $n" }
+        if brought.contains("cmd:${name_key(other)}") { continue }
+        let there = lines.find_index(|l| same_alias(command_in(l), other))
+        if there is .None {
+            let end = if lines[at].ends_with("\r") { "\r" } else { "" }
+            lines = with_line(lines, at + 1u64, "$other\t${entry.kind}\t${entry.value}$end")
+            return
+        }
+        if there is .Some(i) {
+            // It was put there by an undo that could not finish.
+            if bare(lines[i]) == "$other\t${entry.kind}\t${entry.value}" { return }
+        }
+    }
+}
+
+/// Take the import `f` out of `now`, which is `commands.tsv` as it is. `brought` is from `brought_by`.
+pub fn commands_without(f: ChangedFile, now: str, brought: Set<str>) -> TakenOut {
+    let before = if f.had { whole_lines(f.before) } else { [] }
+    let after = whole_lines(f.after)
+    let out = TakenOut { text: "" }
+    let lines = now.split("\n")
+    for i in 0..after.len() {
+        let theirs = bare(after[i])
+        let name = command_in(theirs)
+        if i < before.len() {
+            if bare(before[i]) == theirs { continue }
+            // It replaced a line of the user's.
+            let old = bare(before[i])
+            // The user may have had the same line further down already, which is not the import's.
+            let written: Option<u64> = if count_line(lines, theirs) > count_line(before, theirs) { lines.find_index(|l| bare(l) == theirs) } else { .None }
+            if written is .Some(at) {
+                lines[at] = instead(lines[at], old)
+            } else if count_line(lines, old) >= count_line(before, old) {
+                // It is back already.
+            } else if last_line(lines, |l| same_alias(command_in(l), name)) is .Some(at) {
+                out.kept += 1u64
+                put_below(mut lines, at, old, brought)
+            } else {
+                // Above the empty rest behind the last line break.
+                let end = if lines.len() > 0u64 && lines[lines.len() - 1u64].len() == 0u64 { lines.len() - 1u64 } else { lines.len() }
+                lines = with_line(lines, end, old)
+            }
+            continue
+        }
+        if name.len() == 0u64 { continue }
+        // The last one like it: an older line of the user's comes first.
+        if last_line(lines, |l| bare(l) == theirs) is .Some(at) {
+            lines = without_line(lines, at)
+            out.gone.push(name)
+        } else if last_line(lines, |l| same_alias(command_in(l), name)) is .Some(_) {
+            out.kept += 1u64
+        } else {
+            out.gone.push(name)
+        }
+    }
+    out.text = std.text.join(lines, "\n")
+    out
+}
+
+/// What the import did to `bindings.tsv`, and which of its entries go, or stay because the user changed them.
+pub struct Unbinding {
+    pub file: Option<ChangedFile> = Option.None
+    pub gone: Vec<str> = []
+    pub stay: Vec<str> = []
+    pub bound: Vec<str> = []
+}
+
+/// The alias of each target in a text like `bindings.tsv`. Of two lines for one target, only the first one counts.
+priv fn aliases_in(text: str) -> Map<str, str> {
+    let out: Map<str, str> = .new()
+    for b in bound_in(text) { if !out.contains(b.0) { out.insert(b.0.clone(), b.1.clone()) } }
+    out
+}
+
+/// Take the import out of `now`, which is `bindings.tsv` as it is. An alias or a shortcut that the user gave to
+/// something the import brought goes with it, as it would stand for nothing.
+pub fn bindings_without(u: Unbinding, now: str) -> TakenOut {
+    let given: Map<str, str> = .new()
+    if u.file is .Some(f) {
+        let after = aliases_in(f.after)
+        let old = if f.had { aliases_in(f.before) } else { Map.new<str, str>() }
+        for b in bound_in(f.after) {
+            let alias = after.lookup_str(b.0) ?? ""
+            if (old.lookup_str(b.0) ?? "") != alias { given.insert(b.0.clone(), alias.clone()) }
+        }
+    }
+    let out = TakenOut { text: "" }
+    let lines: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    for line in now.split("\n") {
+        let l = bare(line)
+        let parts = l.split("\t")
+        let target = parts[0].trim()
+        let note = target.len() == 0u64 || target.starts_with("#")
+        if !note && u.gone.contains(target) && !u.bound.contains(target) { continue }
+        let brought = given.lookup_str(target) ?? ""
+        if note || brought.len() == 0u64 || u.stay.contains(target) || !seen.insert(target.clone()) {
+            lines.push(line.clone())
+            continue
+        }
+        let alias = if parts.len() > 1u64 { parts[1].trim() } else { "" }
+        let shortcut = if parts.len() > 2u64 { parts[2].trim() } else { "" }
+        if alias != brought {
+            if alias.len() > 0u64 { out.kept += 1u64 }
+            lines.push(line.clone())
+        } else if shortcut.len() > 0u64 {
+            lines.push(instead(line, "$target\t\t$shortcut"))
+        }
+    }
+    out.text = std.text.join(lines, "\n")
+    out
+}
+
+// The files themselves
+
+/// A file's exact text. Unlike `load_own`, this keeps a byte order mark, so that undoing gives back every byte.
+priv fn load_exact(name: str) -> Loaded needs { std.sys.Fs, std.sys.Env } {
+    let path = own_path(name)
+    if path.len() == 0u64 { return .Unreadable }
+    let got: Option<str> = (try std.sys.Fs.read_text(path)).ok()
+    if got is .Some(text) { return .Ready(text.clone()) }
+    if std.sys.Fs.exists(path) ?? true { .Unreadable } else { .Missing }
+}
+
+pub fn read_files() -> Own needs { std.sys.Fs, std.sys.Env, Native } {
+    let own = Own {}
+    match load_exact("commands.tsv") {
+        .Ready(t) => {
+            own.had_commands = true
+            own.commands = t.clone()
+        }
+        .Missing => {}
+        .Unreadable => own.problem = "commands.tsv can’t be read, so nothing is imported",
+    }
+    match load_exact(BINDINGS_FILE) {
+        .Ready(t) => {
+            own.had_bindings = true
+            own.bindings = t.clone()
+        }
+        .Missing => {}
+        .Unreadable => own.problem = "$BINDINGS_FILE can’t be read, so nothing is imported",
+    }
+    let dir = own_path("snippets")
+    if dir.len() == 0u64 {
+        own.problem = "There is no home folder"
+        return own
+    }
+    if !(std.sys.Fs.exists(dir) ?? true) { return own }
+    let listing: Option<Vec<std.sys.DirEntry>> = (try std.sys.Fs.list(dir)).ok()
+    let .Some(entries) = listing else {
+        own.problem = "The snippets folder can’t be read, so nothing is imported"
+        return own
+    }
+    for e in entries {
+        if snippet_name(e.name).len() == 0u64 { continue }
+        let path = std.path.join(dir, e.name)
+        let real: str = std.sys.Fs.resolve(path) ?? path
+        let stat = try std.sys.Fs.stat(real)
+        let small = stat is .Ok(s) && s.kind is .File && s.len <= 1000000u64
+        own.snippets.push(OwnSnippet { file: e.name.clone(), text: if small { (try std.sys.Fs.read_text(real)).ok() } else { .None }, key: disk_key(snippet_name(e.name)) })
+    }
+    own
+}
+
+/// What `name` has in common with every name that the disk takes for the same.
+fn disk_key(name: str) -> str needs { Native } { text_from(4096u64) { mut out => Native.name_key(name, mut out) } }
+
+/// Whether opening the path in a quicklink would run something, going by what is there now.
+fn runs_there(value: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = open_target(value, home_dir())
+    let real: str = std.sys.Fs.resolve(path) ?? path
+    let stat = try std.sys.Fs.stat(real)
+    is_runnable(real) || (stat is .Ok(s) && s.kind is .File && s.mode % 512u16 & 73u16 != 0u16)
+}
+
+/// Decide about every entry of the export, with the user's files as they are now.
+fn plan_now(mut p: Importing, own: Own) -> Vec<ImportRow> needs { std.sys.Fs, std.sys.Env } {
+    p.known = known_of(p.kind, own)
+    let rows = plan_import(p.kind, p.items, own)
+    if p.kind is .Snippets { return rows }
+    for i in 0..rows.len() {
+        let value = std.text.strip_prefix(rows[i].body, "app\t") ?? continue
+        if rows[i].fate is .Skipped | .Same || !runs_there(value) { continue }
+        rows[i] = ImportRow { name: rows[i].name.clone(), body: value.clone(), fate: .Skipped, choice: .Leave, note: RUNS_NOTE }
+    }
+    rows
+}
+
+/// Read what the user chose and show what would happen. Nothing is written.
+pub fn open_export(mut p: Importing) -> str needs { std.sys.Fs, std.sys.Env, Native } {
+    let path = p.path.clone()
+    p.path = ""
+    p.items.clear()
+    p.rows.clear()
+    p.most = MOST_ROWS
+    let stat = try std.sys.Fs.stat(std.sys.Fs.resolve(path) ?? path)
+    let .Ok(s) = stat else { return "The file can’t be read" }
+    if !(s.kind is .File) { return "The file can’t be read" }
+    if s.len > MAX_EXPORT { return "The file is too large to be an export of snippets or quicklinks" }
+    let .Some(bytes) = (try std.sys.Fs.read(path)).ok() else { return "The file can’t be read" }
+    match read_export(bytes) {
+        .Bad(why) => why.clone()
+        .Read { kind, items, unused } => {
+            if load_past() is .Damaged { return DAMAGED }
+            let own = read_files()
+            if own.problem.len() > 0u64 { return own.problem }
+            p.kind = kind
+            p.unused = unused.clone()
+            p.items = items.clone()
+            if kind is .Snippets { for item in mut p.items { item.key = disk_key(file_name_of(item.name)) } }
+            p.rows = plan_now(mut p, own)
+            p.file = open_name(path)
+            ""
+        }
+    }
+}
+
+// What was imported before
+
+priv const DAMAGED: str = "import-undo.json is damaged. Move it out of ~/.bloodcast to import again"
+
+pub enum Past {
+    /// Every import that can be undone, the newest last.
+    Ready(Vec<ImportRecord>)
+    /// The file is there but makes no sense. Writing over it could lose the way back.
+    Damaged
+}
+
+/// Whether an import can have written all of `r`: the record is a file that anything could have changed.
+priv fn is_ours(r: ImportRecord) -> bool {
+    for f in r.files {
+        let inside = std.text.strip_prefix(f.name, "snippets/") ?? ""
+        let snippet = snippet_name(inside).len() > 0u64 && !inside.contains("/")
+        if f.name != "commands.tsv" && f.name != BINDINGS_FILE && !snippet { return false }
+    }
+    r.files.len() > 0u64
+}
+
+pub fn load_past() -> Past needs { std.sys.Fs, std.sys.Env } {
+    let imports: Vec<ImportRecord> = []
+    match load_exact(UNDO_FILE) {
+        .Missing => return .Ready([])
+        .Unreadable => return .Damaged
+        .Ready(text) => {
+            if (try std.json.decode<UndoFile>(text)).ok() is .Some(f) {
+                if f.version != 2u64 { return .Damaged }
+                imports = [r.clone() for r in f.imports]
+            } else if (try std.json.decode<OldUndoFile>(text)).ok() is .Some(f) {
+                if f.version != 1u64 { return .Damaged }
+                imports = [ImportRecord { what: f.what.clone(), files: [c.clone() for c in f.files], bound: [] }]
+            } else { return .Damaged }
+        }
+    }
+    for r in imports { if !is_ours(r) { return .Damaged } }
+    .Ready(move imports)
+}
+
+/// Keep `imports` for undoing. Without any, there is no file.
+fn save_past(imports: Vec<ImportRecord>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if imports.len() > 0u64 { return write_own(UNDO_FILE, std.json.encode(UndoFile { version: 2u64, imports: [r.clone() for r in imports] })) }
+    if load_exact(UNDO_FILE) is .Missing { return true }
+    (try std.sys.Fs.remove(own_path(UNDO_FILE))) is .Ok
+}
+
+/// Learn whether there is an import to undo.
+pub fn look_back(mut p: Importing) needs { std.sys.Fs, std.sys.Env } {
+    p.looked = true
+    p.last = ""
+    let .Ready(past) = load_past() else { return }
+    if past.len() == 0u64 { return }
+    p.last = past[past.len() - 1u64].what.clone()
+    if past.len() > 1u64 { p.last.push(". Before it, ${count_of(past.len() - 1u64, "more import")} you can undo") }
+}
+
+// Importing
+
+/// Where a new file is written before it gets its name. No snippet's name starts with a dot.
+priv const HALF_FILE: str = ".import-half"
+
+/// Make a file that must not be there yet, for the user alone to read. It gets its name once it is whole, so
+/// that a full disk or a crash never leaves half a snippet that nobody can tell from one the user changed.
+fn make_file(name: str, text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let half = own_path(if name.starts_with("snippets/") { "snippets/$HALF_FILE" } else { HALF_FILE })
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(half), .Truncate, 384u32)
+    let whole = match move opened {
+        .Err(_) => false
+        .Ok(fd) => {
+            let wrote = try std.sys.Fs.write_all(fd, text)
+            let closed = try std.sys.Fs.close(move fd)
+            wrote is .Ok && closed is .Ok
+        }
+    }
+    let free = (try std.sys.Fs.stat(own_path(name))) is .Err(e) && e.kind is .NotFound
+    if whole && free && (try std.sys.Fs.rename(half, own_path(name))) is .Ok { return true }
+    // What can't go is written over the next time.
+    if (try std.sys.Fs.remove(half)) is .Err { return false }
+    false
+}
+
+/// Write one file of an import. What is there by now and was not looked at is not ours to write over.
+priv fn put_file(f: ChangedFile) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !f.had { return make_file(f.name, f.after) }
+    load_exact(f.name) is .Ready(t) && t == f.before && write_own(f.name, f.after)
+}
+
+/// Take back a file that was written a moment ago.
+priv fn take_file(f: ChangedFile) -> bool needs { std.sys.Fs, std.sys.Env } {
+    match load_exact(f.name) {
+        .Ready(t) => if t != f.after { false } else if f.had { write_own(f.name, f.before) } else { (try std.sys.Fs.remove(own_path(f.name))) is .Ok }
+        .Missing => !f.had
+        .Unreadable => false
+    }
+}
+
+pub enum Written {
+    Done
+    /// This file could not be written, and those before it are as they were.
+    TakenBack(str)
+    /// The same, but not everything could be taken back.
+    Stuck(str)
+}
+
+/// Write every file of an import, or none.
+pub fn put_all(files: Vec<ChangedFile>) -> Written needs { std.sys.Fs, std.sys.Env } {
+    for i in 0..files.len() {
+        if put_file(files[i]) { continue }
+        let ok = true
+        for f in files[0u64..i] { if !take_file(f) { ok = false } }
+        let name = files[i].name.clone()
+        return if ok { .TakenBack(name) } else { .Stuck(name) }
+    }
+    .Done
+}
+
+/// Do what was chosen. Either all of it is written, or nothing.
+pub fn run_import(mut p: Importing) needs { std.sys.Fs, std.sys.Env, Native } {
+    p.want_run = false
+    let .Ready(past) = load_past() else { return tell_import(mut p, DAMAGED, true) }
+    let own = read_files()
+    if own.problem.len() > 0u64 { return tell_import(mut p, own.problem, true) }
+    let rows = plan_now(mut p, own)
+    let same = keep_choices(p.kind, mut rows, p.rows, p.known)
+    p.rows = move rows
+    if !same { return tell_import(mut p, "Your files changed meanwhile. Look through the list again", true) }
+    let files = changes_of(p.kind, p.rows, own)
+    if files.len() == 0u64 { return tell_import(mut p, "Nothing is chosen", true) }
+    let what = "${count_of(chosen_count(p.rows), if p.kind is .Snippets { "snippet" } else { "quicklink" })} from ${p.file}"
+    let kind = if p.kind is .Snippets { "snip:" } else { "cmd:" }
+    let brought: Vec<str> = ["$kind${r.to}" for r in p.rows]
+    let bound: Vec<str> = []
+    for b in bound_in(own.bindings) { if brought.contains(b.0) { bound.push(b.0.clone()) } }
+    if p.kind is .Snippets && (try std.sys.Fs.make_dir_all(own_path("snippets"))) is .Err { return tell_import(mut p, "Could not make the snippets folder, so nothing was imported", true) }
+    let all: Vec<ImportRecord> = [r.clone() for r in past]
+    all.push(ImportRecord { what: what.clone(), files: [f.clone() for f in files], bound })
+    // The way back comes first.
+    if !save_past(all) { return tell_import(mut p, "Could not save a way to undo, so nothing was imported", true) }
+    match put_all(files) {
+        .Done => {}
+        .TakenBack(name) => {
+            let _ = save_past(past)
+            p.looked = false
+            return tell_import(mut p, "Could not write $name, so nothing was imported", true)
+        }
+        .Stuck(name) => {
+            p.looked = false
+            return tell_import(mut p, "Could not write $name. Undo takes back what was imported", true)
+        }
+    }
+    p.items.clear()
+    p.rows.clear()
+    look_back(mut p)
+    tell_import(mut p, "Imported $what", false)
+}
+
+// Undoing
+
+/// Put the snippet that an import replaced next to the one that the user has changed since.
+priv fn put_beside(f: ChangedFile, brought: Set<str>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let name = snippet_name(std.text.strip_prefix(f.name, "snippets/") ?? "")
+    // With what is added, a name may have 255 bytes.
+    name = name[0u64..name.floor_char_boundary(220u64)].clone()
+    for n in 1..1000u64 {
+        let file = if n == 1u64 { "snippets/$name before import.md" } else { "snippets/$name before import $n.md" }
+        if brought.contains(name_key(file)) { continue }
+        match load_exact(file) {
+            .Missing => return make_file(file, f.before)
+            .Ready(t) => if t == f.before { return true }
+            .Unreadable => {}
+        }
+    }
+    false
+}
+
+/// What came of undoing an import.
+pub struct Undone {
+    /// How many things the user has changed since. They stay.
+    pub kept: u64 = 0
+    /// The files that could not be read or written, as they are in the record.
+    pub rest: Vec<ChangedFile> = []
+}
+
+/// Write `out` in place of `now`, or take the file away when the import made it and nothing else is in it.
+priv fn put_text(f: ChangedFile, now: str, out: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let name = f.name
+    if !f.had && says_nothing(out, f.after) { return (try std.sys.Fs.remove(own_path(name))) is .Ok }
+    out == now || write_own(name, out)
+}
+
+/// Undo the last of `past`. What the user changed since stays.
+pub fn undo_import(past: Vec<ImportRecord>) -> Undone needs { std.sys.Fs, std.sys.Env } {
+    let out = Undone {}
+    if past.len() == 0u64 { return out }
+    let r = past[past.len() - 1u64]
+    let brought = brought_by(past)
+    // Without its folder, a snippet that was replaced could not come back.
+    if r.files.find_index(|f| f.had && f.name.starts_with("snippets/")) is .Some(_) {
+        if (try std.sys.Fs.make_dir_all(own_path("snippets"))) is .Err {
+            out.rest = [f.clone() for f in r.files]
+            return out
+        }
+    }
+    let u = Unbinding { bound: [b.clone() for b in r.bound] }
+    let links: Option<TakenOut> = .None
+    // First only look, as an alias goes with what it stands for.
+    for f in r.files {
+        if f.name == BINDINGS_FILE {
+            u.file = .Some(f.clone())
+            continue
+        }
+        let now = load_exact(f.name)
+        if f.name == "commands.tsv" {
+            if now is .Ready(t) {
+                let t_out = commands_without(f, t, brought)
+                let there: Set<str> = Set.new<str>()
+                for l in t_out.text.split("\n") { let _ = there.insert(command_in(l)) }
+                for name in t_out.gone { if !there.contains(name) { u.gone.push("cmd:$name") } }
+                links = .Some(t_out)
+            }
+            continue
+        }
+        let target = "snip:${snippet_name(std.text.strip_prefix(f.name, "snippets/") ?? "")}"
+        match now {
+            .Ready(t) => if t != f.after && !(f.had && t == f.before) { u.stay.push(target) } else if !f.had { u.gone.push(target) }
+            .Missing => if !f.had { u.gone.push(target) }
+            .Unreadable => u.stay.push(target),
+        }
+    }
+    match load_exact(BINDINGS_FILE) {
+        .Ready(t) => {
+            let left = bindings_without(u, t)
+            // Every byte as it was, when nothing else happened to the file.
+            if u.file is .Some(f) { if f.had && t == f.after && u.stay.len() == 0u64 { left.text = f.before.clone() } }
+            let done = if u.file is .Some(f) { put_text(f, t, left.text) } else { left.text == t || write_own(BINDINGS_FILE, left.text) }
+            if !done {
+                out.rest = [f.clone() for f in r.files]
+                return out
+            }
+            out.kept += left.kept
+        }
+        .Missing => if u.file is .Some(f) { if f.had && !write_own(f.name, f.before) { out.rest.push(f.clone()) } }
+        .Unreadable => if u.file is .Some(_) {
+            out.rest = [f.clone() for f in r.files]
+            return out
+        }
+    }
+    for f in r.files {
+        if f.name == BINDINGS_FILE { continue }
+        let ok = match load_exact(f.name) {
+            .Unreadable => false
+            .Missing => !f.had || write_own(f.name, f.before)
+            .Ready(t) => if f.had && t == f.before {
+                true
+            } else if t == f.after {
+                if f.had { write_own(f.name, f.before) } else { (try std.sys.Fs.remove(own_path(f.name))) is .Ok }
+            } else if f.name == "commands.tsv" {
+                if links is .Some(l) {
+                    out.kept += l.kept
+                    put_text(f, t, l.text)
+                } else { false }
+            } else {
+                out.kept += 1u64
+                !f.had || put_beside(f, brought)
+            }
+        }
+        if !ok { out.rest.push(f.clone()) }
+    }
+    out
+}
+
+priv fn tell_import(mut p: Importing, text: str, bad: bool) {
+    p.said = text.clone()
+    p.said_bad = bad
+}
+
+/// Undo the last import.
+pub fn run_undo(mut p: Importing) needs { std.sys.Fs, std.sys.Env } {
+    p.want_undo = false
+    let .Ready(past) = load_past() else { return tell_import(mut p, DAMAGED, true) }
+    if past.len() == 0u64 {
+        p.last = ""
+        return tell_import(mut p, "There is nothing to undo", true)
+    }
+    let last = past[past.len() - 1u64].clone()
+    let u = undo_import(past)
+    let left: Vec<ImportRecord> = [r.clone() for r in past[0u64..past.len() - 1u64]]
+    if u.rest.len() > 0u64 { left.push(ImportRecord { what: last.what.clone(), files: [f.clone() for f in u.rest], bound: last.bound.clone() }) }
+    let saved = save_past(left)
+    look_back(mut p)
+    if u.rest.len() > 0u64 {
+        let more = if u.rest.len() > 1u64 { " and ${u.rest.len() - 1u64} more" } else { "" }
+        return tell_import(mut p, "Could not change ${u.rest[0].name}$more. ${if u.rest.len() == last.files.len() { "Nothing is undone yet" } else { "The rest is undone" }}. Try again", true)
+    }
+    if !saved { return tell_import(mut p, "The import is undone, but $UNDO_FILE could not be changed", true) }
+    tell_import(mut p, if u.kept == 0u64 { "The import is undone" } else { "The import is undone, but ${if u.kept == 1u64 { "one thing you changed since stays" } else { "${u.kept} things you changed since stay" }}" }, false)
+}

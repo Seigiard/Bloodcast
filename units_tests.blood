@@ -38,3 +38,26 @@ test "units read as they are written" {
     assert right("1 gib to mib") == "1024 MiB" && right("1 l to ml") == "1000 mL"
     assert right("2 tb to gb") == "2000 GB"
 }
+
+test "the number may be written in any way the calculator reads" {
+    assert right("1,000 m to km") == "1 km" && right("1,5 km to m") == "1500 m" && right("2×3 km to m") == "6000 m"
+    assert right("2.5e3 m to km") == "2.5 km" && right("1e-3 km to m") == "1 m"
+    assert right("5 e to m") == "none"
+}
+
+test "an inch can be converted with the word in" {
+    assert right("10 in in cm") == "25.4 cm" && right("100 cm in in") == "39.37007874 in"
+}
+
+test "very large and small conversions stay numbers" {
+    assert right("10^308 km to mm") == "none" && right("1e20 km to mm") == "1e26 mm"
+    assert right("10^-10 mm to km") == "1e-16 km"
+}
+
+test "every unit has its exact size" {
+    assert right("2 kilometres to m") == "2000 m" && right("5 millilitres to l") == "0.005 L" && right("2 stones to lb") == "28 lb"
+    assert right("3 tsp to tbsp") == "1 tbsp" && right("16 tbsp to cups") == "1 cup" && right("4 quarts to gal") == "1 gal"
+    assert right("128 fl oz to gal") == "1 gal" && right("1 tib to gib") == "1024 GiB" && right("1 mi to yd") == "1760 yd"
+    assert right("16 oz to lb") == "1 lb" && right("10 kn to kmh") == "18.52 km/h"
+    assert right("-459.67 f to k") == "0 K" && right("0 k to f") == "-459.67 °F"
+}

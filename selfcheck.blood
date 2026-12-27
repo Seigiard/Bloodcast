@@ -44,6 +44,23 @@ fn load_fixture(mut s: State) needs { std.sys.Fs } {
     rebuild(mut s)
 }
 
+/// What Spotlight would say, about files that every Mac has.
+fn made_up_files(mut s: State) {
+    let lines: Vec<str> = [s.look.asked.replace("\n", "\t")]
+    let q = s.query.trim()
+    if s.mode is .Screenshots {
+        for i in 0..8u64 {
+            let name = if i % 2u64 == 0u64 { "Displays" } else { "Desktop" }
+            lines.push("/System/Library/PreferencePanes/$name.prefPane\ti\t${s.now}\t1200\t${9u64 + i}:41\t${if i < 5u64 { "Today" } else { "Yesterday" }}")
+        }
+    } else {
+        for f in [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] {
+            if q.len() == 0u64 || has_words(plain(q), file_name(f.0)) { lines.push("${f.0}\t${f.1}\t${s.now}\t1200\t9:41\tToday") }
+        }
+    }
+    take_found(mut s, std.text.join(lines, "\n"))
+}
+
 fn expect(mut c: SelfCheck, name: str, ok: bool) needs { std.sys.Stdio } {
     if !ok { c.failed += 1u64 }
     let line = if ok { "[verify] PASS " } else { "[verify] FAIL " }
@@ -53,7 +70,7 @@ fn expect(mut c: SelfCheck, name: str, ok: bool) needs { std.sys.Stdio } {
 
 /// Whether every icon that rows and menus can ask for exists.
 fn icons_complete() -> bool needs { Native } {
-    let names: Vec<str> = ["align-left", "back", "bloodcast", "choose", "clipboard", "command", "equals", "external-link", "file-text", "globe", "info", "link", "more", "out", "return", "search", "sliders", "terminal"]
+    let names: Vec<str> = ["align-left", "back", "bloodcast", "book", "choose", "clipboard", "command", "equals", "external-link", "file-text", "globe", "info", "link", "more", "out", "return", "search", "sliders", "terminal"]
     for c in builtin_commands() { names.push(c.value.clone()) }
     for e in builtin_system() { names.push(e.symbol.clone()) }
     let bytes = Vec.filled<u8>(4096u64, 0u8)
@@ -62,6 +79,9 @@ fn icons_complete() -> bool needs { Native } {
     }
     true
 }
+
+/// The button of the view at place `i` of `MODES`.
+fn view_id(i: u64) -> ui.Id { main_id().child("header").child("search_row").child("views").index(i) }
 
 fn save_frame(mut c: SelfCheck, sh: ui.Window, name: str) needs { ui.WindowHost, std.sys.Stdio } {
     let saved = sh.screenshot(std.path.join(c.dir, name))
@@ -87,7 +107,7 @@ fn post_click(sh: ui.Window, x: f32, y: f32) needs { ui.WindowHost } {
     let _ = sh.post_event(ui.engine.EV_UP, 0u32, px, py)
 }
 
-/// Native snapshots include the window frame and the glass supplied by macOS.
+/// A frame drawn by Bloodcast alone, and the window as macOS shows it, glass included.
 fn save_window(mut c: SelfCheck, name: str, settings: bool) needs { Native, std.sys.Stdio } {
     let saved = Native.photograph(if settings { 1u64 } else { 0u64 }, std.path.join(c.dir, "$name-window.png"))
     expect(mut c, "$name-window.png", saved == 1u64)
@@ -99,22 +119,6 @@ fn save_palette(mut c: SelfCheck, s: State, p: PaletteWindow, name: str) needs {
     else { expect(mut c, "$name.png (palette hidden)", false) }
 }
 
-fn save_settings(mut c: SelfCheck, s: State, panes: Vec<PaneWindow>, name: str) needs { Native, ui.WindowHost, std.sys.Stdio } {
-    if !s.headless { save_window(mut c, name, true) }
-    else if panes.len() == 1u64 && s.pane.open { save_frame(mut c, panes[0].sh, "$name.png") }
-    else { expect(mut c, "$name.png (Settings closed)", false) }
-}
-
-/// The menu bar and the right-button monitor belong to AppKit. Without a window
-/// we can still check what happens once the application receives their messages.
-fn check_menu_choice(mut s: State, row: u64) needs { Native } {
-    if !s.headless {
-        let _ = Native.menu_press(row)
-    } else if menu_choice_at(row) is .Some(choice) {
-        menu_chosen(mut s, choice)
-    }
-}
-
 fn check_context_click(mut s: State, x: f32, y: f32, control: u64) needs { Native } {
     if !s.headless {
         Native.right_press(x, y, control)
@@ -124,33 +128,37 @@ fn check_context_click(mut s: State, x: f32, y: f32, control: u64) needs { Nativ
     }
 }
 
-/// Click the middle of whatever has `id` in the settings window.
-fn click_in(p: PaneWindow, id: ui.Id) needs { ui.WindowHost } {
-    let r = p.w.rect_of(id) ?? ui.Rect.zero()
-    post_click(p.sh, r.x + r.w / 2.0, r.y + r.h / 2.0)
-}
-
-/// Keep the real idle cadence for the sleep check. Other offscreen steps
-/// need only a few turns to consume input, dispatch actions and render.
 fn headless_wait(c: SelfCheck, wait: u64) -> u64 {
     if c.step != 10u64 && wait > 20u64 { 20u64 } else { wait }
 }
 
 fn step_delay(c: SelfCheck, headless: bool) -> u64 {
-    if headless && c.step != 10u64 { 60000000u64 } else { STEP_NS }
+    if headless && c.step != 10u64 && c.step != 51u64 { 60000000u64 } else { STEP_NS }
 }
 
 /// Run the next step once its wait has passed: check what the last input did, then post another.
-fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, panes: Vec<PaneWindow>, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio } {
+fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio } {
     let now = std.sys.Clock.now()
     if c.due == 0u64 { c.due = now + step_delay(c, s.headless) }
     c.turns += 1u64
     if now < c.due || (s.headless && c.turns < 3u64) { return }
+    // The main loop handles actions and hide requests after this check.
+    if c.turns == 1u64 && (s.want_hide || !(s.action is .None)) { return }
+    // Some things take a slow Mac a few seconds: to bring Settings to the front, to open the palette beside it,
+    // and to make the first picture of a file. They have to happen, but not by the next step.
+    let there = match c.step {
+        49 => Native.form_state() == 31u64
+        50 => p.visible
+        51 => s.results.len() > 0u64 && !(s.art.find(look_art(s, s.results[0])) == ui.ImageId.none())
+        _ => true
+    }
+    if !there && now < c.due + 5000000000u64 { return }
     let turns = c.turns
     c.turns = 0u64
-    let page = ui.key("panes").child("page")
     match c.step {
         0 => {
+            // Taken back by the last step, so that a check that was cut short does not pass.
+            c.failed += 1u64
             expect(mut c, "opens visible with apps listed", p.visible && s.results.len() > 0u64)
             expect(mut c, "every icon is drawn", icons_complete())
             if !s.headless { save_frame(mut c, p.sh, "01-initial.png") }
@@ -285,134 +293,269 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, panes: Vec<PaneWindow>, mu
         }
         27 => {
             expect(mut c, "the update pill acts once, and selects nothing", c.dropped == 2u64 && s.sel == 1u64)
-            let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 44, 0)
+            // Settings and Quick Look require native windows. The live check exercises both.
+            if s.headless { c.step = 49u64 }
+            else { let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 44, 0) }
         }
         28 => {}
         29 => {
-            expect(mut c, "Cmd+, opens Settings in place of the palette", panes.len() == 1u64 && !p.visible)
-            if !s.headless {
-                let menus = Native.menu_state()
-                expect(mut c, "Settings has a menu bar and a Dock icon (state $menus)", menus == 15u64)
-            }
-            save_settings(mut c, s, panes, "10-general")
-            if panes.len() > 0u64 { click_in(panes[0], page.index(0u64).child("shortcut").child("hotkey").child("recorder")) }
+            let state = Native.form_state()
+            expect(mut c, "Cmd+, opens Settings in place of the palette", s.pane.open && !p.visible)
+            expect(mut c, "in front of every other window, with the keyboard and all its buttons (state $state)", state == 31u64)
+            let menus = Native.menu_state()
+            expect(mut c, "Settings has a menu bar and a Dock icon (state $menus)", menus == 15u64)
+            save_window(mut c, "10-general", true)
+            let _ = Native.form_press("keys:")
         }
         30 => {
             expect(mut c, "a click starts recording", s.pane.recording)
-            save_settings(mut c, s, panes, "11-recording")
-            if panes.len() > 0u64 { let _ = panes[0].sh.post_event(ui.engine.EV_KEY, 2u32, 107, 0) }
+            save_window(mut c, "11-recording", true)
+            Native.form_key(107u64, 40u64, 2u64)
         }
         31 => {
             expect(mut c, "Shift alone is refused and recording goes on", s.pane.recording && s.pane.note_bad)
-            if panes.len() > 0u64 { let _ = panes[0].sh.post_event(ui.engine.EV_KEY, 12u32, 107, 0) }
+            Native.form_key(107u64, 40u64, 12u64)
         }
         32 => {
             expect(mut c, "a good shortcut is taken", !s.pane.recording && s.prefs.hotkey == "ctrl+option+k")
-            if panes.len() > 0u64 { post_key(panes[0].sh, 63233) }
+            let _ = Native.form_press("side:0")
+            Native.form_key(50u64, 19u64, 1u64)
         }
         33 => {
-            expect(mut c, "Down goes to the next page", s.pane.page is .Clipboard)
-            save_settings(mut c, s, panes, "12-clipboard")
-            if panes.len() > 0u64 { click_in(panes[0], page.index(1u64).child("history").child("clipboard").child("switch")) }
+            expect(mut c, "Cmd+2 goes to the second page", s.pane.page is .Clipboard)
+            save_window(mut c, "12-clipboard", true)
+            let _ = Native.form_press("switch:switch:clipboard")
         }
         34 => {
             expect(mut c, "a switch turns history off and empties it", !s.prefs.clipboard && s.clipboard.len() == 0u64)
-            save_settings(mut c, s, panes, "13-clipboard-off")
+            save_window(mut c, "13-clipboard-off", true)
+            let _ = Native.form_press("side:2")
+        }
+        35 => {
+            expect(mut c, "a click in the sidebar shows its page", s.pane.page is .Files)
+            save_window(mut c, "14-files", true)
+            s.problems = ["commands.tsv: line 7 is not name, tab, kind, tab, value"]
             update(mut s, .Pane(.Go(.Search)))
             s.dirty = true
         }
-        35 => {
-            save_settings(mut c, s, panes, "14-search")
-            s.problems = ["commands.tsv: line 7 is not name, tab, kind, tab, value"]
-            s.dirty = true
-        }
         36 => {
-            save_settings(mut c, s, panes, "15-problem")
+            save_window(mut c, "15-search", true)
             s.problems.clear()
-            update(mut s, .Pane(.Go(.Shortcuts)))
+            made_up_import(mut s)
             s.dirty = true
         }
         37 => {
-            save_settings(mut c, s, panes, "16-shortcuts")
-            if panes.len() > 0u64 { click_in(panes[0], shortcuts_list_id().child("row_view:clipboard").child("keys")) }
+            save_window(mut c, "15-import", true)
+            let _ = Native.form_press("switch:import_add:1")
         }
         38 => {
-            expect(mut c, "a click records a shortcut for its row", s.pane.recording && s.pane.record_for == "view:clipboard")
-            save_settings(mut c, s, panes, "17-shortcut-recording")
-            if panes.len() > 0u64 { let _ = panes[0].sh.post_event(ui.engine.EV_KEY, 12u32, 107, 0) }
+            expect(mut c, "a switch in the preview leaves an entry out", s.pane.importing.rows[1].choice is .Leave && chosen_count(s.pane.importing.rows) == 1u64)
+            let _ = Native.form_press("push:import_cancel")
         }
         39 => {
-            expect(mut c, "the shortcut that opens Bloodcast is not given twice", !s.pane.recording && s.pane.note_bad && shortcut_of(s, "view:clipboard") == "shift+cmd+v")
-            save_settings(mut c, s, panes, "18-shortcut-taken")
-            if panes.len() > 0u64 {
-                click_in(panes[0], page.index(3u64).child("find"))
-                post_text(panes[0].sh, "calendar")
-            }
+            expect(mut c, "Cancel leaves the preview", s.pane.importing.rows.len() == 0u64)
+            save_window(mut c, "15-import-undo", true)
+            let _ = Native.form_press("push:import_undo")
         }
         40 => {
+            expect(mut c, "undoing asks for a second click", s.pane.sure == .Some(.UndoImport) && !s.pane.importing.want_undo)
+            Native.form_key(53u64, 23u64, 1u64)
+        }
+        41 => {
+            expect(mut c, "Cmd+5 shows the shortcuts", s.pane.page is .Shortcuts)
+            save_window(mut c, "16-shortcuts", true)
+            let _ = Native.form_press("row:view:clipboard")
+        }
+        42 => {
+            expect(mut c, "a click records a shortcut for its row", s.pane.recording && s.pane.record_for == "view:clipboard")
+            save_window(mut c, "17-shortcut-recording", true)
+            Native.form_key(107u64, 40u64, 12u64)
+        }
+        43 => {
+            expect(mut c, "the shortcut that opens Bloodcast is not given twice", !s.pane.recording && s.pane.note_bad && shortcut_of(s, "view:clipboard") == "shift+cmd+v")
+            save_window(mut c, "18-shortcut-taken", true)
+            Native.form_key(102u64, 3u64, 1u64)
+            for ch in "calendar".chars() { Native.form_key(ch.to_u64(), 0u64, 0u64) }
+        }
+        44 => {
             let rows = binding_rows(s)
-            expect(mut c, "a search finds what has no shortcut yet", s.pane.find == "calendar" && rows.len() > 0u64 && rows[0].name == "Calendar")
-            save_settings(mut c, s, panes, "19-shortcut-search")
+            expect(mut c, "Cmd+F finds what has no shortcut yet", s.pane.find_target == "calendar" && rows.len() > 0u64 && rows[0].name == "Calendar")
+            save_window(mut c, "19-shortcut-search", true)
+            update(mut s, .Pane(.FindSetting("open")))
+            s.dirty = true
+        }
+        45 => {
+            expect(mut c, "a search in Settings finds pages of it", found_settings(s).len() > 0u64)
+            save_window(mut c, "20-found", true)
             update(mut s, .Pane(.Go(.About)))
             s.dirty = true
         }
-        41 => {
-            save_settings(mut c, s, panes, "20-about")
-            if panes.len() > 0u64 { post_key(panes[0].sh, 27) }
-        }
-        42 => {
-            expect(mut c, "Esc closes Settings", panes.len() == 0u64 && !s.pane.open)
-            if !s.headless {
-                let menus = Native.menu_state()
-                expect(mut c, "without Settings there is no Dock icon (state $menus)", menus == 3u64)
-                // The history is off by now, so the loop sleeps for TURN_IDLE_MS unless something wakes it.
-                c.pressed = now
-            }
-            check_menu_choice(mut s, 3u64)
-        }
-        43 => {
-            if !s.headless {
-                let waited = (now - c.pressed) / 1000000u64
-                expect(mut c, "a menu row wakes the sleeping loop ($waited ms)", waited < 1000u64)
-            }
-            expect(mut c, "the menu choice opens the view it names", p.visible && s.mode is .Snippets)
-            check_menu_choice(mut s, 5u64)
-        }
-        44 => {
-            expect(mut c, "About Bloodcast opens Settings there", panes.len() == 1u64 && s.pane.page is .About && !p.visible)
-            save_settings(mut c, s, panes, "21-about-from-menu")
-            check_menu_choice(mut s, 1u64)
-        }
-        45 => {
-            expect(mut c, "the palette opens beside Settings", p.visible && panes.len() == 1u64)
-            expect(mut c, "nothing else was carried out", c.dropped == 2u64)
-            update(mut s, .SetMode(.All))
-            present_feedback(mut s, .AccessDenied, true)
-        }
         46 => {
-            let link = p.w.rect_of(footer_id().child("access")) ?? ui.Rect.zero()
-            expect(mut c, "permission recovery stays in the palette", p.visible && link.w > 0.0 && link.x + link.w <= WIN_W)
-            save_palette(mut c, s, p, "22-permission")
-            plugin_event(mut s, "working\t", true)
+            save_window(mut c, "21-about", true)
+            Native.form_key(27u64, 53u64, 0u64)
         }
         47 => {
+            expect(mut c, "Esc closes Settings", !s.pane.open && Native.form_state() == 0u64)
+            let menus = Native.menu_state()
+            expect(mut c, "without Settings there is no Dock icon (state $menus)", menus == 3u64)
+            // The history is off by now, so the loop sleeps for TURN_IDLE_MS unless something wakes it.
+            c.pressed = now
+            let _ = Native.menu_press(3u64)
+        }
+        48 => {
+            let waited = (now - c.pressed) / 1000000u64
+            expect(mut c, "a menu row wakes the sleeping loop ($waited ms)", waited < 1000u64)
+            expect(mut c, "and opens the view it names", p.visible && s.mode is .Snippets)
+            let _ = Native.menu_press(5u64)
+        }
+        49 => {
+            let state = Native.form_state()
+            expect(mut c, "About Bloodcast opens Settings there, in front (state $state)", s.pane.open && s.pane.page is .About && !p.visible && state == 31u64)
+            save_window(mut c, "22-about-from-menu", true)
+            let _ = Native.menu_press(1u64)
+        }
+        50 => {
+            if !s.headless { expect(mut c, "the palette opens beside Settings", p.visible && s.pane.open) }
+            expect(mut c, "nothing else was carried out", c.dropped == 2u64)
+            update(mut s, .SetMode(.Files))
+            s.dirty = true
+        }
+        51 => {
+            expect(mut c, "Files shows what was found, with facts and a picture", s.results.len() == 4u64 && s.look.facts.len() > 3u64 && !(s.art.find(look_art(s, s.results[0])) == ui.ImageId.none()))
+            save_palette(mut c, s, p, "23-files")
+            update(mut s, .OpenFilter)
+            s.dirty = true
+        }
+        52 => {
+            save_palette(mut c, s, p, "24-filter")
+            update(mut s, .Hide)
+            update(mut s, .OpenActions)
+            s.dirty = true
+        }
+        53 => {
+            save_palette(mut c, s, p, "25-file-actions")
+            update(mut s, .Hide)
+            post_key(p.sh, 63233)
+            if s.headless { c.step = 54u64 }
+            else { let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 121, 0) }
+        }
+        54 => {
+            expect(mut c, "Cmd+Y opens Quick Look, and the palette stays", p.visible && s.look.peek && Native.looking() == 1u64)
+            post_key(p.sh, 27)
+        }
+        55 => {
+            if !s.headless { expect(mut c, "Esc closes Quick Look alone", p.visible && !s.look.peek && Native.looking() == 0u64 && s.mode is .Files) }
+            update(mut s, .SetMode(.Screenshots))
+            s.dirty = true
+        }
+        56 => {
+            post_key(p.sh, 63235)
+            post_key(p.sh, 63233)
+        }
+        57 => {
+            expect(mut c, "the arrows go through the pictures in both directions", s.sel == 4u64)
+            save_palette(mut c, s, p, "26-screenshots")
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("hel"))
+            s.dirty = true
+        }
+        58 => {
+            expect(mut c, "files follow in the search", s.results[s.results.len() - 1u64].kind is .File)
+            save_palette(mut c, s, p, "27-search-files")
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        59 => post_text(p.sh, "nt"),
+        60 => {
+            let first = if s.results.get_view(0u64) is .Some(item) { item.title.clone() } else { "" }
+            expect(mut c, "an alias puts its result first", s.query == "nt" && first == "Notes")
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        61 => post_text(p.sh, "search google"),
+        62 => post_key(p.sh, 13),
+        63 => {
+            expect(mut c, "a link with a placeholder asks what to put there", s.asking.name == "Search Google" && s.query == "" && c.dropped == 2u64)
+            post_text(p.sh, "blood")
+        }
+        64 => {
+            expect(mut c, "and offers that alone", s.results.len() == 1u64 && s.query == "blood")
+            save_palette(mut c, s, p, "28-asking")
+            post_key(p.sh, 13)
+        }
+        65 => {
+            expect(mut c, "Return opens the link once", c.dropped == 3u64)
+            let files = p.w.rect_of(view_id(2u64)) ?? ui.Rect.zero()
+            post_click(p.sh, files.x + files.w / 2.0, files.y + files.h / 2.0)
+        }
+        66 => {
+            expect(mut c, "the button of a view opens it", p.visible && s.mode is .Files && s.asking.link == "")
+            let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 112, 0)
+        }
+        67 => {
+            expect(mut c, "Cmd+P asks what to show", s.menu.open && s.menu.title == "Show" && s.menu.sel == 0u64)
+            post_key(p.sh, 63233)
+            post_key(p.sh, 13)
+        }
+        68 => {
+            expect(mut c, "and Return narrows the view to that", !s.menu.open && s.mode is .Files && s.only == "t" && c.dropped == 3u64)
+            // #given
+            update(mut s, .SetMode(.All))
+            s.decorators = RowDecorators { live_status: true, binding_alias: true, binding_shortcut: true }
+            s.bindings = [Binding { target: "app:/System/Applications/Notes.app", alias: "nt", shortcut: "ctrl+shift+cmd+n" }]
+            // #when
+            update(mut s, .SetQuery("nt"))
+            set_accessories(mut s, "app:/System/Applications/Notes.app", [Accessory { kind: .Text, text: "Draft" }])
+            present_feedback(mut s, .AccessDenied, true)
+        }
+        69 => {
+            // #then
+            let row = list_id().index(0u64)
+            let badge = p.w.rect_of(row.child("alias")) ?? ui.Rect.zero()
+            let detail = p.w.rect_of(row.child("status_0")) ?? ui.Rect.zero()
+            let caps = p.w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
+            let more = p.w.rect_of(more_id(0u64)) ?? ui.Rect.zero()
+            expect(mut c, "alias, status and shortcut fit before Actions", badge.w > 0.0 && badge.x + badge.w <= detail.x && detail.w > 0.0 && detail.x + detail.w <= caps.x && caps.w > 0.0 && caps.x + caps.w <= more.x)
+            let link = p.w.rect_of(footer_id().child("access")) ?? ui.Rect.zero()
+            expect(mut c, "permission recovery stays in the palette", p.visible && link.w > 0.0 && link.x + link.w <= WIN_W)
+            save_palette(mut c, s, p, "29-permission")
+            plugin_event(mut s, "working\t", true)
+        }
+        70 => {
             expect(mut c, "no copy while a command is running", p.w.rect_of(footer_id().child("primary")) is .None)
             plugin_event(mut s, "replace\tDobrý deň. Ako sa máte?\nĎakujem za pomoc.", true)
         }
-        48 => {
+        71 => {
             let copy = p.w.rect_of(footer_id().child("primary")) ?? ui.Rect.zero()
             let replace = p.w.rect_of(footer_id().child("replace")) ?? ui.Rect.zero()
             expect(mut c, "copy and replace fit in the palette", replace.w > 0.0 && replace.x + replace.w <= copy.x && copy.w > 0.0 && copy.x + copy.w <= WIN_W)
-            save_palette(mut c, s, p, "23-result")
+            save_palette(mut c, s, p, "30-result")
             post_click(p.sh, copy.x + copy.w / 2.0, copy.y + copy.h / 2.0)
         }
-        49 => {
-            expect(mut c, "one click produces a single copy action", c.dropped == 3u64)
+        72 => {
+            expect(mut c, "one click produces a single copy action", c.dropped == 4u64)
+            c.failed -= 1u64
             c.finished = true
             let _ = p.sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
         }
         _ => {}
     }
     c.step += 1u64
-    c.due = now + step_delay(c, s.headless)
+    // Capturing a window can take longer than the delay before the next input.
+    c.due = std.sys.Clock.now() + step_delay(c, s.headless)
+}
+
+/// A preview as Settings shows it after a file was chosen. Nothing here is read from the user's files.
+fn made_up_import(mut s: State) {
+    let p = Importing { file: "Quicklinks.json", kind: .Links, last: "2 snippets from Snippets.json", looked: true }
+    p.items = [
+        Exported { name: "GitHub", body: "https://github.com/explore" }
+        Exported { name: "DuckDuckGo", body: "https://duckduckgo.com/?q={argument}" }
+        Exported { name: "Long", body: "https://example.com/a/long/address/that/goes/on/over/more/than/one/line/so/that/it/has/to/wrap?and=on&then=some", extra: "Safari" }
+        Exported { name: "Paste into a search", body: "https://example.com/{clipboard}" }
+    ]
+    let own = Own { commands: "GitHub\turl\thttps://github.com\n" }
+    p.known = known_of(.Links, own)
+    p.rows = plan_import(.Links, p.items, own)
+    s.pane.importing = move p
 }

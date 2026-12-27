@@ -1,21 +1,11 @@
-/// The settings window as macOS sees it: opening it, drawing it, and listening to it.
+/// The settings window as macOS sees it: opening it, showing what changed, and hearing what the user did.
 namespace bloodcast
-
-struct PaneWindow {
-    sh: ui.Window
-    w: ui.Scene<Msg>
-    ev: buf<ui.engine.HostEvent>
-}
-
-fn no_event() -> ui.engine.HostEvent { ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 } }
 
 /// Look up what the window shows but Bloodcast does not decide.
 fn refresh_pane(mut s: State) needs { Native } {
-    if s.headless { return }
     if !s.sandbox { s.pane.rights = Native.paste_rights() }
     s.pane.login = Native.login_item()
     s.pane.denied = Native.clipboard_denied() == 1u64
-    s.pane.accent = Native.accent()
     s.dirty = true
 }
 
@@ -29,77 +19,68 @@ fn poll_rights(mut s: State) needs { Native } {
     s.dirty = true
 }
 
-/// Open the window, complete with icons, or return `None` when macOS gives none.
-fn open_pane(mut s: State) -> Option<PaneWindow> needs { ui.WindowHost, Native } {
-    let mode = if s.headless { ui.SurfaceMode.Headless {} } else {
-        ui.SurfaceMode.Standard { start_hidden: true, unified_toolbar: true, min_w_pt: PANE_W, min_h_pt: PANE_H }
+/// Open the window, or bring it in front of everything else.
+fn open_pane(mut s: State) needs { Native } {
+    if !s.pane.open {
+        s.pane.open = true
+        s.pane.version = app_version()
+        // Good news from before, such as "Reloaded", is old by now.
+        if !s.pane.note_bad { s.pane.note = "" }
+        settle_bindings(mut s)
     }
-    let sh = ui.Window.open(PANE_W, PANE_H, "Bloodcast Settings", ui.tokens.Theme.Dark, mode)
-    if !sh.is_open() { return .None }
-    if !s.headless { let _ = sh.set_glass(ui.GlassKnobs.glass(ui.GlassStyle.Regular, 0.0)) }
-    s.pane.open = true
-    s.pane.version = app_version()
     refresh_pane(mut s)
-    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(1024u64, PANE_W, PANE_H)
-    let p = PaneWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()) }
-    if !s.headless { let _ = Native.settle_settings() }
-    p.frame(mut s, true)
-    if !s.headless { p.sh.set_visible(true) }
-    .Some(p)
+    Native.form_open(form(s))
 }
 
-/// Draw what changed.
-fn PaneWindow.frame(mut p: PaneWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native } {
-    let fresh = s.pane_art.prepare(mut p.sh, wanted_pane_art(s), if s.headless { 2.0 } else { Native.scale(1u64) }, 16u64)
-    if dirty || fresh { p.w.invalidate() }
-    if !(dirty || fresh || p.w.wants_frame() || p.sh.has_pending_submit()) { return }
-    let kind = p.w.step_host_with(s, mut p.sh, draw_settings)
-    if kind is .Idle && !p.sh.has_pending_submit() { return }
-    if s.headless {
-        present_check(mut s, mut p.sh, mut p.w, kind)
-    } else {
-        let _ = p.sh.present(mut p.w, kind, p.w.wants_frame())
-    }
-}
-
-/// Take the window's input. Returns false when the user closed it.
-fn PaneWindow.listen(mut p: PaneWindow, mut s: State, wait_ms: u64) -> bool needs { ui.WindowHost, Native } {
-    std.buf.fill(mut p.ev, no_event())
-    let recording = s.pane.recording
-    let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut p.ev, 0u64, 32u64)
-    if !p.sh.poll_inputs_with(wait_ms, mut ev, mut p.w, mut s, ui.OutlineText {}, draw_settings, on_msg) { return false }
-    for i in 0..32u64 {
-        let e = p.ev.get(i)
-        if e.kind == ui.engine.EV_FOCUS {
+/// Do what the user did in the window. Returns whether there was anything.
+fn poll_pane(mut s: State) -> bool needs { Native } {
+    let any = false
+    loop {
+        let event = text_from(8192u64) { mut out => Native.form_event(mut out) }
+        if event.len() == 0u64 { return any }
+        any = true
+        let parts = event.split("\t")
+        let value = if parts.len() > 1u64 { parts[1].clone() } else { "" }
+        if parts[0] == "look" {
+            // The user may come back from System Settings.
             refresh_pane(mut s)
-        } else if e.kind == ui.engine.EV_BLUR && s.pane.recording {
-            // The shortcut is off while recording, so do not wait for it out of sight.
-            update(mut s, .Pane(.StopRecording))
-            s.dirty = true
-        } else if recording && e.kind == ui.engine.EV_KEY && e.a != 27 && (e.mods & 16u32) == 0u32 {
-            // Backspace is no part of a shortcut, so it is free to take one away.
-            let clear = e.a == 127 && s.pane.record_for.len() > 0u64
-            update(mut s, .Pane(if clear { .ClearShortcut } else { .Recorded(chord_of(e.mods, e.a)) }))
+        } else if pane_event(s, parts[0], value) is .Some(msg) {
+            // A recording that ended already has nothing to stop, and must not clear what was said about it.
+            if (msg is .StopRecording | .LostKeyboard) && !s.pane.recording { continue }
+            update(mut s, .Pane(msg))
             s.dirty = true
         }
+        if s.pane.want_app {
+            s.pane.want_app = false
+            if !s.sandbox { Native.form_choose_app() }
+        }
+        if s.pane.importing.want_file {
+            s.pane.importing.want_file = false
+            if !s.sandbox { Native.form_choose_export() }
+        }
     }
-    true
 }
 
-/// Offer how long to keep copies, in a menu that macOS shows over the button. What is chosen arrives like
-/// any other menu row, in `poll_menus`.
-fn PaneWindow.offer_hours(p: PaneWindow, mut s: State) needs { Native } {
-    s.pane.offer_hours = false
+/// Read, import or undo, as the Search page asked. The user's files are read anew afterwards.
+fn poll_import(mut s: State) needs { std.sys.Fs, std.sys.Env, Native } {
     if s.sandbox { return }
-    let r = p.w.rect_of(keep_id()) ?? ui.Rect.zero()
-    let _ = Native.pop_up(keep_rows(), keep_row(s.prefs.clip_hours), r.x, r.y)
+    if !s.pane.importing.looked { look_back(mut s.pane.importing) }
+    if s.pane.importing.path.len() > 0u64 {
+        let bad = open_export(mut s.pane.importing)
+        pane_note(mut s, bad, bad.len() > 0u64)
+        s.dirty = true
+    }
+    if !s.pane.importing.want_run && !s.pane.importing.want_undo { return }
+    // An alias typed just before must be in the file, or the import would not know it.
+    save_changes(mut s)
+    if s.pane.importing.want_run { run_import(mut s.pane.importing) } else { run_undo(mut s.pane.importing) }
+    s.need_reload = true
+    s.dirty = true
 }
 
-/// Close the window and drop its icons.
-fn PaneWindow.finish(mut p: PaneWindow, mut s: State) needs { ui.WindowHost } {
-    s.pane_art.drop_all_but(mut p.sh, [])
-    s.pane_art = Shelf {}
-    s.pane = Pane { page: s.pane.page }
-    drop_empty_bindings(mut s)
-    p.sh.close()
+/// Close the window, and take what was typed in it last.
+fn close_pane(mut s: State) needs { Native } {
+    Native.form_close()
+    let _ = poll_pane(mut s)
+    leave_pane(mut s)
 }

@@ -11,34 +11,52 @@ const TITLE_X: f32 = 54.0
 const KEY_ROOM: f32 = 16.0 + 24.0 + 8.0 + MORE_W
 /// The most of a long text that the preview pane lays out.
 const PREVIEW_CHARS: u64 = 4000
+/// The most room for the word at the end of a row, and for one in the footer.
+const WORD_ROOM: f32 = 240.0
 
 fn main_id() -> ui.Id { ui.key("root").child("main") }
 fn search_id() -> ui.Id { main_id().child("header").child("search_row").child("search") }
 fn list_id() -> ui.Id { main_id().child("body").child("results") }
 /// The button at the end of the selected row `i`.
 fn more_id(i: u64) -> ui.Id { list_id().index(i).child("more") }
-fn footer_id() -> ui.Id { ui.key("root").child("chrome").child("footer") }
+/// The same for the selected result, which in a grid is a tile in its line.
+fn selected_more_id(s: State) -> ui.Id {
+    if !s.mode.is_grid() || s.sel >= s.results.len() { return more_id(s.sel) }
+    list_id().index(200000u64 + s.sel - s.results[s.sel].col).index(s.sel).child("foot").child("more")
+}
+fn footer_id() -> ui.Id { ui.key("root").child("chrome").child("foot").child("footer") }
 fn back_id() -> ui.Id { main_id().child("header").child("search_row").child("lead") }
-fn menu_id() -> ui.Id { ui.key("root").child("chrome").child("menu_row").child("menu") }
+fn menu_id() -> ui.Id { ui.key("root").child("chrome").child("menu_row").child("place").child("menu") }
+
+/// Whether what is searched for may be in a screenshot that is not read yet.
+fn still_reading(s: State) -> bool { s.mode is .Screenshots && s.look.unread > 0u64 && s.query.trim().len() > 0u64 }
 
 fn empty_title(s: State) -> str {
     if s.plugin_query.pending { return "Searching…" }
+    if still_reading(s) { return "Still reading your screenshots" }
     if s.query.trim().len() > 0u64 { return "No results" }
     match s.mode {
-        .Clipboard => if s.prefs.clipboard { "Nothing copied yet" } else { "Clipboard history is off" }
+        .Clipboard => if !s.prefs.clipboard { "Clipboard history is off" } else if s.paused { "Clipboard history is paused" } else { "Nothing copied yet" }
+        .Files => "No recent files"
+        .Screenshots => "No screenshots yet"
         .Snippets => "No snippets yet"
-        .All => "Nothing to show"
+        .All => if is_inside(s) { s.asking.name.clone() } else { "Nothing to show" }
     }
 }
 
 pub fn empty_subtitle(s: State) -> str {
     if s.plugin_query.pending { return "" }
+    if s.only.len() > 0u64 { return "Showing ${filter_name(s)} only. Press ⌘P to change that" }
     let q = s.query.trim()
+    if still_reading(s) && s.look.slow { return "macOS is getting ready to read them. The first time takes about a minute" }
+    if still_reading(s) { return "No match for “${head_of(q, 30u64)}” so far, ${s.look.unread} left. New ones appear here" }
     if q.len() > 0u64 { return "Nothing here matches “${head_of(q, 30u64)}”" }
     match s.mode {
-        .Clipboard => if s.prefs.clipboard { "Text you copy appears here. It is never saved to disk." } else { "Turn it on in Settings, ⌘," }
+        .Clipboard => if !s.prefs.clipboard { "Press ⌘, to turn it on in Settings" } else if s.paused { "Resume it from the icon in the menu bar" } else { "What you copy appears here. It is never saved to disk" }
+        .Files => "Type a name to look for older ones"
+        .Screenshots => "Press ⇧⌘4 to take one"
         .Snippets => "Add .md or .txt files to ~/.bloodcast/snippets"
-        .All => "Try an app name, 20% of 150, or 500 km to mi"
+        .All => if is_inside(s) { "Type what to put into this link, then press Return" } else { "Try an app name, 20% of 150, or 500 km to mi" }
     }
 }
 
@@ -61,7 +79,7 @@ fn return_key(mut v: ui.View<Msg>, s: State, icon_st: ui.StyleId) {
 
 /// An icon, or a gap of its size until it is ready.
 fn icon(mut v: ui.View<Msg>, s: State, key: str, spec: ArtSpec, st: ui.StyleId) {
-    v.image_styled(key, ui.Size { w: spec.size, h: spec.size }, s.art.find(spec), st)
+    v.image_styled(key, ui.Size { w: spec.size, h: if spec.tall > 0.0 { spec.tall } else { spec.size } }, s.art.find(spec), st)
 }
 
 /// `text` cut to one line of at most `room` points, with an ellipsis when it was cut.
@@ -76,29 +94,154 @@ fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
     head_of(text, lo)
 }
 
+/// `text` cut before its last `keep` bytes, which stay whole.
+fn fit_around(mut v: ui.View<Msg>, text: str, keep: u64, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let at = if text.len() > keep { text.floor_char_boundary(text.len() - keep) } else { text.len() }
+    let end = text[at..].clone()
+    let start = fit(mut v, text[0u64..at].clone(), font, room - v.measure_text(end, font))
+    "$start$end"
+}
+
+/// The name of a file, cut in its middle: names of screenshots and versions differ at the end.
+fn fit_name(mut v: ui.View<Msg>, name: str, font: ui.Font, room: f32) -> str { fit_around(mut v, name, 9u64, font, room) }
+
+/// The same for a path, whose last folder says the most.
+fn fit_path(mut v: ui.View<Msg>, path: str, font: ui.Font, room: f32) -> str {
+    let last = "/${file_name(path)}"
+    if v.measure_text(last, font) > room * 0.7 { fit_name(mut v, path, font, room) } else { fit_around(mut v, path, last.len(), font, room) }
+}
+
+fn fit_title(mut v: ui.View<Msg>, item: ResultItem, font: ui.Font, room: f32) -> str {
+    if item.kind is .File { fit_name(mut v, item.title, font, room) } else { fit(mut v, item.title, font, room) }
+}
+
+/// What stands before the key on the selected row, or at the end of another one. A folder or an app can have a
+/// long name, and the title needs its room.
+fn row_word(mut v: ui.View<Msg>, s: State, item: ResultItem, on: bool, font: ui.Font) -> str {
+    fit(mut v, if on { primary_label(s, item) } else { row_note(item) }, font, WORD_ROOM)
+}
+
+/// How much of a row's note shows while the highlight, with its own word and key, passes over it. Both are
+/// given by their middle.
+pub fn note_shown(light: f32, row: f32) -> f32 {
+    let apart = if light > row { light - row } else { row - light }
+    if apart <= 20.0 { 0.0 } else if apart >= 32.0 { 1.0 } else { (apart - 20.0) / 12.0 }
+}
+
+/// Words in a box of whole points, or what stands beside them would blur on a 1x display.
+fn words(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, st: ui.StyleId) {
+    v.row(key, ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(text, font)) }, h: .Hug }) { mut v => v.text("text", text, st) }
+}
+
+/// Whether the first letter of `text` belongs to a script that is written from right to left.
+pub fn is_rtl(text: str) -> bool {
+    for c in text.chars() {
+        if (c >= 0x590u32 && c <= 0x8FFu32) || (c >= 0xFB1Du32 && c <= 0xFDFFu32) || (c >= 0xFE70u32 && c <= 0xFEFEu32) { return true }
+        // Any other letter. Signs and spaces say nothing.
+        if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || (c >= 0xC0u32 && !(c >= 0x2000u32 && c <= 0x2BFFu32)) { return false }
+    }
+    false
+}
+
 /// The command that a row runs, when it is one of the user's own: a name does not tell what will run.
 pub fn shown_command(item: ResultItem) -> str {
     if item.action is .RunShell(sh) { if sh.users { return one_line(sh.command, 400u64) } }
     ""
 }
 
-/// What choosing something in a view does, said once above its list.
+/// What goes on in a view, beside the search field.
 pub fn view_hint(s: State) -> str {
-    if s.mode is .All { return "" }
     if s.mode is .Clipboard && s.paused { return "Paused" }
-    if s.results.len() == 0u64 { return "" }
-    if !s.can_paste { "Copies" } else if s.front_app.len() > 0u64 { "Pastes into ${s.front_app}" } else { "Pastes" }
+    if s.mode is .Screenshots && s.look.unread > 0u64 { return if s.look.slow { "Getting ready to read text" } else { "Reading text, ${s.look.unread} left" } }
+    ""
 }
 
-/// The line under the preview.
-pub fn facts(s: State) -> str {
-    let .Some(item) = s.results.get_view(s.sel) else { return "" }
+/// What VoiceOver says when the selection moves: the keyboard stays in the search field, which knows nothing of the
+/// list. A message in the footer goes first. Empty while there is nothing to tell.
+pub fn spoken(s: State) -> str {
+    let now = spoken_selection(s)
+    if s.menu.open || s.status.len() == 0u64 { now } else if now.len() == 0u64 { s.status.clone() } else { "${s.status}. $now" }
+}
+
+priv fn transform_heading(stage: TextStage) -> str {
+    match stage {
+        .Review => "Selected text"
+        .Working => "Processing selection…"
+        _ => "Result"
+    }
+}
+
+priv fn spoken_selection(s: State) -> str {
+    if !(s.transform.stage is .Idle) {
+        let heading = transform_heading(s.transform.stage)
+        return if s.transform.text.len() == 0u64 { heading } else { "$heading. ${s.transform.text}" }
+    }
+    if s.menu.open {
+        return if s.menu.sel < s.menu.items.len() { "${s.menu.items[s.menu.sel].label}, ${s.menu.sel + 1u64} of ${s.menu.items.len()}, ${s.menu.title}" } else { s.menu.title.clone() }
+    }
+    if s.results.get_view(s.sel) is .Some(item) {
+        let kind = if item.kind is .Calculator { "answer" } else { row_note(item) }
+        let about = if kind.len() > 0u64 { ", $kind" } else { "" }
+        return "${item.title}$about, ${s.sel + 1u64} of ${s.results.len()}, ${primary_label(s, item)}"
+    }
+    if s.look.waiting { return "" }
+    "${empty_title(s)}. ${empty_subtitle(s)}"
+}
+
+/// The keys that do something now, and what, for the footer.
+pub fn key_hints(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.results.get_view(s.sel) is .Some(item) {
+        if !(s.mode is .All) {
+            out.push(("↩", primary_label(s, item)))
+            let second = second_label(s, item)
+            if second.len() > 0u64 { out.push(("⌘↩", second)) }
+        }
+        out.push(("⌘K", "Actions"))
+        if item.kind is .File { out.push(("⌘Y", "Quick Look")) }
+    }
+    if s.mode is .All { out.push(("⇥", "Views")) }
+    out
+}
+
+/// What there is to know about the selected clip, snippet or file, for the pane beside the list.
+pub fn facts(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(item) = s.results.get_view(s.sel) else { return out }
     match item.kind {
         .Clipboard => {
             let c = s.clipboard[item.source]
-            "${clip_origin(c, s.now)}    ${text_size(c.text)}"
+            if c.from.len() > 0u64 { out.push(("From", c.from.clone())) }
+            let kind = clip_kind(c)
+            if kind == "image" {
+                out.push(("Dimensions", "${c.image.w} × ${c.image.h}"))
+                out.push(("Size", byte_size(c.image.bytes)))
+            } else {
+                if kind != "text" { out.push(("Kind", if kind == "link" { "Link" } else { "Color" })) }
+                if kind == "text" { push_counts(mut out, c.text) }
+            }
+            out.push(("Copied", ago(s.now, c.at)))
         }
-        .Snippet => text_size(s.snippets[item.source].body)
+        .Snippet => push_counts(mut out, s.snippets[item.source].body),
+        .File => for f in s.look.facts { out.push((f.0.clone(), f.1.clone())) }
+        _ => {}
+    }
+    out
+}
+
+priv fn push_counts(mut out: Vec<(str, str)>, text: str) {
+    let (chars, words) = text_counts(text)
+    out.push(("Characters", "$chars"))
+    if words > 1u64 { out.push(("Words", "$words")) }
+}
+
+/// What stands at the end of a row that is not selected: what tells it from others of its name, or else what kind
+/// of thing it is where the section does not say.
+pub fn row_note(item: ResultItem) -> str {
+    if shows_note(item) { return item.note.clone() }
+    match item.section {
+        "Results" | "Suggestions" | "Favorites" | "Did you mean" => kind_name(item)
         _ => ""
     }
 }
@@ -106,6 +249,34 @@ pub fn facts(s: State) -> str {
 /// Whether a row needs its note: a section named after it says the same.
 priv fn shows_note(item: ResultItem) -> bool {
     item.note.len() > 0u64 && !(item.kind is .Snippet && item.section == "Snippets") && !(item.kind is .Setting && item.section == "System Settings")
+}
+
+/// The ground under controls, which swallows the clicks that miss them. For VoiceOver it is no button.
+fn miss(mut v: ui.View<Msg>) {
+    v.rect("miss", ui.Box { w: .Fill, h: .Fill })
+    v.on_click(.Miss)
+    v.decorative()
+}
+
+/// How far number `n` of something counted has come in, while `at` is on its way there.
+fn arrived(at: f32, n: u64) -> f32 {
+    let p = 1.0 - (n.to_f32() - at)
+    if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+}
+
+/// A shortcut as small keys, one for each sign.
+fn keycaps(mut v: ui.View<Msg>, key: str, keys: str, cap: ui.StyleId, ink: ui.StyleId) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+        let i: u64 = 0
+        for ch in keys.chars() {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: cap }) { mut v =>
+                let sign = ""
+                std.text.push_scalar(mut sign, ch)
+                v.text("ch", sign, ink)
+            }
+            i += 1
+        }
+    }
 }
 
 priv fn cap_width(mut v: ui.View<Msg>, key: str, font: ui.Font) -> f32 {
@@ -143,17 +314,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     // Alphas blend in linear light over a transparent layer, so faint washes need tiny values.
     let ink = white(1.0)
     let ink_title = white(0.72)
-    let ink_soft = white(0.36)
-    let ink_quiet = white(0.16)
-    let ink_hint = white(0.09)
-    let red = ui.Color.srgb(255u8, 105u8, 97u8, 1.0)
+    let ink_soft = white(if s.more_contrast { 0.72 } else { 0.36 })
+    let ink_quiet = white(if s.more_contrast { 0.42 } else { 0.16 })
+    let ink_hint = white(if s.more_contrast { 0.36 } else { 0.09 })
+    let red = ui.Color.from_rgb(INK_DANGER, 1.0)
     let sel_fill = wash(0.034)
     let clear = ui.Color.clear()
     let menu = s.menu.open
+    // How far what was opened last has come in, from 0 to 1. It counts up, as a spring can only start at rest.
+    let view_in = arrived(v.spring("views_${s.shows}", s.views.to_f32(), ui.motion.SWIFT), s.views)
+    let menu_in = arrived(v.spring("menus_${s.shows}", s.menus.to_f32(), ui.motion.SWIFT), s.menus)
 
     // The panel scrim over the native glass: dark, translucent, rounded by the window layer.
     // With native controls the scrim is a native layer too, below their glass.
-    let scrim = if s.native_glass { clear } else { ui.Color.srgb(14u8, 11u8, 11u8, SCRIM_ALPHA) }
+    let scrim = if s.native_glass { clear } else { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) }
     let root_st = v.style(ui.Style { bg: .Some(scrim) })
     let field_st = v.style(ui.Style {
         bg: .Some(clear)
@@ -165,18 +339,16 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         font: ui.Font.sized(20.0, ui.FACE_REGULAR)
     })
     let field_spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, font: .Some(ui.Font.sized(20.0, ui.FACE_REGULAR)), style: field_st }
-    let lead_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(if s.mode is .All { clear } else { white(0.012) }), radius: 7.0, corners: .Squircle })
     let quiet_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
     let word_font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let quiet_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet) })
     let word_st = v.style(ui.Style { font: word_font, color: .Some(ink_title) })
-    let hint_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft) })
     let badge_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
     let badge_st = v.style(ui.Style { font: badge_font, color: .Some(white(0.58)) })
     let badge_on_st = v.style(ui.Style { font: badge_font, color: .Some(ink) })
     let badge_bg = v.style(ui.Style { bg: .Some(wash(0.095)), radius: 5.0, corners: .Squircle })
     let badge_on_bg = v.style(ui.Style { bg: .Some(wash(0.21)), radius: 5.0, corners: .Squircle })
-    let cap_st = v.style(ui.Style { bg: .Some(wash(0.075)), border: .Some(white(0.035)), border_w: 0.5, radius: 5.0, corners: .Squircle })
+    let shortcut_st = v.style(ui.Style { bg: .Some(wash(0.075)), border: .Some(white(0.035)), border_w: 0.5, radius: 5.0, corners: .Squircle })
     let command_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft), pad: ui.Insets { left: 4.0 } })
     // Behind an open menu everything but the row it is about steps back.
     let faded: f32 = if menu { 0.45 } else { 1.0 }
@@ -184,23 +356,31 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let section_st = v.style(ui.Style { font: section_font, color: .Some(ink_quiet), opacity: faded })
     let row = ui.Style { radius: 10.0, corners: .Squircle, clip_children: true }
     // It does not cut its children to its corners, or a click in one would miss the button and open the row.
-    let row_sel_st = v.style(ui.Style { bg: .Some(sel_fill), hover_bg: .Some(sel_fill), pad: ui.Insets { left: 8.0 }, clip_children: false, ..row })
-    let more_lit = menu || v.is_hovered(more_id(s.sel))
-    let more_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear) })
+    let row_sel_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pad: ui.Insets { left: 8.0 }, clip_children: false, ..row })
+    let more_lit = menu || v.is_hovered(selected_more_id(s))
     let more_face_st = v.style(ui.Style { bg: .Some(if more_lit { wash(0.110) } else { wash(0.045) }), radius: 6.5, corners: .Squircle })
     // The selection follows the pointer, so no other row needs a light of its own under it.
     let row_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pad: ui.Insets { left: 8.0, right: 11.0 }, opacity: faded, ..row })
     let title_font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
     let title_sel_st = v.style(ui.Style { font: title_font, color: .Some(ink) })
     let title_st = v.style(ui.Style { font: title_font, color: .Some(ink_title) })
-    let answer_font = ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+    let answer_font = ui.Font.sized(28.0, ui.FACE_SEMIBOLD)
     let answer_st = v.style(ui.Style { font: answer_font, color: .Some(ink) })
     let empty_title_st = v.style(ui.Style { font: ui.Font.aligned(17.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center), color: .Some(ink) })
     let empty_sub_st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, ui.TextAlign.Center), color: .Some(ink_quiet) })
     let sheet_st = v.style(ui.Style { bg: .Some(wash(0.018)), radius: FLOAT_RADIUS, corners: .Squircle })
     let body_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink_title) })
+    let body_rtl_st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, ui.TextAlign.Right), color: .Some(ink_title) })
+    let fact_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft) })
     let dot_st = v.style(ui.Style { bg: .Some(white(0.45)), radius: 1.5 })
     let plain = ui.StyleId.none()
+    let glide_st = v.style(ui.Style { bg: .Some(sel_fill), radius: 10.0, corners: .Squircle })
+    let menu_glide_st = v.style(ui.Style { bg: .Some(white(0.014)), radius: 10.0, corners: .Squircle, overlay: true, blocks_input: false })
+    let cap_st = v.style(ui.Style { bg: .Some(white(0.007)), radius: 5.0, corners: .Squircle })
+    let cap_ink = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, ui.TextAlign.Center), color: .Some(ink_soft) })
+    let sum_font = ui.Font.sized(12.0, ui.FACE_REGULAR)
+    let sum_st = v.style(ui.Style { font: sum_font, color: .Some(ink_soft) })
+    let view_st = v.style(ui.Style { opacity: view_in })
 
     // Without native glass the controls fall back to Blood's own lit pill.
     // Control labels go on the overlay layer, above the native glass.
@@ -208,7 +388,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         overlay: true
         blocks_input: false
         frost: 0.92
-        bg: .Some(ui.Color.srgb(18u8, 18u8, 22u8, 0.46))
+        // Nearly solid, or the row behind it shows between its words.
+        bg: .Some(ui.Color.srgb(24u8, 24u8, 28u8, 0.94))
         glass: .Pill
         glass_rim: .Some(ui.GlassRim { width: 0.75, glow_spread: 10.0, glow: 0.06, sheen: 0.7, corner: 0.3, wash: 0.03 })
         border: .Some(white(0.08))
@@ -219,18 +400,28 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     } }
     // Icons on native glass go on the overlay layer with the labels.
     let over_st = v.style(ui.Style { overlay: true, blocks_input: false })
-    let facts_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet), overlay: true, blocks_input: false })
+    let hint_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft) })
+    let view_on_st = v.style(ui.Style { bg: .Some(wash(0.060)), radius: 7.0, corners: .Squircle })
+    // The words of a button that shows an icon: for VoiceOver, not for the eye.
+    let unseen = ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
+    let unseen_st = v.style(unseen)
+    // The button has the pointer, not what it lies on, so the light under the pointer is its own.
+    let press_st = v.style(ui.Style { hover_bg: .Some(wash(0.024)), pressed_bg: .Some(wash(0.060)), radius: 7.0, corners: .Squircle, ..unseen })
+    let filter_st = v.style(ui.Style { bg: .Some(wash(0.024)), hover_bg: .Some(wash(0.060)), radius: 7.0, corners: .Squircle, pad: ui.Insets.xy(9.0, 0.0) })
+    let tile_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), radius: 12.0, corners: .Squircle, opacity: faded })
+    let tile_sel_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), radius: 12.0, corners: .Squircle })
+    let tile_glide_st = v.style(ui.Style { bg: .Some(wash(0.050)), radius: 12.0, corners: .Squircle })
     let pill_st = v.style(ui.Style { radius: FLOAT_RADIUS, pad: ui.Insets.xy(12.0, 0.0), ..glass_base })
     let button_pill_st = v.style(ui.Style { radius: FLOAT_RADIUS, pad: ui.Insets.xy(12.0, 0.0), hover_bg: .Some(white(0.020)), ..glass_base })
     let say_st = v.style(ui.Style { font: word_font, color: .Some(if s.status_bad { red } else { ink_title }) })
 
-    let menu_st = v.style(ui.Style { radius: FLOAT_RADIUS, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), ..glass_base })
+    let menu_st = v.style(ui.Style { radius: FLOAT_RADIUS, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), opacity: menu_in, ..glass_base })
     let menu_title_st = v.style(ui.Style { font: section_font, color: .Some(ink_soft) })
     let menu_row_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), radius: 10.0, corners: .Squircle, pad: ui.Insets { left: 10.0, right: 10.0 } })
-    let menu_sel_st = v.style(ui.Style { bg: .Some(white(0.014)), hover_bg: .Some(white(0.014)), radius: 10.0, corners: .Squircle, pad: ui.Insets { left: 10.0, right: 4.0 } })
+    let menu_sel_st = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), radius: 10.0, corners: .Squircle, pad: ui.Insets { left: 10.0, right: 4.0 } })
     let menu_text_st = v.style(ui.Style { font: title_font, color: .Some(ink) })
-    let menu_hint_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft) })
     let menu_red_st = v.style(ui.Style { font: title_font, color: .Some(red) })
+    let menu_red_lit_st = v.style(ui.Style { font: title_font, color: .Some(ui.Color.from_rgb(INK_DANGER_LIT, 1.0)) })
     let menu_line_st = v.style(ui.Style { bg: .Some(white(0.020)) })
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
@@ -246,17 +437,19 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, .Reload)
         v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings)
         v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .OpenActions)
+        v.key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, .Peek)
+        v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods { cmd: true }, .OpenFilter)
         v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, .ToggleFavorite)
         for n in 0..9u64 { v.key(ui.KeyIn.Char { ch: 49u32 + n.to_u32() }, ui.Mods { cmd: true }, .Activate(n)) }
 
         v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.col("header", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 20.0, right: 20.0, top: 4.0, bottom: 4.0 } }) { mut v =>
                 v.row("search_row", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H - 8.0 }, align: .Center, gap: 10.0 }) { mut v =>
-                    v.row("lead", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: lead_st }) { mut v =>
-                        if s.mode != .All { v.on_click(.Back) }
-                        icon(mut v, s, "ic", lead_art(s.mode), plain)
+                    v.stack("lead", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+                        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, s, "ic", lead_art(is_inside(s)), plain) }
+                        if is_inside(s) { v.button_box("press", "Back", .Fill, .Fill, press_st, .Back) }
                     }
-                    v.field("search", if s.transform.stage is .Idle { s.mode.hint() } else { "Search again…" }, s.query, field_spec, |move t| .SetQuery(move t))
+                    v.field("search", if s.transform.stage is .Idle { field_hint(s) } else { "Search again…" }, s.query, field_spec, |move t| .SetQuery(move t))
                     v.on_key(ui.KeyIn.Down, ui.Mods {}, .Move(1))
                     v.on_key(ui.KeyIn.Up, ui.Mods {}, .Move(-1))
                     v.on_key(ui.KeyIn.Enter, ui.Mods {}, .ActivateSelected)
@@ -265,38 +458,96 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.on_key(ui.KeyIn.Tab, ui.Mods {}, .CycleMode(false))
                     v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .CycleMode(true))
                     // Deleting what is not there steps out of a view.
-                    if s.mode != .All && s.query.len() == 0u64 { v.on_key(ui.KeyIn.Backspace, ui.Mods {}, .Back) }
+                    if is_inside(s) && s.query.len() == 0u64 { v.on_key(ui.KeyIn.Backspace, ui.Mods {}, .Back) }
+                    // In lines of pictures the arrows go sideways too.
+                    if s.mode.is_grid() {
+                        v.on_key(ui.KeyIn.Left, ui.Mods {}, .Side(-1))
+                        v.on_key(ui.KeyIn.Right, ui.Mods {}, .Side(1))
+                    }
                     let hint = view_hint(s)
                     if hint.len() > 0u64 { v.text("hint", hint, quiet_st) }
+                    if filters(s.mode).len() > 0u64 {
+                        v.row("filter", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, gap: 6.0, style: filter_st }) { mut v =>
+                            v.on_click(.OpenFilter)
+                            v.describe(0u8, "Filter: ${filter_name(s)}")
+                            words(mut v, "words", filter_name(s), word_font, word_st)
+                            icon(mut v, s, "ic", filter_art(), plain)
+                        }
+                    }
+                    // Every view, one click or some Tabs away. The one that is open is lit.
+                    v.row("views", ui.Box { w: .Fixed { pt: VIEWS_W }, h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+                        for i in 0..MODES.len() {
+                            let m = MODES[i]
+                            v.stack_ix(i, ui.Box { w: .Fixed { pt: VIEW_W }, h: .Fixed { pt: 26.0 }, style: if m == s.mode { view_on_st } else { plain } }) { mut v =>
+                                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, s, "ic", view_art(m, m == s.mode), plain) }
+                                v.button_box("press", m.title(), .Fill, .Fill, if m == s.mode { unseen_st } else { press_st }, .SetMode(m))
+                                if m == s.mode { v.describe(ui.SELECTED, "") }
+                            }
+                        }
+                    }
                 }
             }
             if !(s.transform.stage is .Idle) {
                 v.col("transform", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 32.0, right: 32.0, top: 14.0, bottom: FOOTER_H }, gap: 12.0 }) { mut v =>
-                    let title = match s.transform.stage {
-                        .Review => "Selected text"
-                        .Working => "Processing selection…"
-                        _ => "Result"
-                    }
-                    v.text("section", title, quiet_st)
+                    v.text("section", transform_heading(s.transform.stage), quiet_st)
                     v.scroll("answer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                        v.text("text", s.transform.text, body_st)
+                        if is_rtl(s.transform.text) { v.text_box("text", s.transform.text, .Fill, .Hug, body_rtl_st) } else { v.text("text", s.transform.text, body_st) }
                     }
                 }
+            } else if s.results.len() == 0u64 && s.look.waiting && !s.plugin_query.pending {
+                // Spotlight answers in a moment. Words that flash by would only be in the way.
+                v.spacer("wait", .Fill, .Fill)
             } else if s.results.len() == 0u64 {
-                v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets { left: 24.0, right: 24.0, bottom: FOOTER_H } }) { mut v =>
+                v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0, pad: ui.Insets { left: 24.0, right: 24.0, bottom: FOOTER_H }, style: view_st }) { mut v =>
                     icon(mut v, s, "empty_ic", empty_art(s.mode), plain)
-                    v.text("empty_title", empty_title(s), empty_title_st)
+                    v.text("empty_title", fit(mut v, empty_title(s), ui.Font.sized(17.0, ui.FACE_SEMIBOLD), WIN_W - 80.0), empty_title_st)
                     v.text("empty_sub", empty_subtitle(s), empty_sub_st)
                 }
             } else {
                 let split = s.mode.has_preview()
+                let grid = s.mode.is_grid()
                 let list_w = if split { NARROW_W } else { WIN_W }
                 // From the start of the title to the end of the row.
                 let room = list_w - TITLE_X - EDGE
-                v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: view_st }) { mut v =>
                     v.scroll("results", ui.Box { w: .Fixed { pt: list_w }, h: .Fill, pad: ui.Insets.xy(EDGE, 0.0), gap: 0.0 }) { mut v =>
                         // Only rows near the viewport are declared; spacers stand in for the rest.
                         let span = drawn_rows(s)
+                        // One highlight under the rows, with the keys on it. It takes no room and no clicks.
+                        let sel_word = if split || menu { "" } else if s.results.get_view(s.sel) is .Some(it) { row_word(mut v, s, it, true, word_font) } else { "" }
+                        let sel_h = cell_height(s, s.sel) - ROW_GAP
+                        let sel_y = v.spring("glide_${s.shows}_${s.rows}", item_top(s, s.sel) + section_height(s, s.sel), ui.motion.LEAD)
+                        v.col("glide", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+                            v.spacer("drop", .Fill, .Fixed { pt: sel_y })
+                            if grid {
+                                let sel_x = v.spring("slide_${s.shows}_${s.rows}", tile_x(s.results[s.sel].col) - EDGE, ui.motion.LEAD)
+                                v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: sel_h } }) { mut v =>
+                                    v.spacer("left", .Fixed { pt: sel_x }, .Fixed { pt: 1.0 })
+                                    v.col("light", ui.Box { w: .Fixed { pt: TILE_W }, h: .Fill, justify: .End, style: tile_glide_st }) { mut v =>
+                                        v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: TILE_FOOT_H }, align: .Center }) { mut v =>
+                                            v.space()
+                                            if !menu { return_key(mut v, s, plain) }
+                                            v.row("more", ui.Box { w: .Fixed { pt: 8.0 + MORE_W }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                                                v.row("face", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: more_face_st }) { mut v => icon(mut v, s, "ic", more_art(), plain) }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else { v.row("light", ui.Box { w: .Fill, h: .Fixed { pt: sel_h }, align: .Center, style: glide_st }) { mut v =>
+                                v.space()
+                                // What Return does, the key and the button are one thing, and move as one.
+                                if sel_word.len() > 0u64 { v.text("word", sel_word, word_st) }
+                                if !menu {
+                                    v.spacer("gap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+                                    return_key(mut v, s, plain)
+                                }
+                                v.row("more", ui.Box { w: .Fixed { pt: 8.0 + MORE_W }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                                    v.row("face", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: more_face_st }) { mut v =>
+                                        icon(mut v, s, "ic", more_art(), plain)
+                                    }
+                                }
+                            } }
+                        }
                         let above: f32 = 0.0
                         let below: f32 = 0.0
                         let opened = false
@@ -315,15 +566,40 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                 v.spacer("above", .Fill, .Fixed { pt: above })
                                 opened = true
                             }
+                            let top = above
+                            above += head + tall
                             let item = s.results[i]
                             let on = i == s.sel
                             if head > 0.0 {
                                 v.row_ix(100000u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: head }, align: .End, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
                                     v.text("label", fit(mut v, item.section, section_font, list_w - 60.0), section_st)
+                                    v.describe_heading()
                                 }
+                            }
+                            if grid {
+                                if item.col > 0u64 { continue }
+                                v.row_ix(200000u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: TILE_H - ROW_GAP }, gap: TILE_GAP }) { mut v =>
+                                    for k in i..i + TILES {
+                                        if k >= s.results.len() || (k > i && s.results[k].col == 0u64) { break }
+                                        let tile = s.results[k]
+                                        v.col_ix(k, ui.Box { w: .Fixed { pt: TILE_W }, h: .Fill, style: if k == s.sel { tile_sel_st } else { tile_st } }) { mut v =>
+                                            v.on_click(.Activate(k))
+                                            if k == s.sel { v.describe(ui.SELECTED, "") }
+                                            v.row("pic", ui.Box { w: .Fill, h: .Fixed { pt: TILE_PAD + TILE_PIC_H }, align: .End, justify: .Center }) { mut v => icon(mut v, s, "ic", if s.art.lacks(tile_art(tile)) { large_art(tile) } else { tile_art(tile) }, plain) }
+                                            v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: TILE_FOOT_H }, align: .Center, pad: ui.Insets { left: 10.0 } }) { mut v =>
+                                                v.text("title", fit_name(mut v, tile.title, title_font, TILE_W - 20.0 - KEY_ROOM), if k == s.sel { title_sel_st } else { title_st })
+                                                v.space()
+                                                if k == s.sel { v.button_box("more", "Actions", .Fixed { pt: MORE_W }, .Fill, unseen_st, .OpenActions) }
+                                            }
+                                        }
+                                    }
+                                }
+                                v.spacer("gap_$i", .Fill, .Fixed { pt: ROW_GAP })
+                                continue
                             }
                             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: tall - ROW_GAP }, align: .Center, gap: 8.0, style: if on { row_sel_st } else { row_st } }) { mut v =>
                                 v.on_click(.Activate(i))
+                                if on { v.describe(ui.SELECTED, "") }
                                 let color: Option<u32> = if item.kind is .Clipboard { hex_color(item.title) } else { .None }
                                 v.stack("icon", ui.Box { w: .Fixed { pt: ROW_ICON }, h: .Fill }) { mut v =>
                                     v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -341,70 +617,77 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                 }
                                 if split {
                                     // Every title leaves room for the key, or it would jump when the key arrives.
-                                    v.text("title", fit(mut v, item.title, title_font, room - KEY_ROOM), if on { title_sel_st } else { title_st })
+                                    v.text("title", fit_title(mut v, item, title_font, room - KEY_ROOM), if on { title_sel_st } else { title_st })
                                     v.space()
                                 } else {
                                     let slots = row_decorations(s, item.key)
                                     let badge = fit(mut v, slots.after_title_badge, badge_font, 90.0)
-                                    let primary = primary_label(s, item)
-                                    let note = if (!on || item.kind is .Calculator) && shows_note(item) && !menu { item.note.clone() } else { "" }
-                                    let action_w = std.f32.ceil(v.measure_text(primary, word_font))
-                                    let tail: f32 = 0.0
+                                    let badge_w = if badge.len() > 0u64 { std.f32.ceil(v.measure_text(badge, badge_font)) + 20.0 } else { 0.0 }
+                                    let caps_w: f32 = 0.0
                                     for key in slots.trailing_keycaps {
-                                        tail += cap_width(mut v, key, word_font) + if tail == 0.0 { 8.0 } else { 3.0 }
+                                        caps_w += cap_width(mut v, key, word_font) + if caps_w == 0.0 { 8.0 } else { 3.0 }
                                     }
-                                    let hint = if badge.len() > 0u64 { std.f32.ceil(v.measure_text(badge, badge_font)) + 20.0 } else { 0.0 }
-                                    let left = room - KEY_ROOM - action_w - tail - hint - 16.0
-                                    let command = if on || badge.len() > 0u64 { shown_command(item) } else { "" }
+                                    let word = if !on && slots.status_index is .Some(_) { "" } else { row_word(mut v, s, item, on, word_font) }
+                                    let note = if on && item.kind is .Calculator { row_word(mut v, s, item, false, quiet_font) } else { "" }
+                                    let detail_w = if note.len() > 0u64 { v.measure_text(note, quiet_font) + 8.0 } else { 0.0 }
+                                    // Reserve the same space before and after selection, even for the command preview.
+                                    let decorated = badge_w > 0.0 || caps_w > 0.0
+                                    let action = if !on && decorated { row_word(mut v, s, item, true, word_font) } else { word }
+                                    let action_w = std.f32.ceil(v.measure_text(action, word_font))
+                                    let left = room - KEY_ROOM - action_w - 16.0 - badge_w - caps_w - detail_w
+                                    let command = if on || decorated { shown_command(item) } else { "" }
                                     if item.kind is .Calculator {
-                                        v.text("title", fit(mut v, item.title, answer_font, left), answer_st)
+                                        v.col("sum", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                                            v.text("asked", fit(mut v, s.query.trim(), sum_font, left), sum_st)
+                                            v.text("title", fit(mut v, item.title, answer_font, left), answer_st)
+                                        }
                                     } else {
-                                        let title = fit(mut v, item.title, title_font, if command.len() > 0u64 { left / 2.0 } else { left })
+                                        let title = fit_title(mut v, item, title_font, if command.len() > 0u64 { left / 2.0 } else { left })
                                         v.text("title", title, if on { title_sel_st } else { title_st })
                                         if badge.len() > 0u64 {
-                                            v.row("alias", ui.Box { w: .Fixed { pt: hint - 8.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: if on { badge_on_bg } else { badge_bg } }) { mut v =>
+                                            v.row("alias", ui.Box { w: .Fixed { pt: badge_w - 8.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: if on { badge_on_bg } else { badge_bg } }) { mut v =>
                                                 v.text("label", badge, if on { badge_on_st } else { badge_st })
                                             }
                                         }
                                         let rest = left - v.measure_text(title, title_font)
                                         if on && command.len() > 0u64 {
                                             v.text("command", fit(mut v, command, quiet_font, rest - 12.0), command_st)
-                                        } else if note.len() == 0u64 && rest > 0.0 && slots.status_index is .Some(at) {
+                                        } else if rest > 0.0 && slots.status_index is .Some(at) {
                                             draw_status(mut v, s.accessories[at].items, rest, quiet_font, hint_st)
                                         }
                                     }
                                     v.space()
-                                    if note.len() > 0u64 {
-                                        let spare = left - v.measure_text(item.title, if item.kind is .Calculator { answer_font } else { title_font }) - 8.0
-                                        if spare > 16.0 { v.text("note", fit(mut v, note, quiet_font, spare), quiet_st) }
+                                    if !on && !menu && word.len() > 0u64 {
+                                        let clear_of = note_shown(sel_y + sel_h / 2.0, top + head + (tall - ROW_GAP) / 2.0)
+                                        let spare = if decorated { left - v.measure_text(item.title, title_font) - 8.0 } else { WORD_ROOM }
+                                        if spare > 16.0 {
+                                            v.text("note", fit(mut v, word, quiet_font, spare), if clear_of < 1.0 { v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet), opacity: clear_of }) } else { quiet_st })
+                                        }
                                     }
+                                    if !menu && note.len() > 0u64 { v.text("note", note, quiet_st) }
                                     if slots.trailing_keycaps.len() > 0u64 {
                                         v.row("shortcut", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 3.0 }) { mut v =>
                                             for k in 0..slots.trailing_keycaps.len() {
                                                 let width = cap_width(mut v, slots.trailing_keycaps[k], word_font)
-                                                v.row_ix(k, ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, justify: .Center, style: cap_st }) { mut v =>
+                                                v.row_ix(k, ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, justify: .Center, style: shortcut_st }) { mut v =>
                                                     v.text("key", slots.trailing_keycaps[k], word_st)
                                                 }
                                             }
                                         }
                                     }
-                                    if on && !menu {
-                                        v.text_box("word", primary, .Fixed { pt: action_w }, .Hug, word_st)
-                                    } else if slots.trailing_keycaps.len() > 0u64 {
-                                        // Unselected rows already have 11 points of trailing padding.
+                                    // The highlight carries the action and key over this space.
+                                    if on && !menu && word.len() > 0u64 {
+                                        v.spacer("word", .Fixed { pt: action_w }, .Fixed { pt: 1.0 })
+                                    } else if caps_w > 0.0 {
                                         let reserve = action_w + 8.0 + 24.0 + if on { 0.0 } else { MORE_W + 8.0 - 11.0 }
-                                        v.spacer("action_room", .Fixed { pt: reserve }, .Fill)
+                                        v.spacer("action_room", .Fixed { pt: reserve }, .Fixed { pt: 1.0 })
                                     }
                                 }
-                                if on && !menu { return_key(mut v, s, plain) }
                                 if on {
-                                    v.row("more", ui.Box { w: .Fixed { pt: MORE_W }, h: .Fill, align: .Center, justify: .Center, style: more_st }) { mut v =>
-                                        // The whole end of the row is the button, not only what looks like one.
-                                        v.on_click(.OpenActions)
-                                        v.row("face", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: more_face_st }) { mut v =>
-                                            icon(mut v, s, "ic", more_art(), plain)
-                                        }
-                                    }
+                                    // Under the key that the highlight carries, and the button after it.
+                                    if !menu { v.spacer("key", .Fixed { pt: 24.0 }, .Fixed { pt: 22.0 }) }
+                                    // The whole end of the row is the button, not only what looks like one.
+                                    v.button_box("more", "Actions", .Fixed { pt: MORE_W }, .Fill, unseen_st, .OpenActions)
                                 }
                             }
                             v.spacer("gap_$i", .Fill, .Fixed { pt: ROW_GAP })
@@ -415,13 +698,35 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     if split && s.results.get_view(s.sel) is .Some(item) {
                         v.col("side", ui.Box { w: .Fill, h: .Fixed { pt: LIST_H - FOOTER_H }, pad: ui.Insets { right: EDGE } }) { mut v =>
                             v.col_ix(item.source, ui.Box { w: .Fill, h: .Fill, style: sheet_st }) { mut v =>
-                                let text = if item.kind is .Clipboard { s.clipboard[item.source].text } else { s.snippets[item.source].body }
-                                v.scroll("text", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
-                                    if hex_color(text) is .Some(rgb) {
-                                        v.rect("swatch", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), radius: 10.0, corners: .Squircle }) })
-                                        v.spacer("swatch_gap", .Fill, .Fixed { pt: 14.0 })
+                                let clip = item.kind is .Clipboard
+                                let picture = clip && s.clipboard[item.source].image.id != 0u64
+                                if item.kind is .File || picture {
+                                    v.col("look", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 18.0, right: 18.0, top: 14.0, bottom: 14.0 } }) { mut v =>
+                                        // The file's icon stands in for a picture that is being made, or that there is none of.
+                                        let drawn = s.art.find(look_art(s, item))
+                                        if drawn == ui.ImageId.none() && item.kind is .File { icon(mut v, s, "large", large_art(item), plain) } else { icon(mut v, s, "picture", look_art(s, item), plain) }
                                     }
-                                    v.text("words", head_of(text, PREVIEW_CHARS), body_st)
+                                } else {
+                                    // A copy can be long, and this is done for every frame.
+                                    let text = if clip { head_of(s.clipboard[item.source].text, PREVIEW_CHARS) } else { head_of(s.snippets[item.source].body, PREVIEW_CHARS) }
+                                    v.scroll("text", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
+                                        if hex_color(text) is .Some(rgb) {
+                                            v.rect("swatch", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), border: .Some(white(0.10)), border_w: 1.0, radius: 10.0, corners: .Squircle }) })
+                                            v.spacer("swatch_gap", .Fill, .Fixed { pt: 14.0 })
+                                        }
+                                        if is_rtl(text) { v.text_box("words", text, .Fill, .Hug, body_rtl_st) } else { v.text("words", text, body_st) }
+                                    }
+                                }
+                                v.col("facts", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 18.0, right: 18.0, bottom: 10.0 } }) { mut v =>
+                                    let known = facts(s)
+                                    for i in 0..known.len() {
+                                        v.rect("line_$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: menu_line_st })
+                                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, align: .Center }) { mut v =>
+                                            v.text("name", known[i].0, quiet_st)
+                                            v.space()
+                                            v.text("value", if known[i].0 == "Where" { fit_path(mut v, known[i].1, quiet_font, 290.0) } else { fit(mut v, known[i].1, quiet_font, 290.0) }, fact_st)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -430,83 +735,116 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
 
+        // While a menu is open, a click anywhere else only closes it.
+        if menu { v.button_box("close", "Close Menu", .Fill, .Fill, unseen_st, .CloseMenu) }
         // A menu stands at its row; the footer's controls stand at the bottom.
-        let at = if menu { ui.Insets { left: s.menu.x, top: s.menu.y } } else { ui.Insets.zero() }
+        let at = if menu { ui.Insets { left: s.menu.x, top: s.menu.y - 8.0 * (1.0 - menu_in) } } else { ui.Insets.zero() }
         v.col("chrome", ui.Box { w: .Fill, h: .Fill, justify: if menu { .Start } else { .End }, pad: at }) { mut v =>
             if menu {
-                // While a menu is open, a click anywhere else only closes it.
-                v.on_click(.CloseMenu)
                 v.row("menu_row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                    v.col("menu", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, style: menu_st }) { mut v =>
-                        v.on_click(.Miss)
-                        v.row("menu_head", ui.Box { w: .Fill, h: .Fixed { pt: MENU_HEAD_H }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                            v.text("menu_title", fit(mut v, s.menu.title, section_font, MENU_W - 72.0), menu_title_st)
-                            v.space()
-                            if !s.menu.asks { v.text("keys", "⌘K", menu_hint_st) }
-                        }
-                        for i in 0..s.menu.items.len() {
-                            let choice = s.menu.items[i]
-                            let on = i == s.menu.sel
-                            if choice.apart {
-                                v.col("apart_$i", ui.Box { w: .Fill, h: .Fixed { pt: MENU_APART_H }, pad: ui.Insets.xy(10.0, 5.0) }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fill, style: menu_line_st }) }
+                    v.stack("place", ui.Box { w: .Fixed { pt: MENU_W }, h: .Fixed { pt: menu_height(s.menu) } }) { mut v =>
+                        miss(mut v)
+                        v.col("menu", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, style: menu_st }) { mut v =>
+                            let lit = v.spring("light_${s.menus}", menu_row_top(s.menu, s.menu.sel) - MENU_PAD, ui.motion.LEAD)
+                            v.col("glide", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+                                v.spacer("drop", .Fill, .Fixed { pt: lit })
+                                v.row("light", ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW_H }, align: .Center, pad: ui.Insets { right: 4.0 }, style: menu_glide_st }) { mut v =>
+                                    v.space()
+                                    return_key(mut v, s, over_st)
+                                }
                             }
-                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW_H }, align: .Center, gap: 8.0, style: if on { menu_sel_st } else { menu_row_st } }) { mut v =>
-                                v.on_click(.Pick(i))
-                                v.text("label", fit(mut v, choice.label, title_font, MENU_W - 80.0), if choice.danger { menu_red_st } else { menu_text_st })
+                            v.row("menu_head", ui.Box { w: .Fill, h: .Fixed { pt: MENU_HEAD_H }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                                v.text("menu_title", if selected_file(s).len() > 0u64 { fit_name(mut v, s.menu.title, section_font, MENU_W - 72.0) } else { fit(mut v, s.menu.title, section_font, MENU_W - 72.0) }, menu_title_st)
+                                v.describe_heading()
                                 v.space()
-                                if on { return_key(mut v, s, over_st) } else if choice.hint.len() > 0u64 { v.text("hint", choice.hint, menu_hint_st) }
+                                if !s.menu.asks && s.menu.keys.len() > 0u64 { keycaps(mut v, "keys", s.menu.keys, cap_st, cap_ink) }
+                            }
+                            for i in 0..s.menu.items.len() {
+                                let choice = s.menu.items[i]
+                                let on = i == s.menu.sel
+                                if choice.apart {
+                                    v.col("apart_$i", ui.Box { w: .Fill, h: .Fixed { pt: MENU_APART_H }, pad: ui.Insets.xy(10.0, 5.0) }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fill, style: menu_line_st }) }
+                                }
+                                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW_H }, align: .Center, gap: 8.0, style: if on { menu_sel_st } else { menu_row_st } }) { mut v =>
+                                    v.on_click(.Pick(i))
+                                    if on { v.describe(ui.SELECTED, "") }
+                                    v.text("label", fit(mut v, choice.label, title_font, MENU_W - 80.0), if choice.danger && on { menu_red_lit_st } else if choice.danger { menu_red_st } else { menu_text_st })
+                                    v.space()
+                                    if !on && choice.hint.len() > 0u64 { keycaps(mut v, "hint", choice.hint, cap_st, cap_ink) }
+                                }
                             }
                         }
                     }
                 }
             } else {
-                v.row("footer", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H }, align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-                    v.on_click(.Miss)
-                    if s.status.len() > 0u64 {
-                        v.row("say", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, style: pill_st }) { mut v =>
-                            v.text("words", fit(mut v, s.status, word_font, 416.0), say_st)
-                        }
-                    } else if s.transform.stage is .Idle {
-                        let split = s.mode.has_preview() && s.results.len() > 0u64
-                        v.row("news", ui.Box { w: if split { .Fixed { pt: NARROW_W + 18.0 - EDGE } } else { .Hug }, h: .Fixed { pt: PILL_H }, align: .Center }) { mut v =>
-                            let newer = newer_version(s)
-                            if newer.len() > 0u64 {
-                                v.row("update", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
-                                    v.on_click(.GetUpdate)
-                                    // On whole points, or the arrow after them would blur.
-                                    v.row("words", ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text("Update available", word_font)) }, h: .Hug }) { mut v => v.text("label", "Update available", word_st) }
-                                    v.row("number", ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(newer, quiet_font)) }, h: .Hug }) { mut v => v.text("version", newer, quiet_st) }
-                                    icon(mut v, s, "ic", update_art(), over_st)
+                v.stack("foot", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H } }) { mut v =>
+                    miss(mut v)
+                    v.row("footer", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H }, align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+                        if s.status.len() > 0u64 {
+                            v.row("say", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, style: pill_st }) { mut v =>
+                                words(mut v, "words", fit(mut v, s.status, word_font, if s.access_link || !(s.transform.stage is .Idle) { 416.0 } else { 580.0 }), word_font, say_st)
+                            }
+                        } else if s.transform.stage is .Idle {
+                            v.row("news", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center }) { mut v =>
+                                let newer = newer_version(s)
+                                if newer.len() > 0u64 {
+                                    v.row("update", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                                        v.on_click(.GetUpdate)
+                                        words(mut v, "words", "Update available", word_font, word_st)
+                                        words(mut v, "number", newer, quiet_font, quiet_st)
+                                        icon(mut v, s, "ic", update_art(), over_st)
+                                    }
+                                    v.spacer("after", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
+                                }
+                            }
+                            // Only words: nothing here can be clicked, so nothing can be missed. Those that find no room are
+                            // left out, the least important one first.
+                            let hints: Vec<(str, str)> = [(h.0.clone(), fit(mut v, h.1, quiet_font, WORD_ROOM)) for h in key_hints(s)]
+                            let widths: Vec<f32> = [std.f32.ceil(v.measure_text(h.1, quiet_font)) for h in hints]
+                            let room = WIN_W - 2.0 * EDGE - 120.0 - 24.0 - if newer_version(s).len() > 0u64 { 190.0 } else { 0.0 }
+                            let shown: u64 = 0
+                            for i in 0..hints.len() {
+                                room -= widths[i] + text_counts(hints[i].0).0.to_f32() * 21.0 + 18.0
+                                if room < 0.0 { break }
+                                shown += 1u64
+                            }
+                            if shown > 0u64 {
+                                v.row("hints", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 14.0, style: pill_st }) { mut v =>
+                                    for i in 0..shown {
+                                        v.row_ix(i, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                                            keycaps(mut v, "keys", hints[i].0, cap_st, cap_ink)
+                                            words(mut v, "words", hints[i].1, quiet_font, hint_st)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        if split { v.text("facts", fit(mut v, facts(s), quiet_font, 296.0), facts_st) }
-                    }
-                    v.space()
-                    if s.access_link && s.status.len() > 0u64 {
-                        v.row("access", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, style: button_pill_st }) { mut v =>
-                            v.on_click(.OpenAccessibility)
-                            v.text("label", "Open Accessibility", word_st)
+                        v.space()
+                        if s.access_link && s.status.len() > 0u64 {
+                            v.row("access", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, style: button_pill_st }) { mut v =>
+                                v.on_click(.OpenAccessibility)
+                                v.text("label", "Open Accessibility", word_st)
+                            }
+                        } else if s.transform.stage.can_replace() {
+                            v.row("replace", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                                v.on_click(.SecondAction)
+                                v.text("label", "Replace", word_st)
+                                v.text("keys", "⌘↩", quiet_st)
+                            }
+                            v.spacer("between", .Fixed { pt: 10.0 }, .Hug)
                         }
-                    } else if s.transform.stage.can_replace() {
-                        v.row("replace", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
-                            v.on_click(.SecondAction)
-                            v.text("label", "Replace", word_st)
-                            v.text("keys", "⌘↩", quiet_st)
-                        }
-                        v.spacer("between", .Fixed { pt: 10.0 }, .Hug)
-                    }
-                    if s.transform.stage is .Review || s.transform.stage.can_copy() {
-                        v.row("primary", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
-                            v.on_click(.ActivateSelected)
-                            v.text("label", if s.transform.stage is .Review { "Send" } else { "Copy" }, word_st)
-                            return_key(mut v, s, over_st)
-                        }
-                    } else if s.transform.stage is .Idle && !(s.access_link && s.status.len() > 0u64) {
-                        v.row("settings", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
-                            v.on_click(.OpenSettings)
-                            v.text("label", "Settings", word_st)
-                            v.text("keys", "⌘,", quiet_st)
+                        if s.transform.stage is .Review || s.transform.stage.can_copy() {
+                            v.row("primary", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                                v.on_click(.ActivateSelected)
+                                v.text("label", if s.transform.stage is .Review { "Send" } else { "Copy" }, word_st)
+                                return_key(mut v, s, over_st)
+                            }
+                        } else if s.transform.stage is .Idle && !(s.access_link && s.status.len() > 0u64) {
+                            v.row("settings", ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, align: .Center, gap: 8.0, style: button_pill_st }) { mut v =>
+                                v.on_click(.OpenSettings)
+                                words(mut v, "label", "Settings", word_font, word_st)
+                                words(mut v, "keys", "⌘,", quiet_font, quiet_st)
+                            }
                         }
                     }
                 }

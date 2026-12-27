@@ -82,6 +82,10 @@ and registrations. Keep declined or pending features on next.
 | [#12](https://github.com/Seigiard/Bloodcast/pull/12) | Packaging flags, integrated in [b21b871](https://github.com/Seigiard/Bloodcast/commit/b21b871) | [PR #15](https://github.com/ChloeVPin/Bloodcast/pull/15) |
 | [#13](https://github.com/Seigiard/Bloodcast/pull/13) | CI size summary against the PR base, integrated via [#14](https://github.com/Seigiard/Bloodcast/pull/14) | [PR #17](https://github.com/ChloeVPin/Bloodcast/pull/17) |
 
+Upstream accepted the offscreen tests (dda990d), size flags (f761873) and
+size report (8854a66). It also adopted Linux CI (a9e32a4, 790804c, 7c19d4d).
+The original review branches stay open as historical comparisons.
+
 The working build in `next` includes all the improvements above. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
 
@@ -102,7 +106,7 @@ to next. Documentation-only PRs skip Check, except for notices bundled in
 the app. If enabling branch protection, require the portable job. A required
 workflow excluded by a path filter can stay pending.
 
-Each macOS job reports executable and bundle bytes in its Actions summary.
+The macOS 26 job reports executable and bundle bytes in its Actions summary.
 PR jobs also build the exact base commit on the same runner and show the
 difference. Size increases alone do not fail the job.
 

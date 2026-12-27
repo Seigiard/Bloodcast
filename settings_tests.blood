@@ -10,12 +10,19 @@ priv fn opened() -> State {
     s
 }
 
-test "the arrows walk the pages and stop at the ends" {
+test "Back and Forward go through the pages that were shown" {
     let s = opened()
-    update(mut s, .Pane(.Step(-1)))
-    assert s.pane.page is .General
-    for _ in 0..9 { update(mut s, .Pane(.Step(1))) }
-    assert s.pane.page is .About
+    for p in [Page.Clipboard, Page.Clipboard, Page.About] { update(mut s, .Pane(.Go(p))) }
+    assert s.pane.past.len() == 2u64
+    update(mut s, .Pane(.Back))
+    assert s.pane.page is .Clipboard
+    update(mut s, .Pane(.Back))
+    update(mut s, .Pane(.Back))
+    assert s.pane.page is .General && s.pane.future.len() == 2u64
+    update(mut s, .Pane(.Forward))
+    assert s.pane.page is .Clipboard
+    update(mut s, .Pane(.Go(.Search)))
+    assert s.pane.future.len() == 0u64
     for i in 0..PAGE_COUNT { assert page_at(i).index() == i }
 }
 
@@ -30,6 +37,20 @@ test "recording takes a good shortcut and explains a bad one" {
     update(mut s, .Pane(.Record("")))
     update(mut s, .Pane(.Go(.About)))
     assert !s.pane.recording
+}
+
+test "a recording that another window ends says so, and keeps the shortcut" {
+    let s = opened()
+    update(mut s, .Pane(.Record("")))
+    let msg = pane_event(s, "lost", "") ?? .Close
+    update(mut s, .Pane(msg))
+    assert !s.pane.recording && s.pane.note_bad && s.pane.note.contains("nothing changed")
+    assert s.pane.try_hotkey == "" && s.prefs.hotkey == "option+space" && s.changed.len() == 0u64
+    // Trying again clears it, and a stop of one's own needs no words.
+    update(mut s, .Pane(.Record("")))
+    assert s.pane.note == ""
+    update(mut s, .Pane(.StopRecording))
+    assert s.pane.note == ""
 }
 
 test "turning the history off empties it" {
@@ -89,11 +110,21 @@ test "clearing and resetting need a second click on the same button" {
     assert s.habits.len() == 0u64 && s.habits_dirty
 }
 
-test "every page fits the window, in every state" {
+/// The keys of every control the window shows, as they come back when it is used.
+priv fn control_keys(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in form(s).lines() {
+        let f = line.split("\t")
+        if f[0] != "C" { continue }
+        if f[1] == "keys" { out.push(("record:${f[2]}", "")) } else { out.push((f[2].clone(), if f[1] == "choose" { f[3].clone() } else { "1" })) }
+    }
+    out
+}
+
+test "every control on every page, in every state, means something" {
     let s = opened()
-    s.problems = ["one", "two", "three", "four", "five"]
-    for _ in 0..200 { s.problems[0].push(" long") }
-    s.bindings = [Binding { target: "view:clipboard", alias: "cb" }]
+    s.problems = ["one\ttab", "two\nlines"]
+    let seen: u64 = 0
     for login in 0..4u64 {
         s.pane.login = login
         s.pane.rights = login % 3u64
@@ -101,32 +132,101 @@ test "every page fits the window, in every state" {
         s.pane.recording = login == 2u64
         for i in 0..PAGE_COUNT {
             s.pane.page = page_at(i)
-            let w = ui.Scene.open<Msg>(1024u64, PANE_W, PANE_H)
-            w.prefer(.Instant)
-            let sh = ui.FakeShell {}
-            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
-            let page = w.rect_of(ui.key("panes").child("page").index(i)) ?? ui.Rect.zero()
-            assert page.h > 100.0 && page.y + page.h <= PANE_H
-            assert page.x + page.w <= PANE_W
+            for k in control_keys(s) {
+                assert pane_event(s, k.0, k.1) is .Some(_)
+                seen += 1u64
+            }
+            for line in form(s).lines() { assert "WSGRCFHBNE".contains(line.split("\t")[0]) && line.split("\t").len() > 1u64 }
         }
     }
+    assert seen > 80u64 && pane_event(s, "nonsense", "") is .None && pane_event(s, "switch:nonsense", "1") is .None
 }
 
-test "clicks reach the sidebar and the switches" {
+test "a search in the sidebar looks through every page" {
     let s = opened()
-    let w = ui.Scene.open<Msg>(1024u64, PANE_W, PANE_H)
-    w.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
-    let tab = w.rect_of(ui.key("panes").child("side").index(2u64)) ?? ui.Rect.zero()
-    w.input_with(mut s, ui.Input.Down { x: tab.x + 20.0, y: tab.y + 10.0 }, draw_settings, on_msg)
-    w.input_with(mut s, ui.Input.Up { x: tab.x + 20.0, y: tab.y + 10.0 }, draw_settings, on_msg)
-    assert s.pane.page is .Search
-    w.invalidate()
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
-    let knob = w.rect_of(ui.key("panes").child("page").index(2u64).child("sources").child("snippets").child("switch")) ?? ui.Rect.zero()
-    assert knob.w == 36.0
-    w.input_with(mut s, ui.Input.Down { x: knob.x + 5.0, y: knob.y + 5.0 }, draw_settings, on_msg)
-    w.input_with(mut s, ui.Input.Up { x: knob.x + 5.0, y: knob.y + 5.0 }, draw_settings, on_msg)
-    assert !s.prefs.snippets
+    s.pane.page = .About
+    for q in [("dark mode", "Search"), ("LOGIN", "General"), ("ocr", "Files"), ("hotkey apps", "Shortcuts"), ("duckduckgo", "Search"), ("ignored", "Clipboard")] {
+        update(mut s, .Pane(.FindSetting(q.0.clone())))
+        let groups = found_settings(s)
+        assert groups.len() == 1u64 && groups[0].title == q.1
+        assert form(s).contains("G\t${q.1}\n")
+    }
+    update(mut s, .Pane(.FindSetting("zzz")))
+    assert found_settings(s).len() == 0u64 && form(s).contains("E\tNo settings found")
+    update(mut s, .Pane(.Go(.Clipboard)))
+    assert s.pane.find == "" && s.pane.page is .Clipboard
+}
+
+test "copies from an app that is never kept go at once, and come back into the settings file" {
+    let s = opened()
+    s.clipboard[0].from = "Mail"
+    update(mut s, .Pane(.SkipApp("Mail")))
+    update(mut s, .Pane(.SkipApp("Mail")))
+    assert s.clipboard.len() == 1u64 && s.prefs.skip.len() == 3u64
+    assert s.changed.len() == 1u64 && s.changed[0].0 == "clipboard_skip" && s.changed[0].1 == "Passwords, Keychain Access, Mail"
+    for name in ["Passwords", "Keychain Access", "Mail"] { update(mut s, .Pane(.KeepApp(name.clone()))) }
+    let bad: Vec<str> = []
+    assert parse_prefs("clipboard_skip = ${s.changed[3].1}\n", mut bad).skip.len() == 0u64
+    assert parse_prefs("", mut bad).skip.len() == 2u64
+}
+
+test "what is chosen in a menu is saved" {
+    let s = opened()
+    update(mut s, .Pane(.LookIn("mac")))
+    update(mut s, .Pane(.SearchWith("kagi")))
+    assert s.prefs.files_in == "mac" && engine_of(s.prefs).1 == "Kagi" && s.changed.len() == 2u64
+    let bad: Vec<str> = []
+    let p = parse_prefs("files_in = moon\nweb = altavista\n", mut bad)
+    assert p.files_in == "home" && p.web == "google" && bad.len() == 2u64
+}
+
+test "closing the window right after a choice keeps the choice" {
+    let s = opened()
+    update(mut s, .Pane(.Go(.About)))
+    update(mut s, .Pane(.Login(true)))
+    update(mut s, .Pane(.Record("view:clipboard")))
+    update(mut s, .Pane(.Recorded(.Good("cmd+j"))))
+    update(mut s, .Pane(.SetAlias { target: "view:files", text: "f" }))
+    update(mut s, .Pane(.Close))
+    leave_pane(mut s)
+    assert !s.pane.open && !s.pane.close && !s.pane.recording && s.pane.page is .About
+    assert s.pane.want_login == .Some(true) && s.pane.try_hotkey == "cmd+j" && s.pane.record_for == "view:clipboard"
+    assert s.binding_edits.len() == 1u64
+}
+
+test "an app with a comma in its name is skipped as one app" {
+    let s = opened()
+    s.clipboard[0].from = "Acme, Inc"
+    s.clipboard[1].from = "acme"
+    update(mut s, .Pane(.SkipApp("Acme, Inc")))
+    assert s.clipboard.len() == 1u64 && s.clipboard[0].from == "acme"
+    let bad: Vec<str> = []
+    let p = parse_prefs("clipboard_skip = ${s.changed[0].1}\n", mut bad)
+    assert p.skip.len() == 3u64 && p.skip[2] == skip_name("Acme, Inc")
+}
+
+test "shortcuts that came with a reload or an import are listed as in use" {
+    let s = opened()
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    update(mut s, .Pane(.Show(1)))
+    assert binding_rows(s).len() == 0u64 && form(s).contains("E\tNothing here yet\n")
+    s.bindings = [Binding { target: "view:clipboard", alias: "c" }]
+    assert binding_rows(s).len() == 1u64 && !form(s).contains("E\t")
+    update(mut s, .Pane(.Go(.About)))
+    s.bindings.push(Binding { target: "app:/Applications/Gone.app", alias: "g" })
+    update(mut s, .Pane(.Back))
+    assert s.pane.page is .Shortcuts && binding_rows(s).len() == 2u64
+    update(mut s, .Pane(.Find("zzz")))
+    assert form(s).contains("E\tNo results\n")
+}
+
+test "the row that records says how to stop and how to remove" {
+    let s = opened()
+    s.bindings = [Binding { target: "view:clipboard", shortcut: "cmd+j", refused: true }]
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    assert binding_rows(s)[0].bad
+    update(mut s, .Pane(.Record("view:clipboard")))
+    assert !binding_rows(s)[0].bad && binding_rows(s)[0].about == "Esc cancels, Delete removes it"
+    update(mut s, .Pane(.StopRecording))
+    assert binding_rows(s)[0].bad
 }

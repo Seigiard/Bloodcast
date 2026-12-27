@@ -59,13 +59,3 @@ test "a paused history keeps what it has and takes nothing new" {
     assert !s.paused && !icon_rows(s).contains("Clipboard History\n\n4\t44\t1\tPause")
     assert !icon_rows(s).contains("Pause")
 }
-
-test "the choices for keeping copies are menu rows with the one in force ticked" {
-    let n: u64 = 0
-    for line in keep_rows().lines() {
-        assert line.starts_with("${CHOICE_ROW + n}\t0\t0\t") && line.ends_with(keep_label(KEEP[n]))
-        n += 1u64
-    }
-    assert n == KEEP.len()
-    assert keep_row(0) == CHOICE_ROW && keep_row(24) == CHOICE_ROW + 3u64 && keep_row(5) == 0u64
-}

@@ -1,9 +1,9 @@
 /// Pure inline calculator: recursive-descent arithmetic over f64.
 ///
 /// Supports `+ - * / ^`, also written `× x ÷ −`, parentheses, unary signs, numbers such as `1,000`,
-/// `2.5e3` and `0xff`, percentages (`100 + 10%` is 110), products such as `2(3)` and `2pi`, the
-/// constants `pi`, `e`, `tau`, and the functions `sqrt abs round floor ceil ln log log2 log10 sin cos
-/// tan min max pow hypot`.
+/// `2.5e3`, `0xff` and `2,5`, percentages (`100 + 10%` is 110, `20% of 50` is 10), products such as
+/// `2(3)` and `2pi`, the constants `pi`, `e`, `tau`, and the functions `sqrt abs round floor ceil ln
+/// log log2 log10 sin cos tan min max pow hypot`. `log` is `log10`, and angles are in radians.
 namespace bloodcast
 
 /// Why a calculator query could not be evaluated.
@@ -31,6 +31,8 @@ priv struct Parser {
     calls: u64 = 0
     /// The value just read was a bare percentage, such as `10%`.
     percent: bool = false
+    /// Something was divided by zero. Told only once the rest has been read, since `1/0 days` is no sum.
+    by_zero: bool = false
 }
 
 priv fn is_space(b: u8) -> bool {
@@ -70,8 +72,14 @@ priv fn peek(mut p: Parser) -> u8 {
     if p.pos < p.src.len() { p.src.byte(p.pos) } else { 0u8 }
 }
 
+/// `v`, or 0 when it is only what rounding left of numbers as large as `size`, as in `0.1 + 0.2 - 0.3`.
+pub fn settled(v: f64, size: f64) -> f64 {
+    if v != std.f64.trunc(v) && std.f64.abs(v) < std.f64.abs(size) * 4.0e-16 { 0.0 } else { v }
+}
+
 priv fn parse_expr(mut p: Parser) -> f64 fails { CalcError } {
     let v = parse_term(mut p)?
+    let size = std.f64.abs(v)
     loop {
         let b = peek(mut p)
         if b != 43u8 && b != 45u8 { break }
@@ -80,6 +88,10 @@ priv fn parse_expr(mut p: Parser) -> f64 fails { CalcError } {
         // As on a pocket calculator, adding 10% adds a tenth of what is there.
         if p.percent { r = v * r }
         if b == 43u8 { v += r } else { v -= r }
+        size = std.f64.max(size, std.f64.max(std.f64.abs(r), std.f64.abs(v)))
+        v = settled(v, size)
+        // Once they cancel out, the large numbers no longer count.
+        if v == 0.0 { size = 0.0 }
         p.percent = false
     }
     v
@@ -95,15 +107,20 @@ priv fn parse_term(mut p: Parser) -> f64 fails { CalcError } {
         } else if b == 47u8 {
             p.pos += 1
             let r = parse_unary(mut p)?
-            if r == 0.0 { fail CalcError.DivideByZero }
-            v /= r
+            // The share in 1/2% of 100 is one half percent.
+            if p.percent && at_of(mut p) { r *= 10000.0 }
+            if r == 0.0 { p.by_zero = true } else { v /= r }
+        } else if p.percent && at_of(mut p) {
+            p.pos += 2
+            v *= parse_unary(mut p)?
         } else if !p.percent && (b == 40u8 || is_alpha(b)) {
             // 2(3) and 2pi
             v *= parse_unary(mut p)?
         } else {
             break
         }
-        p.percent = false
+        // 20% of 30% of 100
+        p.percent = p.percent && at_of(mut p)
     }
     v
 }
@@ -117,6 +134,12 @@ priv fn starts_operand(p: Parser, from: u64) -> bool {
         if !is_space(b) { return is_digit(b) || b == 46u8 || b == 40u8 }
     }
     false
+}
+
+/// Whether the word `of` comes next.
+priv fn at_of(mut p: Parser) -> bool {
+    if ascii_lower(peek(mut p)) != 111u8 || p.pos + 2u64 >= p.src.len() { return false }
+    ascii_lower(p.src.byte(p.pos + 1u64)) == 102u8 && !is_alnum(p.src.byte(p.pos + 2u64))
 }
 
 /// A value with its signs. Everything that nests passes through here.
@@ -144,7 +167,9 @@ priv fn parse_power(mut p: Parser) -> f64 fails { CalcError } {
     p.percent = false
     if peek(mut p) == 94u8 {
         p.pos += 1
-        v = std.f64.pow(v, parse_unary(mut p)?)
+        let power = parse_unary(mut p)?
+        if v == 0.0 && power < 0.0 { p.by_zero = true } else { v = std.f64.pow(v, power) }
+        p.percent = false
     }
     if peek(mut p) == 37u8 {
         p.pos += 1
@@ -154,11 +179,20 @@ priv fn parse_power(mut p: Parser) -> f64 fails { CalcError } {
     v
 }
 
-/// Whether a thousands comma is at the current position: three digits after it, and no fourth.
+/// Whether a comma between digits is at the current position, with exactly three digits after it.
 priv fn at_group(p: Parser) -> bool {
     if p.calls > 0u64 || p.pos + 3u64 >= p.src.len() || p.src.byte(p.pos) != 44u8 { return false }
     for i in 1..4u64 { if !is_digit(p.src.byte(p.pos + i)) { return false } }
     p.pos + 4u64 >= p.src.len() || !is_digit(p.src.byte(p.pos + 4u64))
+}
+
+/// Whether the comma at the current position is a decimal one, as in `2,5`: digits after it that are no
+/// group of three, and no further point or comma that would make it unclear.
+priv fn at_decimal_comma(p: Parser) -> bool {
+    if p.calls > 0u64 || p.pos >= p.src.len() || p.src.byte(p.pos) != 44u8 { return false }
+    let end = p.pos + 1u64
+    while end < p.src.len() && is_digit(p.src.byte(end)) { end += 1 }
+    end > p.pos + 1u64 && (end >= p.src.len() || (p.src.byte(end) != 44u8 && p.src.byte(end) != 46u8))
 }
 
 priv fn hex_digit(b: u8) -> Option<u8> {
@@ -186,13 +220,22 @@ priv fn parse_number(mut p: Parser) -> f64 fails { CalcError } {
     }
     // Collected as text and read in one go: adding up digits one by one would gather rounding errors.
     let digits = ""
-    let seen = false
-    while p.pos < p.src.len() && (is_digit(p.src.byte(p.pos)) || (seen && at_group(p))) {
-        if p.src.byte(p.pos) != 44u8 { std.text.push_scalar(mut digits, p.src.byte(p.pos).to_u32()) }
-        seen = true
+    let start = p.pos
+    let grouped = false
+    while p.pos < p.src.len() {
+        let b = p.src.byte(p.pos)
+        if !is_digit(b) {
+            // Thousands follow one to three digits that are not just a zero: 0,125 is an eighth.
+            let first = digits.len() > 0u64 && digits.len() <= 3u64 && digits != "0"
+            if !((grouped || first) && at_group(p)) { break }
+            grouped = true
+        } else {
+            std.text.push_scalar(mut digits, b.to_u32())
+        }
         p.pos += 1
     }
-    if p.pos < p.src.len() && p.src.byte(p.pos) == 46u8 {
+    let seen = p.pos > start
+    if p.pos < p.src.len() && (p.src.byte(p.pos) == 46u8 || (seen && !grouped && at_decimal_comma(p))) {
         p.pos += 1
         if !seen { digits.push("0") }
         digits.push(".")
@@ -234,7 +277,7 @@ priv fn apply_fn(name: str, args: Vec<f64>) -> f64 fails { CalcError } {
     if name == "sqrt" {
         need_args(args, 1u64)?
         if args[0] < 0.0 { fail CalcError.NotFinite }
-        return std.f64.pow(args[0], 0.5)
+        return std.f64.sqrt(args[0])
     }
     if name == "abs" {
         need_args(args, 1u64)?
@@ -252,12 +295,12 @@ priv fn apply_fn(name: str, args: Vec<f64>) -> f64 fails { CalcError } {
         need_args(args, 1u64)?
         return std.f64.ceil(args[0])
     }
-    if name == "ln" || name == "log" {
+    if name == "ln" {
         need_args(args, 1u64)?
         if args[0] <= 0.0 { fail CalcError.NotFinite }
         return std.f64.ln(args[0])
     }
-    if name == "log10" {
+    if name == "log" || name == "log10" {
         need_args(args, 1u64)?
         if args[0] <= 0.0 { fail CalcError.NotFinite }
         return std.f64.log10(args[0])
@@ -269,15 +312,17 @@ priv fn apply_fn(name: str, args: Vec<f64>) -> f64 fails { CalcError } {
     }
     if name == "sin" {
         need_args(args, 1u64)?
-        return std.f64.sin(args[0])
+        return settled(std.f64.sin(args[0]), args[0])
     }
     if name == "cos" {
         need_args(args, 1u64)?
-        return std.f64.cos(args[0])
+        return settled(std.f64.cos(args[0]), args[0])
     }
     if name == "tan" {
         need_args(args, 1u64)?
-        return std.f64.sin(args[0]) / std.f64.cos(args[0])
+        let cos = settled(std.f64.cos(args[0]), args[0])
+        if cos == 0.0 { fail CalcError.DivideByZero }
+        return settled(std.f64.sin(args[0]), args[0]) / cos
     }
     if name == "min" {
         need_args(args, 2u64)?
@@ -289,6 +334,7 @@ priv fn apply_fn(name: str, args: Vec<f64>) -> f64 fails { CalcError } {
     }
     if name == "pow" {
         need_args(args, 2u64)?
+        if args[0] == 0.0 && args[1] < 0.0 { fail CalcError.DivideByZero }
         return std.f64.pow(args[0], args[1])
     }
     if name == "hypot" {
@@ -358,9 +404,12 @@ priv fn parse_primary(mut p: Parser) -> f64 fails { CalcError } {
     fail CalcError.Syntax
 }
 
+/// `text` with the signs of other keyboards as the ones the parser reads.
+pub fn plain_signs(text: str) -> str { text.replace("×", "*").replace("÷", "/").replace("−", "-") }
+
 /// Evaluate an arithmetic expression. Fails with a specific `CalcError` on bad input.
 pub fn evaluate(input: str) -> f64 fails { CalcError } {
-    let src = input.trim().replace("×", "*").replace("÷", "/").replace("−", "-")
+    let src = plain_signs(input.trim())
     let total = src.len()
     if total == 0u64 { fail CalcError.Empty }
     if total > MAX_MATH { fail CalcError.Syntax }
@@ -368,18 +417,19 @@ pub fn evaluate(input: str) -> f64 fails { CalcError } {
     let v = parse_expr(mut p)?
     skip_ws(mut p)
     if p.pos != total { fail CalcError.Syntax }
+    if p.by_zero { fail CalcError.DivideByZero }
     if !std.f64.is_finite(v) { fail CalcError.NotFinite }
     v
 }
 
-/// Format a computed value for display: integers without a decimal point, other values trimmed to at
-/// most 10 decimal places, `-0` as `0`, and very large or small ones with an exponent, since their
-/// further digits would be made up.
+/// Format a computed value for display: integers without a decimal point, other values with about ten
+/// digits, `-0` as `0`, and very large or small ones with an exponent, since their further digits would
+/// be made up.
 pub fn format_value(v: f64) -> str {
     let out = ""
     if v == 0.0 { return "0" }
     let abs = if v < 0.0 { -v } else { v }
-    if abs >= 1.0e15 || abs < 1.0e-6 {
+    if abs >= 999999999999999.5 || abs < 1.0e-6 {
         let power = std.f64.floor(std.f64.log10(abs))
         // In two steps, because 10^-320 on its own is too small to divide by.
         let half = std.f64.trunc(power / 2.0)
@@ -396,7 +446,10 @@ pub fn format_value(v: f64) -> str {
     if v == std.f64.trunc(v) {
         std.text.push_f64_trimmed(mut out, v, 0u8)
     } else {
-        std.text.push_f64_trimmed(mut out, v, 10u8)
+        // At most 15 digits in all, which is as far as a number can be trusted, and at least ten.
+        let before = std.f64.floor(std.f64.log10(abs)).to_i64()
+        let decimals = if before < 0 { 9 - before } else { std.num.clamp<i64>(14 - before, 0, 10) }
+        std.text.push_f64_trimmed(mut out, v, decimals.to_u8())
     }
     if out.len() == 0u64 { return "0" }
     out
@@ -406,41 +459,96 @@ priv fn is_op(b: u8) -> bool {
     b == 37u8 || b == 43u8 || b == 45u8 || b == 42u8 || b == 47u8 || b == 94u8 || b == 40u8 || b == 41u8
 }
 
-/// Whether `s` looks like a deliberate arithmetic expression rather than plain search text.
+/// Whether `s` looks like a deliberate arithmetic expression rather than plain search text. A lone number
+/// with a sign, such as a phone number after its `+`, does not.
 pub fn looks_like_math(s: str) -> bool {
     let has_digit = false
     let has_op = false
     let has_alpha = false
+    let has_call = false
+    let first = true
     for i in 0..s.len() {
         let b = s.byte(i)
+        if is_space(b) { continue }
         if is_digit(b) {
             has_digit = true
         } else if is_op(b) {
-            has_op = true
+            if !first || (b != 43u8 && b != 45u8) { has_op = true }
+            if b == 40u8 && has_alpha { has_call = true }
         } else if is_alpha(b) {
             has_alpha = true
-        } else if !is_space(b) && b != 46u8 && b != 44u8 {
+        } else if b != 46u8 && b != 44u8 {
             return false
         }
+        first = false
     }
-    has_digit && (has_op || has_alpha)
+    (has_digit && (has_op || has_alpha)) || has_call
 }
 
-/// Try `query` as a calculator expression. Returns the formatted answer only when the
-/// query looks like math and evaluates cleanly; otherwise `None`.
+/// Whether `q` is a date such as `2026-12-26` or `12/26/2026`, or a phone number such as `212-555-0142`.
+/// Written with spaces, or after a `=`, the same numbers are a sum.
+priv fn is_date_or_phone(q: str) -> bool {
+    let plus = q.starts_with("+")
+    let dashes = q.contains("-")
+    let digits = q.clone()
+    if plus { digits = q[1u64..].clone() }
+    let groups: Vec<str> = []
+    for part in digits.split(if dashes { "-" } else { "/" }) { groups.push(part.clone()) }
+    let n = groups.len()
+    if n < 2u64 { return false }
+    let values: Vec<u64> = []
+    let padded = false
+    for g in groups {
+        if g.len() == 0u64 || g.len() > 12u64 { return false }
+        let v: u64 = 0
+        for i in 0..g.len() {
+            if !is_digit(g.byte(i)) { return false }
+            v = v * 10u64 + (g.byte(i) - 48u8).to_u64()
+        }
+        values.push(v)
+        if g.len() > 1u64 && g.byte(0u64) == 48u8 { padded = true }
+    }
+    if n == 3u64 {
+        let y = if groups[0].len() == 4u64 { 0u64 } else { 2u64 }
+        let a = values[if y == 0u64 { 1u64 } else { 0u64 }]
+        let b = values[if y == 0u64 { 2u64 } else { 1u64 }]
+        let day = a >= 1u64 && b >= 1u64 && std.num.min(a, b) <= 12u64 && std.num.max(a, b) <= 31u64
+        // Year first, both others have two digits: 2000/10/5 may well be a sum.
+        let full = y == 2u64 || (groups[1].len() == 2u64 && groups[2].len() == 2u64)
+        if groups[y].len() == 4u64 && values[y] >= 1900u64 && values[y] < 2100u64 && day && full { return true }
+    }
+    if !dashes { return false }
+    if padded || (plus && n > 2u64) { return true }
+    // North American numbers, whose area and exchange codes start with 2 to 9.
+    if n != 3u64 && !(n == 4u64 && values[0] == 1u64) { return false }
+    let area = values[n - 3u64]
+    let exchange = values[n - 2u64]
+    area >= 200u64 && area < 1000u64 && exchange >= 200u64 && exchange < 1000u64 && groups[n - 1u64].len() == 4u64
+}
+
+/// Whether `q` ends in a number whose exponent is still to come, as `2e` does on the way to `2e3`.
+priv fn is_unfinished(q: str) -> bool {
+    let n = q.len()
+    n > 1u64 && ascii_lower(q.byte(n - 1u64)) == 101u8 && is_digit(q.byte(n - 2u64)) && find_ci("0x", q, 0u64) is .None
+}
+
+/// Try `query` as a calculator expression, with or without a `=` before or after it. Returns the
+/// formatted answer only when the query looks like math and evaluates cleanly; otherwise `None`.
 pub fn quick(query: str) -> Option<str> {
     let q = query.trim()
-    if q.starts_with("=") {
-        q = q[1u64..].trim()
-    }
+    let asked = q.starts_with("=")
+    if asked { q = q[1u64..].trim() }
+    if q.ends_with("=") { q = q[0u64..q.len() - 1u64].trim() }
     if q.len() == 0u64 || q.len() > MAX_MATH { return .None }
-    q = q.replace("×", "*").replace("÷", "/").replace("−", "-")
-    if !looks_like_math(q) { return .None }
+    q = plain_signs(q)
+    if !looks_like_math(q) || (!asked && (is_date_or_phone(q) || is_unfinished(q))) { return .None }
     let r = try evaluate(q)
     if r is .Ok(v) {
         let text = format_value(v)
         if text == q { return .None }
         return .Some(text)
     }
+    // An answer too: offering to search the web for a sum looks like it was not understood.
+    if r is .Err(.DivideByZero) { return .Some("Undefined") }
     .None
 }

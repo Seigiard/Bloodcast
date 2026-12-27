@@ -13,8 +13,9 @@ pub struct Binding {
     pub target: str
     pub alias: str = ""
     pub shortcut: str = ""
-    /// macOS did not take the shortcut.
+    /// macOS did not take the shortcut, or another app keeps it for itself.
     pub refused: bool = false
+    pub kept: bool = false
 }
 
 @derive(Copy, Eq)
@@ -138,35 +139,39 @@ priv fn binding_line(target: str, alias: str, shortcut: str) -> str {
 }
 
 /// The file's text with one part of a target's line changed. The line goes when nothing is left in it, and
-/// all others stay as they are.
+/// everything else stays as it is, down to the line ends.
 pub fn with_binding(text: str, edit: BindingEdit, home: str) -> str {
-    let lines = text.lines()
-    let row = lines.len()
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let lines = text.split("\n")
     let column = if edit.part is .Alias { 1u64 } else { 2u64 }
-    // Older files can put a target's alias and shortcut on separate lines.
+    let at: Option<u64> = .None
     for i in 0..lines.len() {
-        let parts = lines[i].split("\t")
-        if parts.len() < 2u64 || parts.len() > 3u64 || expanded_target(parts[0].trim(), home) != edit.target { continue }
-        if row == lines.len() { row = i }
-        if parts.len() > column && parts[column].trim().len() > 0u64 {
-            row = i
+        let row = bare(lines[i]).split("\t")
+        if row.len() < 2u64 || row.len() > 3u64 || expanded_target(row[0].trim(), home) != edit.target { continue }
+        if at is .None { at = .Some(i) }
+        if row.len() > column && row[column].trim().len() > 0u64 {
+            at = .Some(i)
             break
         }
     }
-    let out = ""
-    for i in 0..lines.len() {
-        if i == row {
-            let parts = lines[i].split("\t")
-            let shortcut = if parts.len() > 2u64 { parts[2].trim() } else { "" }
-            let target = parts[0].trim()
-            out.push(if edit.part is .Alias { binding_line(target, edit.value, shortcut) } else { binding_line(target, parts[1].trim(), edit.value) })
-        } else {
-            out.push(lines[i])
-            out.push("\n")
-        }
+    let parts: Vec<str> = if at is .Some(i) { bare(lines[i]).split("\t") } else { [] }
+    let alias = if edit.part is .Alias { edit.value.clone() } else if parts.len() > 1u64 { parts[1].trim() } else { "" }
+    let shortcut = if edit.part is .Shortcut { edit.value.clone() } else if parts.len() > 2u64 { parts[2].trim() } else { "" }
+    let made = binding_line(if parts.len() > 0u64 { parts[0].trim() } else { edit.target.clone() }, alias, shortcut)
+    let line = std.text.strip_suffix(made, "\n") ?? ""
+    let .Some(i) = at else {
+        if alias.len() == 0u64 && shortcut.len() == 0u64 { return text.clone() }
+        return "$text${if text.len() > 0u64 && !text.ends_with("\n") { end } else { "" }}$line$end"
     }
-    if row == lines.len() { out.push(if edit.part is .Alias { binding_line(edit.target, edit.value, "") } else { binding_line(edit.target, "", edit.value) }) }
-    out
+    if line.len() > 0u64 {
+        lines[i] = instead(lines[i], line)
+        return std.text.join(lines, "\n")
+    }
+    // The mark at the start of the file is not the line's.
+    let mark = if lines[i].starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
+    let rest: Vec<str> = []
+    for n in 0..lines.len() { if n != i { rest.push(lines[n].clone()) } }
+    "$mark${std.text.join(rest, "\n")}"
 }
 
 /// Load `~/.bloodcast/bindings.tsv`. Most people never need it, so it is only made by the first change.
@@ -177,7 +182,7 @@ pub fn load_bindings(s: State, mut problems: Vec<str>) -> Vec<Binding> needs { s
 
 /// Write changes back. Returns false when the file could not be changed.
 pub fn save_bindings(edits: Vec<BindingEdit>) -> bool needs { std.sys.Fs, std.sys.Env } {
-    let text = match load_own(BINDINGS_FILE) {
+    let text = match load_exact(BINDINGS_FILE) {
         .Ready(t) => t.clone()
         .Missing => BINDINGS_HEAD.clone()
         .Unreadable => return false
@@ -244,6 +249,7 @@ pub fn set_binding(mut s: State, target: str, part: BindingPart, value: str) {
         }
         .Shortcut => {
             s.bindings[at].refused = false
+            s.bindings[at].kept = false
             if s.bindings[at].shortcut == value { return }
             s.bindings[at].shortcut = value.clone()
         }
@@ -269,9 +275,24 @@ pub fn press_shortcut(mut s: State, target: str, visible: bool) {
         }
         s.summon = true
     }
-    if item.confirm || item.action is .Go(_) { leave_transform(mut s) }
+    if item.action is .Ask(a) {
+        if visible && s.asking == a && !s.menu.open && s.transform.stage is .Idle {
+            s.toggle = true
+            return
+        }
+        s.summon = true
+    }
+    leave_transform(mut s)
     update(mut s, .CloseMenu)
-    activate_item(mut s, item, true)
+    if item.confirm {
+        ask_first(mut s, item)
+        s.summon = true
+    } else {
+        let act = action_of(s, item)
+        // Nothing else shows that the text was not pasted.
+        if act is .Copy(_) { s.tell = "“${item.title}” is copied. Press ⌘V to paste it" }
+        run_item(mut s, item.key, act)
+    }
 }
 
 fn press_pending_shortcut(mut s: State, mut pressed: Vec<u32>, visible: bool) {

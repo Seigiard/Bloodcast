@@ -48,9 +48,9 @@ priv const MAX_SNIPPET: u64 = 1000000
 /// In a quicklink URL, stands for the typed text.
 pub const QUERY_MARK: str = "{query}"
 
-pub const DEFAULT_COMMANDS: str = "# Bloodcast commands (one per line: name<TAB>kind<TAB>value)\n# kind: url opens in the default browser, shell runs through zsh, app opens a path.\n# A url with {query} in it is offered for whatever you type.\n# Between the parts goes a tab, not spaces.\nSearch Google\turl\thttps://www.google.com/search?q={query}\nGitHub\turl\thttps://github.com\nHacker News\turl\thttps://news.ycombinator.com\nOpen config folder\tshell\topen ~/.bloodcast\n"
+pub const DEFAULT_COMMANDS: str = "# Bloodcast commands (one per line: name<TAB>kind<TAB>value)\n# kind: url opens in the default browser, shell runs through zsh, app opens a path.\n# A url with {query} in it asks what to put there. The first five are also offered for whatever you type.\n# Between the parts goes a tab, not spaces.\nSearch Google\turl\thttps://www.google.com/search?q={query}\nGitHub\turl\thttps://github.com\nHacker News\turl\thttps://news.ycombinator.com\nOpen config folder\tshell\topen ~/.bloodcast\n"
 
-pub const WELCOME_SNIPPET: str = "Welcome to Bloodcast\n\nSnippets are plain files in ~/.bloodcast/snippets. Type part of a file name in the palette, then press Return to paste or copy its text.\n\nCommands live in ~/.bloodcast/commands.tsv.\n"
+pub const WELCOME_SNIPPET: str = "Welcome to Bloodcast\n\nSnippets are plain files in ~/.bloodcast/snippets. Type part of a file name in Bloodcast, then press Return to paste or copy its text.\n\nCommands live in ~/.bloodcast/commands.tsv.\n"
 
 /// Alphabetical order for names, whatever their case and accents.
 pub fn by_name(a: str, b: str) -> std.Ordering {
@@ -164,6 +164,18 @@ pub fn take_names(mut apps: Vec<AppEntry>, shown: Vec<str>, home: str) {
     settle_apps(mut apps, home)
 }
 
+/// Leave out links to nothing, and links to an app that is in the list itself. Others stay: Safari is one.
+priv fn drop_links(mut apps: Vec<AppEntry>) needs { std.sys.Fs } {
+    let drop: Vec<str> = []
+    for a in apps {
+        let stat = try std.sys.Fs.lstat(a.path)
+        if !(stat is .Ok(st) && st.kind is .Symlink) { continue }
+        let real: str = std.sys.Fs.resolve(a.path) ?? ""
+        if !(std.sys.Fs.exists(real) ?? false) || apps.find_index(|o| o.path == real) is .Some(_) { drop.push(a.path.clone()) }
+    }
+    apps.retain(|a| !drop.contains(a.path))
+}
+
 /// Index `.app` bundles from the places macOS keeps them and `~/Applications`, descending one folder
 /// deep (for example `Utilities`).
 pub fn scan_apps() -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
@@ -175,9 +187,13 @@ pub fn scan_apps() -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
     if home.len() > 0u64 { add_apps_from(mut apps, std.path.join(home, "Applications"), 1u64) }
     let finder = "/System/Library/CoreServices/Finder.app"
     if std.sys.Fs.exists(finder) ?? false { apps.push(AppEntry { name: "Finder", path: finder }) }
+    drop_links(mut apps)
     settle_apps(mut apps, home)
     apps
 }
+
+/// What stands before the first tab.
+priv fn first_part(text: str) -> str { if find_ci("\t", text, 0u64) is .Some(p) { text[0u64..p].clone() } else { text.clone() } }
 
 /// Parse `commands.tsv`: one `name<TAB>kind<TAB>value` per line; `#` starts a comment. The numbers of
 /// lines that make no sense go to `skipped`.
@@ -188,16 +204,15 @@ pub fn parse_commands(text: str, mut skipped: Vec<u64>) -> Vec<CommandEntry> {
         number += 1u64
         let l = line.trim()
         if l.len() == 0u64 || l.starts_with("#") { continue }
-        let parts = l.split("\t")
-        // Several tabs in a row, to line up columns, count as one.
-        parts.retain(|p| p.trim().len() > 0u64)
-        if parts.len() < 3u64 {
-            skipped.push(number)
-            continue
-        }
-        let kind = std.text.ascii_lower_str(parts[1].trim())
-        if kind == "url" || kind == "shell" || kind == "app" {
-            out.push(CommandEntry { name: parts[0].trim(), kind, value: parts[2].trim() })
+        let name = first_part(l)
+        let rest = l[name.len()..].trim()
+        let word = first_part(rest)
+        let value = rest[word.len()..].trim()
+        let kind = std.text.ascii_lower_str(word.trim())
+        if value.len() > 0u64 && (kind == "url" || kind == "shell" || kind == "app") {
+            // A shell command may have tabs of its own. A link or a path has none: what follows is a note.
+            let whole = if kind == "shell" { value.clone() } else { first_part(value).trim() }
+            out.push(CommandEntry { name: name.trim(), kind, value: whole })
         } else {
             skipped.push(number)
         }
@@ -213,7 +228,7 @@ pub fn load_commands(mut problems: Vec<str>) -> Vec<CommandEntry> needs { std.sy
     if skipped.len() == 1u64 {
         problems.push("commands.tsv: line ${skipped[0]} is not name, tab, kind, tab, value")
     } else if skipped.len() > 1u64 {
-        problems.push("commands.tsv: ${skipped.len()} lines were skipped, the first is ${skipped[0]}")
+        problems.push("commands.tsv: ${skipped.len()} lines were skipped, the first is line ${skipped[0]}")
     }
     out
 }
@@ -233,7 +248,9 @@ pub fn load_snippets(mut problems: Vec<str>) -> Vec<SnippetEntry> needs { std.sy
         let made = try std.sys.Fs.make_dir_all(dir)
         if made is .Ok { let _ = write_own("snippets/Welcome.md", WELCOME_SNIPPET) }
     }
-    let listing: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    let listed = (try std.sys.Fs.list(dir)).ok()
+    if listed is .None { problems.push("The snippets folder can’t be read") }
+    let listing: Vec<std.sys.DirEntry> = listed ?? []
     let out: Vec<SnippetEntry> = []
     let bad: Vec<str> = []
     for e in listing {
@@ -244,7 +261,8 @@ pub fn load_snippets(mut problems: Vec<str>) -> Vec<SnippetEntry> needs { std.sy
         let stat = try std.sys.Fs.stat(real)
         let small = stat is .Ok(s) && s.kind is .File && s.len <= MAX_SNIPPET
         let text: Option<str> = if small { (try std.sys.Fs.read_text(real)).ok() } else { .None }
-        if text is .Some(body) {
+        if text is .Some(raw) {
+            let body = without_mark(raw)
             if body.trim().len() > 0u64 { out.push(SnippetEntry { name, preview: preview_of(body), body: body.clone() }) }
         } else {
             bad.push(e.name.clone())
@@ -338,10 +356,19 @@ pub fn url_encode(text: str) -> str {
 pub fn builtin_commands() -> Vec<CommandEntry> {
     [
         CommandEntry { name: "Clipboard History", kind: "clipboard", value: "clipboard" }
+        CommandEntry { name: "Files", kind: "files", value: "folder" }
+        CommandEntry { name: "Screenshots", kind: "screenshots", value: "image" }
         CommandEntry { name: "Snippets", kind: "snippets", value: "file-text" }
         CommandEntry { name: "Bloodcast Settings", kind: "settings", value: "sliders" }
         CommandEntry { name: "Reload Commands and Snippets", kind: "reload", value: "refresh" }
     ]
+}
+
+/// Whether `rest`, which follows a colon, starts with a port: up to five digits and then a path or nothing.
+priv fn is_port(rest: str) -> bool {
+    let n: u64 = 0
+    while n < rest.len() && rest.byte(n) >= 48u8 && rest.byte(n) <= 57u8 { n += 1u64 }
+    n > 0u64 && n <= 5u64 && (n == rest.len() || rest.byte(n) == 47u8 || rest.byte(n) == 63u8 || rest.byte(n) == 35u8)
 }
 
 /// What macOS should open for a user's `app` or `url` line: `~` is the home folder, and an address
@@ -355,8 +382,7 @@ pub fn open_target(value: str, home: str) -> str {
         let word = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (i > 0u64 && ((b >= 48u8 && b <= 57u8) || b == 43u8 || b == 45u8 || b == 46u8))
         // A colon after a plain word is a scheme, except before a port: localhost:3000.
         if b == 58u8 && i > 0u64 {
-            let port = i + 1u64 < v.len() && v.byte(i + 1u64) >= 48u8 && v.byte(i + 1u64) <= 57u8 && !eq_ci(v[0u64..i], "tel") && !eq_ci(v[0u64..i], "sms")
-            return if port { "http://$v" } else { v.clone() }
+            return if is_port(v[i + 1u64..]) && !eq_ci(v[0u64..i], "tel") && !eq_ci(v[0u64..i], "sms") { "http://$v" } else { v.clone() }
         }
         if !word { break }
     }

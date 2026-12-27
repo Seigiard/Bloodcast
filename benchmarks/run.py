@@ -49,6 +49,8 @@ def prepare(parent, profile, manager):
     env = {
         **os.environ,
         "HOME": str(home),
+        "CFFIXED_USER_HOME": str(home),
+        "BLOODCAST_HEADLESS": "1",
         "BLOODCAST_VERIFY_DIR": str(home),
         "BC_PROFILE": profile,
     }

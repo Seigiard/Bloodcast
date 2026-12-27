@@ -1,4 +1,4 @@
-/// Unit conversion ("500 km to mi") and percentages ("20% of 150").
+/// Unit conversion ("500 km to mi").
 namespace bloodcast
 
 /// One unit: `names` are its accepted spellings, the first one shown. A value in the family's base
@@ -12,10 +12,10 @@ priv struct Unit {
 
 priv fn units() -> Vec<Unit> {
     [
-        Unit { names: ["mm", "millimeter", "millimeters"], family: "length", factor: 0.001 }
-        Unit { names: ["cm", "centimeter", "centimeters"], family: "length", factor: 0.01 }
+        Unit { names: ["mm", "millimeter", "millimeters", "millimetre", "millimetres"], family: "length", factor: 0.001 }
+        Unit { names: ["cm", "centimeter", "centimeters", "centimetre", "centimetres"], family: "length", factor: 0.01 }
         Unit { names: ["m", "meter", "meters", "metre", "metres"], family: "length", factor: 1.0 }
-        Unit { names: ["km", "kilometer", "kilometers", "kms"], family: "length", factor: 1000.0 }
+        Unit { names: ["km", "kilometer", "kilometers", "kilometre", "kilometres", "kms"], family: "length", factor: 1000.0 }
         Unit { names: ["in", "inch", "inches"], family: "length", factor: 0.0254 }
         Unit { names: ["ft", "foot", "feet"], family: "length", factor: 0.3048 }
         Unit { names: ["yd", "yard", "yards"], family: "length", factor: 0.9144 }
@@ -25,13 +25,16 @@ priv fn units() -> Vec<Unit> {
         Unit { names: ["kg", "kilogram", "kilograms", "kilo", "kilos"], family: "mass", factor: 1000.0 }
         Unit { names: ["oz", "ounce", "ounces"], family: "mass", factor: 28.349523125 }
         Unit { names: ["lb", "lbs", "pound", "pounds"], family: "mass", factor: 453.59237 }
-        Unit { names: ["st", "stone"], family: "mass", factor: 6350.29318 }
+        Unit { names: ["st", "stone", "stones"], family: "mass", factor: 6350.29318 }
         Unit { names: ["t", "tonne", "tonnes"], family: "mass", factor: 1000000.0 }
-        Unit { names: ["mL", "milliliter", "milliliters"], family: "volume", factor: 0.001 }
+        Unit { names: ["mL", "milliliter", "milliliters", "millilitre", "millilitres"], family: "volume", factor: 0.001 }
         Unit { names: ["L", "liter", "liters", "litre", "litres"], family: "volume", factor: 1.0 }
-        Unit { names: ["fl oz", "floz"], family: "volume", factor: 0.0295735295625 }
+        Unit { names: ["fl oz", "floz", "fluid ounce", "fluid ounces"], family: "volume", factor: 0.0295735295625 }
+        Unit { names: ["tsp", "teaspoon", "teaspoons"], family: "volume", factor: 0.00492892159375 }
+        Unit { names: ["tbsp", "tablespoon", "tablespoons"], family: "volume", factor: 0.01478676478125 }
         Unit { names: ["cup", "cups"], family: "volume", factor: 0.2365882365 }
         Unit { names: ["pt", "pint", "pints"], family: "volume", factor: 0.473176473 }
+        Unit { names: ["qt", "quart", "quarts"], family: "volume", factor: 0.946352946 }
         Unit { names: ["gal", "gallon", "gallons"], family: "volume", factor: 3.785411784 }
         Unit { names: ["ms", "millisecond", "milliseconds"], family: "time", factor: 0.001 }
         Unit { names: ["s", "sec", "second", "seconds"], family: "time", factor: 1.0 }
@@ -47,6 +50,7 @@ priv fn units() -> Vec<Unit> {
         Unit { names: ["KiB"], family: "data", factor: 1024.0 }
         Unit { names: ["MiB"], family: "data", factor: 1048576.0 }
         Unit { names: ["GiB"], family: "data", factor: 1073741824.0 }
+        Unit { names: ["TiB"], family: "data", factor: 1099511627776.0 }
         Unit { names: ["km/h", "kmh", "kph"], family: "speed", factor: 1.0 }
         Unit { names: ["mph"], family: "speed", factor: 1.609344 }
         Unit { names: ["m/s"], family: "speed", factor: 3.6 }
@@ -67,12 +71,17 @@ priv fn find_unit(all: Vec<Unit>, name: str) -> Option<u64> {
     .None
 }
 
-/// Where the number part of `s` ends: at the first letter, degree sign or other non-math byte.
+priv fn digit_at(s: str, i: u64) -> bool { i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 }
+
+/// Where the number part of `s` ends: at the first letter, degree sign or other non-math byte. The `e` in
+/// `1e3` or `1e-3` is part of the number.
 priv fn number_end(s: str) -> u64 {
     for i in 0..s.len() {
         let b = s.byte(i)
-        let math = (b >= 40u8 && b <= 57u8 && b != 44u8) || b == 32u8 || b == 94u8
-        if !math { return i }
+        let math = (b >= 40u8 && b <= 57u8) || b == 32u8 || b == 94u8
+        let signed = i + 1u64 < s.len() && (s.byte(i + 1u64) == 43u8 || s.byte(i + 1u64) == 45u8)
+        let power = i > 0u64 && ascii_lower(b) == 101u8 && digit_at(s, i - 1u64) && digit_at(s, i + if signed { 2u64 } else { 1u64 })
+        if !math && !power { return i }
     }
     s.len()
 }
@@ -80,7 +89,9 @@ priv fn number_end(s: str) -> u64 {
 /// Round away float noise, keeping ten significant digits for small and large values alike.
 priv fn tidy(v: f64) -> f64 {
     if v == 0.0 { return v }
-    let size = if v < 0.0 { -v } else { v }
+    let size = std.f64.abs(v)
+    // Shown with an exponent, and so with few digits already.
+    if size < 1.0e-6 || size >= 1.0e15 { return v }
     let scale: f64 = 1.0
     while size * scale < 1000000000.0 && scale < 1.0e15 { scale = scale * 10.0 }
     std.f64.round(v * scale) / scale
@@ -88,55 +99,36 @@ priv fn tidy(v: f64) -> f64 {
 
 /// Answer `<number> <unit> to|in|as <unit>`, or `None` when `query` is anything else.
 pub fn convert(query: str) -> Option<str> {
-    let q = query.trim()
+    let q = plain_signs(query.trim())
+    // No conversion is this long, and pasted text should not be searched for one.
+    if q.len() > 200u64 { return .None }
     let seps: Vec<str> = [" to ", " in ", " as "]
     let all = units()
     for sep in seps {
-        let hit = find_ci(sep, q, 0u64)
-        if hit is .Some(at) {
+        let from = 0u64
+        // Every one of them, because an inch is an `in` too: 10 in in cm.
+        while find_ci(sep, q, from) is .Some(at) {
+            from = at + 1u64
             let lhs = q[0u64..at].trim()
-            let rhs = q[at + sep.len()..].trim()
             let split = number_end(lhs)
             if split == 0u64 || split == lhs.len() { continue }
-            let from = find_unit(all, lhs[split..])
-            let to = find_unit(all, rhs)
-            if from is .Some(fi) {
-                if to is .Some(ti) {
-                    if all[fi].family != all[ti].family { return .None }
-                    let r = try evaluate(lhs[0u64..split])
-                    if r is .Ok(v) {
-                        let base = v * all[fi].factor + all[fi].offset
-                        let out = tidy((base - all[ti].offset) / all[ti].factor)
-                        return .Some("${format_value(out)} ${all[ti].names[0u64]}")
-                    }
-                }
-            }
+            let .Some(fi) = find_unit(all, lhs[split..]) else { continue }
+            let .Some(ti) = find_unit(all, q[at + sep.len()..]) else { continue }
+            if all[fi].family != all[ti].family { return .None }
+            let .Ok(v) = try evaluate(lhs[0u64..split]) else { return .None }
+            let a = v * all[fi].factor
+            let shift = all[fi].offset - all[ti].offset
+            let out = tidy(settled(a + shift, std.f64.max(std.f64.abs(a), std.f64.abs(shift))) / all[ti].factor)
+            if !std.f64.is_finite(out) { return .None }
+            return .Some("${format_value(out)} ${all[ti].names[0u64]}")
         }
     }
     .None
 }
 
-/// Answer `<a>% of <b>`.
-pub fn percent_of(query: str) -> Option<str> {
-    let q = query.trim()
-    let hit = find_ci("% of ", q, 0u64)
-    if hit is .Some(at) {
-        let a = try evaluate(q[0u64..at])
-        let b = try evaluate(q[at + 5u64..])
-        if a is .Ok(x) {
-            if b is .Ok(y) {
-                return .Some(format_value(tidy(x * y / 100.0)))
-            }
-        }
-    }
-    .None
-}
-
-/// The answer to `query`: a conversion, a percentage, or plain arithmetic.
+/// The answer to `query`: a conversion, or arithmetic.
 pub fn answer(query: str) -> Option<str> {
     let c = convert(query)
     if c is .Some(_) { return c }
-    let p = percent_of(query)
-    if p is .Some(_) { return p }
     quick(query)
 }

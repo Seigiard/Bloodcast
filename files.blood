@@ -14,11 +14,13 @@ pub fn own_path(name: str) -> str needs { std.sys.Env } {
     if dir.len() == 0u64 { "" } else { std.path.join(dir, name) }
 }
 
+/// `text` without the byte order mark that some editors start a file with.
+pub fn without_mark(text: str) -> str { if text.starts_with("\u{FEFF}") { text[3u64..].clone() } else { text.clone() } }
+
 priv fn load_path(path: str) -> Loaded needs { std.sys.Fs } {
     let got: Option<str> = try std.sys.Fs.read_text(path)
     if got is .Some(text) {
-        // Some editors start a file with a byte order mark.
-        return .Ready(if text.starts_with("\u{FEFF}") { text[3u64..].clone() } else { text.clone() })
+        return .Ready(without_mark(text))
     }
     if std.sys.Fs.exists(path) ?? true { .Unreadable } else { .Missing }
 }

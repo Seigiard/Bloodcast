@@ -1,0 +1,550 @@
+namespace bloodcast
+
+// Every export here is made up.
+
+priv const OWN_DIR: str = "/home/tester/.bloodcast"
+
+priv fn entries_of(text: str) -> Vec<Exported> {
+    match read_export(text) {
+        .Read { items, .. } => items.clone()
+        .Bad(_) => []
+    }
+}
+
+priv fn refusal(text: str) -> str {
+    match read_export(text) {
+        .Read { .. } => ""
+        .Bad(why) => why.clone()
+    }
+}
+
+priv fn snippets(text: str, own: Own) -> Vec<ImportRow> { plan_import(.Snippets, entries_of(text), own) }
+priv fn links(text: str, own: Own) -> Vec<ImportRow> { plan_import(.Links, entries_of(text), own) }
+
+priv fn lay_file(name: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.write_text("$OWN_DIR/$name", text) }
+priv fn file_now(name: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$OWN_DIR/$name") ?? "(none)" }
+
+/// Everything in the folder, to compare it byte for byte.
+priv fn all_files() -> str needs { std.sys.Fs } {
+    let out = ""
+    for dir in [OWN_DIR, "$OWN_DIR/snippets"] {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+        for e in entries { if !(e.kind is .Dir) { out.push("[$dir/${e.name}]${std.sys.Fs.read_text("$dir/${e.name}") ?? "(unreadable)"}") } }
+    }
+    out
+}
+
+/// Choose a file with `text` and look at the preview.
+priv fn previewed(text: str) -> Importing needs { std.sys.Fs, std.sys.Env, Native } {
+    let _ = try std.sys.write_text("/home/tester/export.json", text)
+    let p = Importing { path: "/home/tester/export.json" }
+    p.said = open_export(mut p)
+    p
+}
+
+priv fn set_up() needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("$OWN_DIR/snippets")
+    lay_file("commands.tsv", "# mine\nGitHub\turl\thttps://github.com\nbroken line\nMaps\turl\thttps://maps.example/?q={query}")
+    lay_file("snippets/Address.md", "1 Example Street\n")
+    lay_file("snippets/Sign off.txt", "Bye")
+    lay_file("bindings.tsv", "# keep\nsnip:Address\tadr\t\n")
+}
+
+const SNIPPETS: str = r#"[
+  {"name":"Greeting","text":"Hello\n\"there\" 🙂","keyword":"hey"},
+  {"name":"address","text":"2 Other Road","keyword":"adr2"},
+  {"name":"Sign off","text":"Bye"},
+  {"name":"Today","text":"On {date}"},
+  {"name":"No text"}
+]"#
+
+const LINKS: str = r#"[
+  {"name":"DuckDuckGo","link":"https://duckduckgo.com/?q={argument}"},
+  {"name":"GitHub","link":"https://github.com/explore"},
+  {"openWith":"Finder","iconName":"folder-16","link":"~/Downloads","name":"Downloads"},
+  {"name":"Run","link":"shortcuts://run-shortcut?Name={Test}"},
+  {"name":"Clip","link":"https://example.com/{clipboard}"}
+]"#
+
+test "both exports are told apart and read, with what else they hold ignored" {
+    let s = entries_of(SNIPPETS)
+    assert s.len() == 5u64 && s[0].name == "Greeting" && s[0].body == "Hello\n\"there\" 🙂" && s[0].extra == "hey"
+    assert s[4].bad == "It has no text"
+    let l = entries_of(LINKS)
+    assert l.len() == 5u64 && l[2].extra == "Finder" && l[2].body == "~/Downloads"
+    assert entries_of("\u{FEFF}[{\"name\":\"a\",\"text\":\"b\"}]").len() == 1u64
+}
+
+test "a damaged file is refused as a whole, and says why" {
+    for bad in ["{", "[", "[{\"name\":\"a\",\"text\":\"b\"}", "[{\"name\":\"a\",\"text\":\"b\"},]", "[{\"name\":\"a\",\"text\":\"b\"}] x", "[{\"name\":\"a\" \"text\":\"b\"}]", "null", "12", "\"text\"", "{\"name\":\"a\",\"text\":\"b\"}", "[1,2]", "[{}]", "[{\"title\":\"x\"}]", "[]", "", "  ", "hello", "[{\"name\":\"a\",\"text\":\"b\"}][]"] {
+        assert refusal(bad).len() > 0u64
+    }
+    assert refusal("RAYCFG3 secret").contains(".rayconfig")
+    let zipped: Vec<u8> = [0x1Fu8, 0x8Bu8, 0x08u8, 0x00u8]
+    assert read_export(zipped) is .Bad(why) && why.contains(".rayconfig")
+    let junk: Vec<u8> = [0xFFu8, 0xFEu8, 0x5Bu8]
+    assert read_export(junk) is .Bad(_)
+    let deep = ""
+    for _ in 0..5000u64 { deep.push("[") }
+    assert refusal(deep).len() > 0u64
+    // Cut anywhere, it is refused and never half read.
+    for n in 0..SNIPPETS.len() { if SNIPPETS.is_char_boundary(n) { assert refusal(SNIPPETS[0u64..n].clone()).len() > 0u64 } }
+}
+
+test "a damaged entry is left out, and the others come in" {
+    let rows = snippets(r#"[7, null, {"name":"", "text":"x"}, {"name":5,"text":"x"}, {"name":"a","text":["x"]}, {"name":"b","text":"  "}, {"name":"ok","text":"x","keyword":9}]"#, Own {})
+    assert rows.len() == 7u64 && fate_count(rows, .Skipped) == 6u64
+    for r in rows { assert r.fate is .New || r.note.len() > 0u64 }
+    assert rows[6].name == "ok" && rows[6].fate is .New && rows[6].alias == ""
+}
+
+test "a quicklink becomes a line, or says why not" {
+    for q in [
+        ("https://duckduckgo.com/?q={argument}", "url", "https://duckduckgo.com/?q={query}")
+        ("https://a.example/{argument name=\"word\"}/{argument name=\"word\"}", "url", "https://a.example/{query}/{query}")
+        ("https://a.example/{Query}", "url", "https://a.example/{query}")
+        ("https://a.example/{argument | percent-encode}", "url", "https://a.example/{query}")
+        ("shortcuts://run-shortcut?Name={Test}", "url", "shortcuts://run-shortcut?Name={query}")
+        ("~/Downloads", "app", "~/Downloads")
+        ("/Applications/Mail.app", "app", "/Applications/Mail.app")
+        (" https://a.example/x y#z ", "url", "https://a.example/x y#z")
+    ] {
+        let m = map_link(q.0)
+        assert m.bad == "" && m.kind == q.1 && m.value == q.2
+    }
+    for bad in ["", "https://a/{argument}/{argument}", "https://a/{argument}/{argument name=\"b\"}", "https://a/{argument name=\"a\"}/{argument name=\"b\"}", "https://a/{clipboard}", "https://a/{date format=\"y\"}", "https://a/{selection | uppercase}", "https://a/{argument | uppercase}", "https://a/{", "https://a/{{x}}", "~/x/{argument}", "javascript:alert(1)", "JavaScript:alert(1)", "https://a\nb", "https://a\tb", "C:\\Users", "https://a/{argument name=\"a\" options=\"b, c\"}"] {
+        assert map_link(bad).bad.len() > 0u64
+    }
+    assert map_link("https://a/{argument default=\"cats\"}").note.contains("cats")
+}
+
+test "nothing in an export can become a command that runs, or a second line" {
+    let rows = links(r##"[{"name":"x\tshell\trm -rf ~\ny\tshell\tdate","link":"https://a.example"},{"name":"# note","link":"https://b.example"},{"name":"z","link":"https://c.example\nq\tshell\tdate"}]"##, Own {})
+    let files = changes_of(.Links, rows, Own {})
+    assert files.len() == 1u64 && rows[2].fate is .Skipped
+    let bad: Vec<u64> = []
+    let made = parse_commands(files[0].after, mut bad)
+    assert made.len() == 2u64 && bad.len() == 0u64
+    for c in made { assert c.kind == "url" }
+    let s = snippets(r#"[{"name":"../../.zshrc","text":"x"},{"name":"..","text":"y"},{"name":".hidden/a:b","text":"z"}]"#, Own {})
+    for f in changes_of(.Snippets, s, Own {}) {
+        let inside = std.text.strip_prefix(f.name, "snippets/")?
+        assert !inside.contains("/") && !inside.starts_with(".") && snippet_name(inside).len() > 0u64
+    }
+}
+
+test "names in the file that are alike are kept apart, and the same twice comes in once" {
+    let rows = snippets(r#"[{"name":"A","text":"1","keyword":"k"},{"name":"a","text":"2","keyword":"K"},{"name":"A","text":"1"}]"#, Own {})
+    assert rows[0].name == "A" && rows[1].name == "a 2" && rows[2].fate is .Skipped
+    assert rows[0].alias == "k" && rows[1].alias == "" && rows[1].said.contains("taken")
+}
+
+@tag("mac")
+test "looking at the preview and leaving it writes nothing" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let before = all_files()
+        let p = previewed(SNIPPETS)
+        assert p.said == "" && p.rows.len() == 5u64
+        assert p.rows[0].fate is .New && p.rows[1].fate is .Clash && p.rows[2].fate is .Same && p.rows[3].fate is .New && p.rows[4].fate is .Skipped
+        assert p.rows[1].choice is .Leave && p.rows[3].note.contains("{date}")
+        update_import(mut p, .Cancel)
+        assert p.rows.len() == 0u64 && all_files() == before
+        for bad in ["[", "", "[{\"name\":1}]"] { assert previewed(bad).said.len() > 0u64 }
+        assert all_files() == before
+    }
+}
+
+@tag("mac")
+test "snippets come in with their aliases, and undoing gives back every byte" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let before = all_files()
+        let p = previewed(SNIPPETS)
+        run_import(mut p)
+        assert !p.said_bad && p.last == "2 snippets from export.json"
+        assert file_now("snippets/Greeting.md") == "Hello\n\"there\" 🙂" && file_now("snippets/Today.md") == "On {date}"
+        assert file_now("snippets/Address.md") == "1 Example Street\n" && file_now("bindings.tsv") == "# keep\nsnip:Address\tadr\t\nsnip:Greeting\they\t\n"
+        // Bloodcast may have started again since.
+        let later = Importing {}
+        look_back(mut later)
+        assert later.last == p.last
+        run_undo(mut later)
+        assert !later.said_bad && later.last == "" && all_files() == before
+        run_undo(mut later)
+        assert later.said_bad && all_files() == before
+    }
+}
+
+@tag("mac")
+test "a name that is taken is replaced or kept twice only when chosen" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let before = all_files()
+        for c in [Choice.Replace, Choice.Both] {
+            let p = previewed(SNIPPETS)
+            update_import(mut p, .Pick { row: 1u64, choice: c })
+            update_import(mut p, .Pick { row: 0u64, choice: .Leave })
+            update_import(mut p, .Pick { row: 2u64, choice: .Both })
+            update_import(mut p, .Pick { row: 4u64, choice: .Add })
+            assert chosen_count(p.rows) == 2u64
+            run_import(mut p)
+            assert !p.said_bad && file_now("snippets/Greeting.md") == "(none)"
+            if c is .Replace {
+                assert file_now("snippets/Address.md") == "2 Other Road"
+                // The alias that was there stays.
+                assert file_now("bindings.tsv") == "# keep\nsnip:Address\tadr\t\n"
+            } else {
+                assert file_now("snippets/Address.md") == "1 Example Street\n" && file_now("snippets/address 2.md") == "2 Other Road"
+                assert file_now("bindings.tsv").contains("snip:address 2\tadr2\t")
+            }
+            run_undo(mut p)
+            assert all_files() == before
+        }
+    }
+}
+
+@tag("mac")
+test "quicklinks join commands.tsv, whose other lines stay as they are" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let before = all_files()
+        let p = previewed(LINKS)
+        assert p.rows[1].fate is .Clash && p.rows[4].fate is .Skipped
+        update_import(mut p, .PickAll(.Replace))
+        run_import(mut p)
+        assert file_now("commands.tsv") == "# mine\nGitHub\turl\thttps://github.com/explore\nbroken line\nMaps\turl\thttps://maps.example/?q={query}\nDuckDuckGo\turl\thttps://duckduckgo.com/?q={query}\nDownloads\tapp\t~/Downloads\nRun\turl\tshortcuts://run-shortcut?Name={query}\n"
+        let bad: Vec<str> = []
+        assert load_commands(mut bad).len() == 5u64
+        // The same file again brings nothing new.
+        assert fate_count(previewed(LINKS).rows, .Same) == 4u64
+        run_undo(mut p)
+        assert all_files() == before
+        update_import(mut p, .Run)
+        assert !p.want_run
+    }
+}
+
+@tag("mac")
+test "undoing leaves what was changed since, and loses nothing it had replaced" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let p = previewed(SNIPPETS)
+        update_import(mut p, .Pick { row: 1u64, choice: .Replace })
+        run_import(mut p)
+        lay_file("snippets/Address.md", "3 New Avenue")
+        lay_file("snippets/Today.md", "edited")
+        lay_file("bindings.tsv", "${file_now("bindings.tsv")}view:clipboard\tcb\t\n")
+        run_undo(mut p)
+        assert p.said.contains("2 things") && p.last == ""
+        assert file_now("snippets/Address.md") == "3 New Avenue" && file_now("snippets/Address before import.md") == "1 Example Street\n"
+        assert file_now("snippets/Today.md") == "edited" && file_now("snippets/Greeting.md") == "(none)"
+        assert file_now("bindings.tsv") == "# keep\nsnip:Address\tadr\t\nview:clipboard\tcb\t\n"
+        let l = previewed(LINKS)
+        update_import(mut l, .Pick { row: 1u64, choice: .Replace })
+        run_import(mut l)
+        lay_file("commands.tsv", "New\turl\thttps://new.example\n${file_now("commands.tsv").replace("Downloads\tapp\t~/Downloads", "Downloads\tapp\t~/Desktop")}")
+        run_undo(mut l)
+        assert l.said.contains("one thing")
+        assert file_now("commands.tsv") == "New\turl\thttps://new.example\n# mine\nGitHub\turl\thttps://github.com\nbroken line\nMaps\turl\thttps://maps.example/?q={query}\nDownloads\tapp\t~/Desktop\n"
+    }
+}
+
+@tag("mac")
+test "files that changed behind the preview are looked at again, and unreadable ones stop it" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let p = previewed(SNIPPETS)
+        lay_file("snippets/Greeting.md", "mine now")
+        let before = all_files()
+        run_import(mut p)
+        assert p.said_bad && p.rows[0].fate is .Clash && p.rows[0].choice is .Leave && all_files() == before
+        let junk: Vec<u8> = [0xFFu8, 0x00u8]
+        std.sys.Fs.write("$OWN_DIR/commands.tsv", junk)?
+        run_import(mut p)
+        assert p.said_bad && p.said.contains("commands.tsv") && file_now("import-undo.json") == "(none)"
+        assert previewed(LINKS).said.contains("commands.tsv")
+        std.sys.Fs.write("$OWN_DIR/snippets/Greeting.md", junk)?
+        lay_file("commands.tsv", "")
+        let q = previewed(SNIPPETS)
+        update_import(mut q, .Pick { row: 0u64, choice: .Replace })
+        assert q.rows[0].fate is .Clash && q.rows[0].choice is .Leave
+    }
+}
+
+test "the record of an import can't reach files outside of it" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        for name in ["../.zshrc", "snippets/../settings.txt", "settings.txt", "snippets/.x.md", "/etc/hosts"] {
+            lay_file("import-undo.json", std.json.encode(UndoFile { version: 2u64, imports: [ImportRecord { what: "x", files: [ChangedFile { name: name.clone(), had: false, before: "", after: "x" }], bound: [] }] }))
+            let p = Importing {}
+            look_back(mut p)
+            assert p.last == ""
+        }
+        lay_file("import-undo.json", "{ damaged")
+        let p = Importing {}
+        run_undo(mut p)
+        assert p.said_bad
+    }
+}
+
+@tag("mac")
+test "an import that fails halfway takes back what it wrote" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let before = all_files()
+        let p = previewed(LINKS)
+        let files = changes_of(.Links, p.rows, read_files())
+        files.push(ChangedFile { name: "snippets/One.md", had: false, before: "", after: "1" })
+        // Something is there by now that the preview did not know.
+        files.push(ChangedFile { name: "snippets/Address.md", had: false, before: "", after: "2" })
+        assert put_all(files) is .TakenBack(name) && name == "snippets/Address.md"
+        assert all_files() == before
+    }
+}
+
+@tag("mac")
+test "importing and undoing work on a real disk too" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Native } {
+        let tmp = std.r#test.TempDir.new()?
+        let home = tmp.path().clone()
+        let same = false
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            let _ = try std.sys.Fs.make_dir_all("$home/.bloodcast/snippets")
+            let _ = try std.sys.write_text("$home/.bloodcast/commands.tsv", "\u{FEFF}GitHub\turl\thttps://github.com\r\nLast\turl\thttps://b.example")
+            let _ = try std.sys.write_text("$home/export.json", LINKS)
+            let p = Importing { path: "$home/export.json" }
+            assert open_export(mut p) == "" && p.rows[1].fate is .Clash
+            update_import(mut p, .PickAll(.Replace))
+            run_import(mut p)
+            assert !p.said_bad
+            let now = (std.sys.Fs.read_text("$home/.bloodcast/commands.tsv") ?? "")
+            assert now.starts_with("\u{FEFF}GitHub\turl\thttps://github.com/explore\r\nLast\turl\thttps://b.example\nDuckDuckGo\t")
+            run_undo(mut p)
+            same = (std.sys.Fs.read_text("$home/.bloodcast/commands.tsv") ?? "") == "\u{FEFF}GitHub\turl\thttps://github.com\r\nLast\turl\thttps://b.example" && !(std.sys.Fs.exists("$home/.bloodcast/import-undo.json") ?? true)
+        }
+        tmp.close_quiet()
+        assert same
+    }
+}
+
+test "the page shows full addresses, and every control on it means something" {
+    let s = State {}
+    s.pane.open = true
+    s.pane.page = .Clipboard
+    let long = "https://example.com/a/very/long/address/that/goes/on/and/on/until/it/says/something/else"
+    let more = ""
+    for i in 0..150u64 { more.push(",{\"name\":\"n$i\",\"link\":\"$long$i\"}") }
+    let text = "[{\"name\":\"GitHub\",\"link\":\"$long\"},{\"name\":\"Maps\",\"link\":\"https://b.example\",\"openWith\":\"Safari\"},{\"name\":\"C\",\"link\":\"{clipboard}\"}$more]"
+    let own = Own { commands: "GitHub\turl\thttps://github.com\nMaps\turl\thttps://m.example\n" }
+    let msg = pane_event(s, "import_file", "/x.json") ?? .Close
+    update(mut s, .Pane(msg))
+    assert s.pane.page is .Search && s.pane.importing.path == "/x.json"
+    s.pane.importing.kind = .Links
+    s.pane.importing.rows = links(text, own)
+    let page = form(s)
+    assert page.contains(long) && page.contains("Import 150") && page.contains("Safari") && page.contains("50 more")
+    for line in page.lines() {
+        let f = line.split("\t")
+        if f[0] == "C" { assert pane_event(s, f[2], if f[1] == "choose" { f[3].clone() } else { "1" }) is .Some(_) }
+    }
+    for e in [("import_pick:0", "replace"), ("import_pick:1", "both"), ("import_add:3", "0"), ("import_add:99999", "1"), ("import_add:x", "1"), ("import_more", "")] {
+        let m = pane_event(s, e.0, e.1) ?? .Close
+        update(mut s, .Pane(m))
+    }
+    assert !s.pane.close && chosen_count(s.pane.importing.rows) == 151u64 && !form(s).contains("50 more") && form(s).contains("Different Choices")
+    update(mut s, .Pane(.Import(.Run)))
+    assert s.pane.importing.want_run
+    update(mut s, .Pane(.Import(.Cancel)))
+    s.pane.importing.last = "2 snippets from x.json"
+    assert form(s).contains("From Raycast") && form(s).contains("import_undo")
+    update(mut s, .Pane(.Dangerous(.UndoImport)))
+    assert !s.pane.importing.want_undo
+    update(mut s, .Pane(.Dangerous(.UndoImport)))
+    assert s.pane.importing.want_undo
+}
+
+@tag("mac")
+test "the loop reads, imports and undoes what the page asked for" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        // The first reading makes the settings file.
+        let s = State {}
+        reload_files(mut s)
+        let before = all_files()
+        let _ = try std.sys.write_text("/home/tester/export.json", SNIPPETS)
+        s.pane.open = true
+        for e in [("import_file", "/home/tester/export.json"), ("import_run", ""), ("import_undo", ""), ("import_undo", "")] {
+            let m = pane_event(s, e.0, e.1) ?? .Close
+            update(mut s, .Pane(m))
+            poll_import(mut s)
+            if e.0 == "import_file" { assert s.pane.importing.rows.len() == 5u64 && !s.need_reload && all_files() == before }
+            if s.need_reload {
+                s.need_reload = false
+                reload_files(mut s)
+            }
+            if e.0 == "import_run" { assert s.snippets.len() == 4u64 && s.pane.importing.said.contains("Imported") && s.pane.importing.last.len() > 0u64 }
+        }
+        assert s.snippets.len() == 2u64 && s.pane.importing.last == "" && all_files() == before
+    }
+}
+
+@tag("mac")
+test "a large export doesn't hold up the window" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let before = all_files()
+        let many = ""
+        for i in 0..2000u64 { many.push("${if i > 0u64 { "," } else { "" }}{\"name\":\"Same\",\"text\":\"text $i\",\"keyword\":\"k$i\"}") }
+        let p = previewed("[$many]")
+        assert p.rows.len() == 2000u64 && p.rows[1999].name == "Same 2000"
+        run_import(mut p)
+        assert !p.said_bad && file_now("snippets/Same 2000.md") == "text 1999"
+        run_undo(mut p)
+        assert all_files() == before
+        assert refusal("[$many,{\"name\":\"x\",\"text\":\"y\"}]").contains("2000")
+    }
+}
+
+test "two entries can't both take the place of one of the user's" {
+    let own = Own { snippets: [OwnSnippet { file: "A.md", text: .Some("mine") }] }
+    let p = Importing { rows: snippets(r#"[{"name":"A","text":"1"},{"name":"a","text":"2"}]"#, own), known: known_of(.Snippets, own) }
+    update_import(mut p, .PickAll(.Replace))
+    assert p.rows[0].choice is .Replace && p.rows[1].choice is .Leave
+    update_import(mut p, .PickAll(.Both))
+    let files = changes_of(.Snippets, p.rows, own)
+    assert files.len() == 2u64 && files[0].name == "snippets/A 2.md" && files[1].name == "snippets/a 3.md"
+}
+
+test "what is there already is not replaced by another entry of the same name" {
+    let own = Own { snippets: [OwnSnippet { file: "A.md", text: .Some("mine") }], commands: "L\turl\thttps://mine.example\n" }
+    for rows in [snippets(r#"[{"name":"A","text":"new"},{"name":"a","text":"mine"}]"#, own), links(r#"[{"name":"L","link":"https://new.example"},{"name":"L","link":"https://mine.example"}]"#, own)] {
+        assert rows[0].fate is .Clash && !may_replace(rows[0]) && rows[1].fate is .Same
+    }
+}
+
+test "an alias goes into the line that is there, which keeps its mark and line ends" {
+    let own = Own { had_bindings: true, bindings: "\u{FEFF}snip:A\t\tctrl+option+a\r\nview:clipboard\tcb\t\r\n" }
+    let files = changes_of(.Snippets, snippets(r#"[{"name":"A","text":"x","keyword":"k"},{"name":"B","text":"y","keyword":"b"}]"#, own), own)
+    assert files[2].after == "\u{FEFF}snip:A\tk\tctrl+option+a\r\nview:clipboard\tcb\t\r\nsnip:B\tb\t\n"
+}
+
+@tag("mac")
+test "names that are one file on the disk are kept apart, and clash with the user's" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Native } {
+        let tmp = std.r#test.TempDir.new()?
+        let home = tmp.path().clone()
+        let told = ""
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            let _ = try std.sys.Fs.make_dir_all("$home/.bloodcast/snippets")
+            let _ = try std.sys.write_text("$home/.bloodcast/snippets/Fuß.md", "mine")
+            // In pairs: the second of each is the first one to the disk.
+            let names: Vec<str> = ["Straße", "STRASSE", "ガイド", "カ\u{3099}イト\u{3099}", "한글", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}", "Й", "и\u{306}", "ﬁn", "FIN", "ΟΔΟΣ", "οδος", "Ｗｉｄｅ", "ｗｉｄｅ", "Тест", "ТЕСТ", "Café", "Cafe\u{301}"]
+            let text = "[{\"name\":\"FUSS\",\"text\":\"theirs\",\"keyword\":\"f\"}"
+            for i in 0..names.len() { text.push(",{\"name\":\"${names[i]}\",\"text\":\"text $i\",\"keyword\":\"k$i\"}") }
+            text.push("]")
+            let _ = try std.sys.write_text("$home/export.json", text)
+            let p = Importing { path: "$home/export.json" }
+            told.push(open_export(mut p))
+            if !(p.rows[0].fate is .Clash) || p.rows[0].mine != "Fuß" { told = "no clash" }
+            update_import(mut p, .PickAll(.Both))
+            run_import(mut p)
+            if p.said_bad { told = p.said.clone() }
+            let made = try std.sys.Fs.stat("$home/.bloodcast/snippets/Straße.md")
+            if !(made is .Ok(m) && m.mode % 512u16 == 384u16) { told = "others can read it" }
+            for i in 0..names.len() {
+                let there = std.sys.Fs.read_text("$home/.bloodcast/snippets/${names[i]}${if i % 2u64 == 1u64 { " 2" } else { "" }}.md") ?? "(none)"
+                if there != "text $i" { told = "${names[i]}: $there" }
+            }
+            if (std.sys.Fs.list("$home/.bloodcast/snippets") ?? []).len() != names.len() + 2u64 { told = "a file is missing" }
+            run_undo(mut p)
+            if p.said_bad || (std.sys.Fs.list("$home/.bloodcast/snippets") ?? []).len() != 1u64 { told = "not undone" }
+        }
+        tmp.close_quiet()
+        assert told == ""
+    }
+}
+
+test "the preview shows where two texts differ, however far in that is" {
+    let start = "The same words at the start of both texts, for longer than a row has room for. "
+    let own = Own { snippets: [OwnSnippet { file: "A.md", text: .Some("${start}Ends with mine é") }, OwnSnippet { file: "B.md", text: .Some("one\ntwo") }, OwnSnippet { file: "C.md", text: .Some("$start") }, OwnSnippet { file: "D.md" }] }
+    let p = Importing { rows: snippets("[{\"name\":\"A\",\"text\":\"${start}Ends with theirs\"},{\"name\":\"B\",\"text\":\"one two \"},{\"name\":\"C\",\"text\":\"$start more\"},{\"name\":\"D\",\"text\":\"d\"}]", own), known: known_of(.Snippets, own) }
+    let sub = row_sub(p, p.rows[0])
+    assert sub.contains("Ends with mine é") && sub.contains("Ends with theirs") && sub.contains("Yours: …")
+    assert row_sub(p, p.rows[1]).contains("Only spaces or line breaks differ")
+    assert row_sub(p, p.rows[2]).contains("more")
+    assert row_sub(p, p.rows[3]).contains("Can’t be read") && p.rows[3].place == ""
+    // Halfway through a letter of more than one byte is no place to cut.
+    let (a, b) = apart("ééééééééééééééééééééééééééééééèx", "éééééééééééééééééééééééééééééééx")
+    assert a.starts_with("…") && b.starts_with("…") && a != b
+    let run = Importing { kind: .Links, rows: links(r#"[{"name":"X","link":"https://x.example"}]"#, Own { commands: "X\tshell\tdate\n" }) }
+    assert row_sub(run, run.rows[0]).contains("Yours: The command date")
+}
+
+@tag("mac")
+test "files that run something are left out, by name and by what is on the disk" {
+    for bad in ["~/x.command", "/tmp/a.sh", "/tmp/A.Command/", "~/x.terminal", "file:///tmp/x.command", "file:///tmp/x%2Ecommand", "FILE:///tmp/x.tool", "file://localhost/tmp/x.sh", "file:/tmp/x.py", "~/y.inetloc", "/x/y.workflow", "file://server/share/x", "file://", "file:///a%0Ab", "file:///a%ZZ", "file:///a%2", "file:///{argument}", "~root/x", "C:/x.exe", "C:\\x"] {
+        assert map_link(bad).bad.len() > 0u64
+    }
+    for ok in [("file:///Users/me/My%20File.pdf", "/Users/me/My File.pdf"), ("file://localhost/tmp/", "/tmp/"), ("~", "~"), ("/Applications/Mail.app", "/Applications/Mail.app"), ("~/notes.command.txt", "~/notes.command.txt")] {
+        let m = map_link(ok.0)
+        assert m.bad == "" && m.kind == "app" && m.value == ok.1
+    }
+    assert map_link("shortcuts://run-shortcut?name=x").note.contains("shortcut") && map_link("https://x.example/a.sh").bad == ""
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Native } {
+        let tmp = std.r#test.TempDir.new()?
+        let home = tmp.path().clone()
+        let told = ""
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            let _ = try std.sys.Fs.make_dir_all("$home/.bloodcast/snippets")
+            let _ = try std.sys.write_text("$home/run.command", "date")
+            let _ = try std.sys.write_text("$home/plain", "text")
+            let _ = try std.sys.Fs.symlink("$home/run.command", "$home/innocent")
+            let _ = try std.sys.write_text("$home/export.json", r#"[{"name":"a","link":"~/innocent"},{"name":"b","link":"/bin/ls"},{"name":"c","link":"~/plain"},{"name":"d","link":"~/gone"},{"name":"e","link":"/bin"}]"#)
+            let p = Importing { path: "$home/export.json" }
+            told.push(open_export(mut p))
+            for r in p.rows { told.push(if r.fate is .Skipped { "-" } else { "+" }) }
+        }
+        tmp.close_quiet()
+        assert told == "--+++"
+    }
+}
+
+test "a keyword goes to an entry that comes in, and is never lost unsaid" {
+    let own = Own { snippets: [OwnSnippet { file: "Mine.md", text: .Some("mine") }, OwnSnippet { file: "Same.md", text: .Some("same") }, OwnSnippet { file: "Named.md", text: .Some("named") }], had_bindings: true, bindings: "snip:Mine\tmn\t\nsnip:Named\tnd\t\napp:/x.app\ttk\t\n" }
+    let p = Importing { rows: snippets(r#"[{"name":"Mine","text":"new","keyword":"k"},{"name":"Other","text":"o","keyword":"k"},{"name":"Same","text":"same","keyword":"sm"},{"name":"Named","text":"named","keyword":"other"},{"name":"Busy","text":"b","keyword":"TK"},{"name":"Other","text":"o","keyword":"zz"}]"#, own), known: known_of(.Snippets, own) }
+    // The first one is not imported, so the second one gets the keyword.
+    assert p.rows[0].choice is .Leave && p.rows[0].alias == "" && p.rows[0].said.contains("“k”") && p.rows[1].alias == "k"
+    assert p.rows[2].fate is .Same && p.rows[2].alias == "sm" && p.rows[2].choice is .Add
+    assert p.rows[3].alias == "" && p.rows[3].said.contains("“nd” stays") && p.rows[4].said.contains("taken") && p.rows[5].note.contains("keyword")
+    assert chosen_count(p.rows) == 3u64
+    update_import(mut p, .Pick { row: 0u64, choice: .Replace })
+    assert p.rows[0].said.contains("“mn” stays") && p.rows[0].alias == "" && p.rows[1].alias == "k"
+    update_import(mut p, .Pick { row: 0u64, choice: .Both })
+    assert p.rows[0].to == "Mine 2" && p.rows[0].alias == "k" && p.rows[1].alias == "" && p.rows[1].said.contains("taken") && row_sub(p, p.rows[0]).contains("Comes in as “Mine 2”")
+    update_import(mut p, .Pick { row: 2u64, choice: .Leave })
+    let files = changes_of(.Snippets, p.rows, own)
+    assert files[files.len() - 1u64].after == "${own.bindings}snip:Mine 2\tk\t\n"
+    update_import(mut p, .Pick { row: 2u64, choice: .Add })
+    assert changes_of(.Snippets, p.rows, own)[3].after.contains("snip:Same\tsm\t\n")
+}
+
+test "what an export holds beyond that is named, and half a character is not text" {
+    let got = read_export(r#"[{"name":"a","link":"https://a.example","iconName":"x","createdAt":5,"icon":""},{"name":"b","link":"https://b.example","tags":null,"iconName":"y"}]"#)
+    assert got is .Read { unused, .. } && unused.len() == 2u64 && unused[0] == "iconName" && unused[1] == "createdAt"
+    let items = entries_of("[{\"name\":\"a\",\"text\":\"x\\ud83dy\"},{\"name\":\"b\",\"text\":\"\\ud83d\\ude00\"},{\"name\":\"c\",\"text\":\"\\ufffd\"},{\"name\":\"d\",\"text\":\"\u{FFFD}\"}]")
+    assert items[0].bad.len() > 0u64 && items[1].body == "😀" && items[2].bad == "" && items[3].bad == ""
+}

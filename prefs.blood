@@ -2,9 +2,11 @@
 /// single lines of it, so comments and order survive.
 namespace bloodcast
 
-pub const DEFAULT_SETTINGS: str = "# Bloodcast settings. Change them in the settings window (Cmd+,), or here and then press Cmd+R.\n#\n# The shortcut that shows and hides the palette: one or more of cmd, option, ctrl and shift, then a\n# letter, a digit, space, an arrow, or f1 to f12, joined by +\nhotkey = option+space\n#\n# Clipboard history, and how many hours to keep a copy. 0 keeps it until Bloodcast quits.\nclipboard = on\nclipboard_hours = 0\n#\n# What a search in All looks through, besides apps.\ncommands = on\nsnippets = on\nsystem_settings = on\nsystem_actions = on\n#\n# Paste a chosen clip or snippet into the app you came from, instead of only copying it.\npaste = on\n#\n# The icon in the menu bar.\nmenu_bar = on\n#\n# Ask GitHub once a day whether a newer version is out.\nupdates = on\n"
+pub const DEFAULT_SETTINGS: str = "# Bloodcast settings. Change them in the settings window (Cmd+,), or here and then press Cmd+R.\n#\n# The shortcut that shows and hides Bloodcast: one or more of cmd, option, ctrl and shift, then a\n# letter, a digit, space, or f1 to f12, joined by +\nhotkey = option+space\n#\n# Clipboard history, and how many hours to keep a copy. 0 keeps it until Bloodcast quits.\nclipboard = on\nclipboard_hours = 0\n#\n# Keep copied images too, and the apps whose copies are never kept, separated by commas.\nclipboard_images = on\nclipboard_skip = Passwords, Keychain Access\n#\n# What the search looks through, besides apps.\ncommands = on\nsnippets = on\nsystem_settings = on\nsystem_actions = on\nfiles = on\n#\n# Where files are looked for: home, documents (Desktop, Documents and Downloads) or mac.\nfiles_in = home\n#\n# Read the text in screenshots on this Mac, so that they can be found by what they say.\nscreenshot_text = on\n#\n# Where Search the web goes: google, duckduckgo, bing, ecosia or kagi.\nweb = google\n#\n# Paste a chosen copy or snippet into the app you came from, instead of only copying it.\npaste = on\n#\n# The icon in the menu bar.\nmenu_bar = on\n#\n# Ask GitHub once a day whether a newer version is out.\nupdates = on\n"
 
 pub const DEFAULT_HOTKEY: str = "option+space"
+/// Apps that hold passwords. Most mark what they copy as secret, and this covers the rest.
+pub const DEFAULT_SKIP: str = "Passwords, Keychain Access"
 /// Ten years, which is as good as forever and keeps the arithmetic safe.
 priv const MAX_CLIP_HOURS: i64 = 87600
 
@@ -20,6 +22,44 @@ pub struct Prefs {
     pub paste: bool = true
     pub menu_bar: bool = true
     pub updates: bool = true
+    pub images: bool = true
+    pub files: bool = true
+    pub read_screenshots: bool = true
+    /// Apps whose copies are never kept, by the names macOS shows.
+    pub skip: Vec<str> = names_of(DEFAULT_SKIP)
+    pub files_in: str = "home"
+    pub web: str = "google"
+}
+
+/// Names separated by commas.
+pub fn names_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") { if part.trim().len() > 0u64 { out.push(part.trim()) } }
+    out
+}
+
+/// How the settings file names an app: on one line and without the comma, which would make it two.
+pub fn skip_name(app: str) -> str { app.replace(",", " ").replace("\n", " ").trim() }
+
+/// The search engines, as the settings file names them, as people do, and the start of a search.
+pub const ENGINES: [(str, str, str); 5] = [
+    ("google", "Google", "https://www.google.com/search?q=")
+    ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=")
+    ("bing", "Bing", "https://www.bing.com/search?q=")
+    ("ecosia", "Ecosia", "https://www.ecosia.org/search?q=")
+    ("kagi", "Kagi", "https://kagi.com/search?q=")
+]
+
+/// The places files are looked for in.
+pub const PLACES: [(str, str); 3] = [
+    ("home", "Your home folder")
+    ("documents", "Desktop, Documents and Downloads")
+    ("mac", "This whole Mac")
+]
+
+pub fn engine_of(p: Prefs) -> (str, str, str) {
+    for e in ENGINES { if e.0 == p.web { return e.clone() } }
+    ENGINES[0].clone()
 }
 
 /// The settings that are on or off.
@@ -33,6 +73,9 @@ pub enum Switch {
     Paste
     MenuBar
     Updates
+    Images
+    Files
+    ReadScreenshots
 }
 
 /// Its name in the settings file.
@@ -46,6 +89,9 @@ pub fn Switch.name(w: Switch) -> str {
         .Paste => "paste"
         .MenuBar => "menu_bar"
         .Updates => "updates"
+        .Images => "clipboard_images"
+        .Files => "files"
+        .ReadScreenshots => "screenshot_text"
     }
 }
 
@@ -59,6 +105,9 @@ pub fn Prefs.is_on(p: Prefs, w: Switch) -> bool {
         .Paste => p.paste
         .MenuBar => p.menu_bar
         .Updates => p.updates
+        .Images => p.images
+        .Files => p.files
+        .ReadScreenshots => p.read_screenshots
     }
 }
 
@@ -72,6 +121,9 @@ pub fn Prefs.set(mut p: Prefs, w: Switch, on: bool) {
         .Paste => p.paste = on,
         .MenuBar => p.menu_bar = on,
         .Updates => p.updates = on,
+        .Images => p.images = on,
+        .Files => p.files = on,
+        .ReadScreenshots => p.read_screenshots = on,
     }
 }
 
@@ -139,19 +191,14 @@ pub fn parse_hotkey(text: str) -> Option<Hotkey> {
     .Some(hk)
 }
 
-/// A configuration file can put modifiers on either side of the main key.
-priv fn hotkey_name(text: str) -> str {
+/// The letter or digit a shortcut ends in, lowercase, or 0. Where that key is depends on the keyboard
+/// layout, which only macOS knows.
+pub fn hotkey_letter(text: str) -> u8 {
     for part in text.split("+") {
         let key = part.trim()
-        if key_code(key) is .Some(_) { return key.clone() }
+        if key.len() == 1u64 { return ascii_lower(key.byte(0u64)) }
     }
-    ""
-}
-
-/// Letters and digits depend on the keyboard layout, which only macOS knows.
-pub fn hotkey_letter(text: str) -> u8 {
-    let key = hotkey_name(text)
-    if key.len() == 1u64 { ascii_lower(key.byte(0u64)) } else { 0u8 }
+    0u8
 }
 
 /// What pressing keys while recording a shortcut comes to.
@@ -202,16 +249,16 @@ pub fn hotkey_caps(text: str) -> Vec<str> {
     if hk.opt { out.push("⌥") }
     if hk.shift { out.push("⇧") }
     if hk.cmd { out.push("⌘") }
+    let letter = hotkey_letter(text)
     if !known || hk.code == 49u32 {
         out.push("Space")
+    } else if hk.code >= 123u32 && hk.code <= 126u32 {
+        out.push(match hk.code { 123 => "←", 124 => "→", 125 => "↓", _ => "↑" })
+    } else if letter > 0u8 {
+        out.push(std.text.ascii_upper_str(std.text.from_scalar(letter.to_u32())))
     } else {
-        out.push(match hk.code {
-            123 => "←"
-            124 => "→"
-            125 => "↓"
-            126 => "↑"
-            _ => std.text.ascii_upper_str(hotkey_name(text))
-        })
+        // The key may stand before the others: f5+cmd.
+        for part in text.split("+") { if key_code(part.trim()) is .Some(_) { out.push(std.text.ascii_upper_str(part.trim())) } }
     }
     out
 }
@@ -249,20 +296,23 @@ pub fn setting(text: str, name: str) -> str {
 }
 
 /// The settings text with `name` set to `value`: in the line that has it, else in a new one at the end.
+/// Everything else stays as it is, down to the line ends.
 pub fn with_setting(text: str, name: str, value: str) -> str {
-    let out = ""
-    let done = false
-    for line in text.lines() {
-        if !done && sets(line, name) is .Some(_) {
-            out.push("$name = $value\n")
-            done = true
-        } else {
-            out.push(line)
-            out.push("\n")
-        }
+    let lines = text.split("\n")
+    let made = "$name = $value"
+    if lines.find_index(|l| sets(bare(l), name) is .Some(_)) is .Some(at) {
+        lines[at] = instead(lines[at], made)
+        return std.text.join(lines, "\n")
     }
-    if !done { out.push("$name = $value\n") }
-    out
+    let whole = text.len() == 0u64 || text.ends_with("\n")
+    let end = if text.ends_with("\r\n") || (!whole && text.contains("\r\n")) { "\r\n" } else { "\n" }
+    "$text${if whole { "" } else { end }}$made$end"
+}
+
+/// Whether the settings text has a line for `name`, even an empty one.
+priv fn has_setting(text: str, name: str) -> bool {
+    for line in text.lines() { if sets(line, name) is .Some(_) { return true } }
+    false
 }
 
 /// Read every setting. A value that makes no sense leaves the default and adds a line to `problems`.
@@ -272,9 +322,9 @@ pub fn parse_prefs(text: str, mut problems: Vec<str>) -> Prefs {
     if parse_hotkey(hotkey) is .Some(_) {
         p.hotkey = hotkey
     } else if hotkey.len() > 0u64 {
-        problems.push("Unknown shortcut in settings.txt, using Option+Space")
+        problems.push("settings.txt: hotkey should be like option+space, which is used for now")
     }
-    let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Panes, .System, .Paste, .MenuBar, .Updates]
+    let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Panes, .System, .Paste, .MenuBar, .Updates, .Images, .Files, .ReadScreenshots]
     for w in all {
         let v = setting(text, w.name())
         if v.len() == 0u64 || eq_ci(v, "on") || eq_ci(v, "yes") || eq_ci(v, "true") { continue }
@@ -287,7 +337,16 @@ pub fn parse_prefs(text: str, mut problems: Vec<str>) -> Prefs {
     let hours = setting(text, "clipboard_hours")
     if hours.len() > 0u64 {
         let n = std.num.parse_i64(hours) ?? -1
-        if n >= 0 && n <= MAX_CLIP_HOURS { p.clip_hours = n } else { problems.push("settings.txt: clipboard_hours should be a number, or 0") }
+        if n >= 0 && n <= MAX_CLIP_HOURS { p.clip_hours = n } else { problems.push("settings.txt: clipboard_hours should be a whole number, or 0 to keep copies") }
+    }
+    if has_setting(text, "clipboard_skip") { p.skip = names_of(setting(text, "clipboard_skip")) }
+    let place = std.text.ascii_lower_str(setting(text, "files_in"))
+    if place.len() > 0u64 {
+        if PLACES.find_index(|x| x.0 == place) is .Some(_) { p.files_in = place } else { problems.push("settings.txt: files_in should be home, documents or mac") }
+    }
+    let web = std.text.ascii_lower_str(setting(text, "web"))
+    if web.len() > 0u64 {
+        if ENGINES.find_index(|x| x.0 == web) is .Some(_) { p.web = web } else { problems.push("settings.txt: web should be google, duckduckgo, bing, ecosia or kagi") }
     }
     p
 }
@@ -301,7 +360,7 @@ pub fn load_prefs(mut problems: Vec<str>) -> Prefs needs { std.sys.Fs, std.sys.E
 
 /// Write one setting back. Returns false when the file could not be changed.
 pub fn save_setting(name: str, value: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    let text = match load_own("settings.txt") {
+    let text = match load_exact("settings.txt") {
         .Ready(t) => t.clone()
         .Missing => DEFAULT_SETTINGS.clone()
         .Unreadable => return false

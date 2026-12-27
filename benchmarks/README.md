@@ -4,13 +4,19 @@ Run on a logged-in Apple silicon Mac with Metal, Python 3.9+, Git, Clang and the
 
 ```sh
 git fetch upstream main
-python3 benchmarks/run.py --rounds 8 > before.json
+control=$(git rev-parse upstream/main)
+python3 benchmarks/run.py --rounds 8 --upstream "$control" > before.json
 # After committing a change, use the same upstream revision and benchmark scripts.
-python3 benchmarks/run.py --rounds 8 --upstream 9dc747a > after.json
+python3 benchmarks/run.py --rounds 8 --upstream "$control" > after.json
 python3 benchmarks/compare.py before.json after.json --max-increase-pct 10
 ```
 
-Replace the example upstream hash with the one in `before.json`. Set `--fork` to test another committed revision. The defaults are `upstream/main` and `HEAD`. Local edits to the app are excluded. Results go to stdout as JSON and progress goes to stderr.
+Both revisions need the headless palette. For the first universal build, use
+`control=8c1f663` and `--fork 22f73dc` for the preceding Apple silicon build.
+The current harness can measure both with the same workload. Earlier results from
+the hidden panel use a different rendering path and require a new baseline.
+
+Set `--fork` to test another committed revision. The defaults are `upstream/main` and `HEAD`. Local edits to the app are excluded. Results go to stdout as JSON and progress goes to stderr.
 
 ## Workload
 
@@ -49,8 +55,13 @@ The optional budget checks each fork profile's launch, median open, median searc
 
 ## Application size
 
-Run `python3 -B benchmarks/size.py --upstream 9dc747a --fork HEAD` on the same Mac.
+Run `python3 -B benchmarks/size.py --upstream "$control" --fork HEAD` on the same Mac.
 This builds both revisions from clean archives without performance instrumentation.
-The JSON reports the executable size and the sum of regular file lengths in the
+The JSON reports each architecture in `slice_bytes`, the complete executable
+and the sum of regular file lengths in the
 ad hoc signed app bundle. The bundle includes the executable. It excludes external
 plugin packages, filesystem allocation overhead and download compression.
+
+Compare matching slices when one build is universal and the other is Apple silicon only.
+The complete universal executable also includes a header and alignment padding.
+Both builds use the release flags from their own revision.

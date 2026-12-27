@@ -15,6 +15,7 @@ test "history moves repeats to the front, ignores blanks and stays bounded" {
 test "links and colours are recognised" {
     assert is_link("https://example.com/a?b=c")
     assert !is_link("see https://example.com") && !is_link("https://a b")
+    assert !is_link("https://") && !is_link("http://a\tb")
     assert hex_color("#FF3b54") is .Some(a) && a == 16726868u32
     assert hex_color(" #fff ") is .Some(b) && b == 16777215u32
     assert hex_color("#ggg") is .None && hex_color("fff") is .None && hex_color("#ffff") is .None
@@ -23,10 +24,14 @@ test "links and colours are recognised" {
 test "ages and sizes read naturally" {
     assert ago(100, 90) == "just now"
     assert ago(1000, 700) == "5 minutes ago" && ago(8000, 4000) == "1 hour ago"
-    assert ago(90000, 0) == "yesterday"
+    assert ago(90000, 0) == "1 day ago"
     assert ago(864000, 0) == "10 days ago"
-    assert text_size("one") == "3 characters" && text_size("a") == "1 character"
-    assert text_size(" two\nwords ") == "2 words"
+    let (chars, words) = text_counts(" two\nwords ")
+    assert chars == 11u64 && words == 2u64
+    assert byte_size(900u64) == "900 bytes" && byte_size(1500u64) == "2 KB" && byte_size(3450000u64) == "3.5 MB"
+    assert byte_size(999499u64) == "999 KB" && byte_size(999999u64) == "1.0 MB"
+    assert text_counts("👨‍👩‍👧 e\u{301}").0 == 3u64 && text_counts("") == (0u64, 0u64)
+    assert head_of("👨‍👩‍👧b", 1u64) == "👨‍👩‍👧…" && head_of("", 3u64) == "" && head_of("ab", 0u64) == "…"
     assert head_of("héllo", 2u64) == "hé…" && head_of("ok", 2u64) == "ok"
 }
 
@@ -48,7 +53,23 @@ test "copies are grouped by the user's own day" {
     assert day_name(now, now + 5, 0) == "Today"
 }
 
-test "a copy says where it came from, when that is known" {
-    assert clip_origin(Clip { text: "x", at: 100, from: "Mail" }, 230) == "From Mail, 2 minutes ago"
-    assert clip_origin(Clip { text: "x", at: 100 }, 110) == "Copied just now"
+test "pictures share their room, the newest one first, and texts are never pushed out by them" {
+    let items: Vec<Clip> = []
+    for i in 1..5u64 {
+        clipboard_push(mut items, Clip { text: "Image", image: Picture { id: i, w: 10, h: 10, bytes: 6000000 } })
+        clipboard_push(mut items, Clip { text: "text $i" })
+    }
+    let ids: Vec<u64> = []
+    for c in items { if c.image.id > 0u64 { ids.push(c.image.id) } }
+    assert ids.len() == 2u64 && ids[0] == 4u64 && ids[1] == 3u64 && items.len() == 6u64
+    // The same picture again only moves up. One that is too large alone is still kept.
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 3, w: 10, h: 10, bytes: 6000000 } })
+    assert items[0].image.id == 3u64 && items.len() == 6u64
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 9, w: 10, h: 10, bytes: 16000000 } })
+    assert items[0].image.id == 9u64 && items.len() == 5u64
+}
+
+test "a copy is told apart by what it is" {
+    assert clip_kind(Clip { text: "https://a.b" }) == "link" && clip_kind(Clip { text: "#fff" }) == "color"
+    assert clip_kind(Clip { text: "words" }) == "text" && clip_kind(Clip { text: "#fff", image: Picture { id: 1 } }) == "image"
 }

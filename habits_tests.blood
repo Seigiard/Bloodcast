@@ -46,3 +46,12 @@ test "favorites ignore repeats and Windows line ends" {
         assert load_favorites(mut bad) == ["app:a", "app:b"]
     }
 }
+
+test "no habit lifts the start of a longer name over an exact name" {
+    // Exact names of system actions start 30 lower, and views 5 higher.
+    assert score("sleep", "Sleep") - 30 > score("sleep", "Sleeps") + 5 + habit_points(1000.0)
+}
+
+test "of two things used a lot, the one used more has more points" {
+    assert habit_points(20.0) > habit_points(8.0) + 5 && habit_points(1.0) > 14 && habit_points(0.0) == 0
+}

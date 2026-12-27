@@ -33,7 +33,6 @@ cp "$SET/icon_512x512.png" assets/icon.png
 echo "wrote assets/Bloodcast.icns and icon.png"
 
 # The layered Liquid Glass icon. It is kept in the project, so building the app needs no Xcode.
-rm -f assets/Assets.car
 macbuild icon assets/Bloodcast.icon "$TMP/layered"
 cp "$TMP/layered/Assets.car" assets/Assets.car
 echo "wrote assets/Assets.car"

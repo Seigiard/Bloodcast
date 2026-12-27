@@ -11,24 +11,22 @@ static BOOL onDesktop(pid_t pid) {
 
 static BOOL checkFrames(NSString *dir) {
     NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
-    if (names.count != 25) {
-        fprintf(stderr, "Expected 25 UI frames, got %lu\n", (unsigned long)names.count);
+    if (names.count != 19) {
+        fprintf(stderr, "Expected 19 UI frames, got %lu\n", (unsigned long)names.count);
         return NO;
     }
     NSData *previous = nil;
     for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) @autoreleasepool {
         NSData *bytes = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:name]];
-        // The About page is intentionally visited twice through different routes.
-        if ([bytes isEqual:previous] && ![name isEqual:@"21-about-from-menu.png"]) {
+        if ([bytes isEqual:previous]) {
             fprintf(stderr, "Unchanged frame: %s\n", name.UTF8String);
             return NO;
         }
         previous = bytes;
         NSBitmapImageRep *image = bytes ? [NSBitmapImageRep imageRepWithData:bytes] : nil;
-        BOOL settings = name.integerValue >= 10 && name.integerValue <= 21;
         if (![name.pathExtension isEqual:@"png"] || [name hasSuffix:@"-window.png"] ||
             image.samplesPerPixel < 1 || image.samplesPerPixel > 5 ||
-            image.pixelsWide != (settings ? 1432 : 1520) || image.pixelsHigh != (settings ? 880 : 1000)) {
+            image.pixelsWide != 1520 || image.pixelsHigh != 1000) {
             fprintf(stderr, "Missing or wrong-sized Retina frame: %s\n", name.UTF8String);
             return NO;
         }
@@ -76,7 +74,7 @@ int main(int argc, char **argv) {
         }
         [task waitUntilExit];
         if (task.terminationStatus || !checkFrames(@(argv[2]))) return 1;
-        puts("Verified 25 rendered frames without a visible test window or focus change to Bloodcast.");
+        puts("Verified 19 rendered frames without a visible test window or focus change to Bloodcast.");
         return 0;
     }
 }

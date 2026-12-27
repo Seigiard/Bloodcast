@@ -1,14 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
-- Aliases: give anything the search finds a short name, such as `dc` for Discord
-- Global shortcuts for apps, commands, views, snippets and system actions
-- A Shortcuts page in Settings for both. They are kept in `bindings.tsv`
-- Runs on macOS 15 and later. Liquid Glass still needs macOS 26, and before that Bloodcast draws its own controls
-- Uses less memory while hidden: about 35.5 MB instead of 39 on the Mac it was measured on
+- Aliases: give an app, command, view, snippet, settings pane or system action a short name, such as `dc` for Discord
+- Global shortcuts for the same things
+- A Shortcuts page in Settings for both
+- Runs on Intel Macs too, and on macOS 15 and later. Liquid Glass still needs macOS 26, and before that Bloodcast draws its own controls
+- The app takes about 9% less space
+- Uses less memory while hidden: about 9 MB instead of 39 on the Mac it was measured on
+- The highlight glides from row to row and carries the Return key with it. Menus drop from their row, views fade in, and the palette rises as it opens. Closing and typing stay instant
+- Nothing moves when Reduce motion is on in System Settings
+- The search puts initials first, such as `vsc` for Visual Studio Code, and an exact name before anything you use more
+- The calculator shows the sum above a larger answer. It takes `100 + 20% of 50` and decimal commas, and leaves dates and phone numbers alone. `log` is now base 10, and `ln` is the natural one
+- Shortcuts in menus look like keys
+- A new Settings window with real macOS controls, a sidebar you can search and all shortcuts in one table. It always opens in front, and follows light and dark
+- Files: find files by name, narrow them to a kind and see the details. Open Quick Look with Cmd+Y, choose another app to open one, or move it to the Trash. The search shows a few as well
+- Screenshots: shown as pictures, and found by their day or the text in them. The text is read on your Mac, and you can turn that off. Return pastes or copies the image
+- Clipboard history keeps images, and can show only text, links, colors or images
+- Choose apps whose copies are never kept. Passwords and Keychain Access are on that list from the start
+- Choose the search engine: Google, DuckDuckGo, Bing, Ecosia or Kagi
+- A button for each view, and the keys that work on the selected item at the bottom
+- Import snippets and quicklinks from Raycast in Settings, Search. You see every change first, choose what happens to names you already use, and can undo every import
+- Links with `{query}` are found by their name or alias, take a shortcut, and ask what to look for. The search offers the first five for any text
+- Look up a word in Dictionary
+- Recording a shortcut says why nothing changed when another app comes forward, or keeps that shortcut for itself
+- VoiceOver says what is selected as you move through the list and the menus
+- Text stands out more when Increase contrast is on in System Settings
+- Searching the clipboard history finds only copies that have the words you typed
+- Dividing by zero has an answer
+- Pasting is only offered when there is an app to paste into
 
-Thanks to [Seigiard](https://github.com/Seigiard) for macOS 15 support, and for proposing aliases and shortcuts.
+Thanks to [Seigiard](https://github.com/Seigiard) for macOS 15 support, the smaller app and better checks, and for proposing aliases and shortcuts.
 
 ## 0.1.1
 

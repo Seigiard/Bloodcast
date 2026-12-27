@@ -96,35 +96,33 @@ def instrument(root: Path) -> None:
             raise SystemExit(f"Unsupported main.blood: expected one {marker!r}")
         return source.index(marker)
 
-    # Keep upstream's window initialization and palette implementation. Replace
-    # only the startup inputs, input loop and OS visibility/presentation calls.
+    # Reuse the app's headless surface and scene. Stop before hotkeys or the event loop.
     before = source[: once("fn run()")]
-    signature = source[once("fn run()") : once("    let check = SelfCheck")]
-    setup = source[
-        once("    show_names(mut state.apps, [], state.home)") : once(
-            "    // The settings window, while it is open."
-        )
-    ]
+    signature = source.splitlines(keepends=True)[before.count("\n")]
+    window = "    let sh = ui.Window.open(WIN_W"
+    if "    let mode = if state.headless" in source:
+        window = "    let mode = if state.headless"
+    setup = source[once("    show_names(mut state.apps, [], state.home)") : once(
+        "    state.scanned_at = state.now"
+    )]
+    setup += source[once(window) : once("    let unregistered = false")]
+    if "ui.SurfaceMode.Headless {}" not in setup:
+        raise SystemExit("Benchmark requires a headless palette")
     entry = source[once("pub fn main()") :]
-    hide_start = once("    let target = Native.target()")
-    hide_end = once("    Native.rest(1u64)")
-    before = before[:hide_start] + before[hide_end:]
-    once("    p.sh.set_visible(true)\n")
-    before = before.replace("    p.sh.set_visible(true)\n", "")
     once("struct PaletteWindow {")
     before = before.replace(
         "struct PaletteWindow {", "struct PaletteWindow {\n    submitted: bool = false"
     )
-    # Offscreen Metal waits for completion. A failed submission returns zero.
-    for args in ("k, true", "kind, p.w.wants_frame()"):
-        call = f"let _ = p.sh.present(mut p.w, {args})"
+    for kind in ("k", "kind"):
+        call = f"present_check(mut s, mut p.sh, mut p.w, {kind})"
         once(call)
         before = before.replace(
-            call, f"p.submitted = p.sh.present_offscreen(mut p.w, {args}) > 0u64"
+            call, f"p.submitted = p.sh.present_offscreen(mut p.w, {kind}, true) > 0u64"
         )
 
     startup = """    let profile = std.sys.Env.var("BC_PROFILE") ?? ""
-    let state = State { now: wall_seconds(), sandbox: true }
+    let headless = true
+    let state = State { now: wall_seconds(), sandbox: true, headless }
     load_fixture(mut state)
 """
     cleanup = (

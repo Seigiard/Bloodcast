@@ -78,7 +78,7 @@ pub fn news_line(s: State) -> str {
     if newer.len() > 0u64 { return "Bloodcast $newer is out" }
     if !s.prefs.updates { return "New versions" }
     if s.news.asking { return "Checking…" }
-    if s.news.failed { return "Could not reach GitHub" }
+    if s.news.failed { return "Could not reach GitHub. Trying again within the hour" }
     if s.news.latest.len() > 0u64 { "You have the latest version" } else { "New versions" }
 }
 

@@ -2,12 +2,28 @@
 namespace bloodcast
 
 const SCRIM_ALPHA: f32 = 0.80
+/// The same when the user asked macOS for more contrast: hardly anything behind the palette shows through.
+const SCRIM_ALPHA_MORE: f32 = 0.95
 const FADE_H: f32 = 64.0
 
 extern service Native {
     fn clear_secret() = "bloodcast_clear_secret"
     fn turn() = "bloodcast_turn"
+    fn offscreen_turn() = "bloodcast_offscreen_turn"
     fn rest(rest: u64) = "bloodcast_rest"
+    fn arrive() = "bloodcast_arrive"
+    fn less_motion() -> u64 = "bloodcast_less_motion"
+    fn more_contrast() -> u64 = "bloodcast_more_contrast"
+    fn announce(text: [u8]) = "bloodcast_announce"
+    fn start() = "bloodcast_start"
+    fn busy() -> u64 = "bloodcast_busy"
+    fn renew(keep: [u8]) -> u64 = "bloodcast_renew"
+    fn renewed() -> u64 = "bloodcast_renewed"
+    fn carried(mut out: [u8]) -> u64 = "bloodcast_carried"
+    fn reopened() -> u64 = "bloodcast_reopened"
+    fn watch_key(id: u64, code: u64, mods: u64) -> u64 = "bloodcast_watch_key"
+    fn pressed_key() -> u64 = "bloodcast_pressed_key"
+    fn drop_keys() = "bloodcast_drop_keys"
     fn glass_sync(scrim_alpha: f32, fade_h: f32, rects: [f32]) -> u64 = "bloodcast_glass_sync"
     fn set_menus(app: [u8], help: [u8], icon: [u8]) -> u64 = "bloodcast_set_menus"
     fn menu_icon(show: u64) -> u64 = "bloodcast_menu_icon"
@@ -18,9 +34,32 @@ extern service Native {
     fn right_press(x: f32, y: f32, control: u64) = "bloodcast_right_press"
     fn menu_press(row: u64) -> u64 = "bloodcast_menu_press"
     fn menu_state() -> u64 = "bloodcast_menu_state"
-    fn pop_up(rows: [u8], on: u64, x: f32, y: f32) -> u64 = "bloodcast_pop_up"
-    fn accent() -> u32 = "bloodcast_accent"
-    fn settle_settings() -> u64 = "bloodcast_settle_settings"
+    fn form_open(text: [u8]) = "bloodcast_form_open"
+    fn form_show(text: [u8]) = "bloodcast_form_show"
+    fn form_close() = "bloodcast_form_close"
+    fn form_event(mut out: [u8]) -> u64 = "bloodcast_form_event"
+    fn form_choose_app() = "bloodcast_form_choose_app"
+    fn form_choose_export() = "bloodcast_form_choose_export"
+    fn form_press(name: [u8]) -> u64 = "bloodcast_form_press"
+    fn form_key(ch: u64, code: u64, mods: u64) = "bloodcast_form_key"
+    fn form_state() -> u64 = "bloodcast_form_state"
+    fn reader() -> u64 = "bloodcast_reader"
+    fn look_for(what: [u8]) = "bloodcast_look_for"
+    fn found(mut out: [u8]) -> u64 = "bloodcast_found"
+    fn texts_unread() -> u64 = "bloodcast_texts_unread"
+    fn texts_slow() -> u64 = "bloodcast_texts_slow"
+    fn texts_forget() = "bloodcast_texts_forget"
+    fn clipboard_picture(stamp: i64, most: u64, mut out: [u8]) -> i64 = "bloodcast_clipboard_picture"
+    fn picture_copy(id: u64) -> u64 = "bloodcast_picture_copy"
+    fn pictures_keep(ids: [u8]) = "bloodcast_pictures_keep"
+    fn file_copy(path: [u8]) -> u64 = "bloodcast_file_copy"
+    fn thumb(name: [u8], w: f32, h: f32, scale: f32, radius: f32, mut out: [u8]) -> u64 = "bloodcast_thumb"
+    fn file_facts(path: [u8], mut out: [u8]) -> u64 = "bloodcast_file_facts"
+    fn openers(path: [u8], mut out: [u8]) -> u64 = "bloodcast_openers"
+    fn open_with(path: [u8], app: [u8]) -> u64 = "bloodcast_open_with"
+    fn trash(path: [u8]) -> u64 = "bloodcast_trash"
+    fn look(path: [u8]) = "bloodcast_look"
+    fn looking() -> u64 = "bloodcast_looking"
     fn running_apps(mut out: [u8]) -> u64 = "bloodcast_running_apps"
     fn quit_app(path: [u8]) -> u64 = "bloodcast_quit_app"
     fn open(as_text: u64, what: [u8]) -> u64 = "bloodcast_open"
@@ -48,7 +87,9 @@ extern service Native {
     fn tell(text: [u8]) = "bloodcast_tell"
     fn key_code(ch: u64, cmd: u64, fallback: u64) -> u64 = "bloodcast_key_code"
     fn shortcut_taken(code: u64, mods: u64) -> u64 = "bloodcast_shortcut_taken"
+    fn shortcut_kept(code: u64, mods: u64) -> u64 = "bloodcast_shortcut_kept"
     fn scale(settings: u64) -> f32 = "bloodcast_scale"
+    fn name_key(name: [u8], mut out: [u8]) -> u64 = "bloodcast_name_key"
     fn draw_icon(kind: u64, box: f32, pt: f32, scale: f32, ink: u32, name: [u8], mut out: [u8]) -> u64 = "bloodcast_draw_icon"
     fn photograph(settings: u64, path: [u8]) -> u64 = "bloodcast_photograph"
 }
@@ -62,18 +103,25 @@ priv fn push_rect(mut out: Vec<f32>, w: ui.Scene<Msg>, id: ui.Id, radius: f32) {
     out.push(radius)
 }
 
+fn scrim_alpha(s: State) -> f32 { if s.more_contrast { SCRIM_ALPHA_MORE } else { SCRIM_ALPHA } }
+
 /// Move the native glass under the controls where the scene last laid them out. Returns false on
 /// systems without native glass, where `draw` paints its own scrim and controls instead.
-fn sync_glass(w: ui.Scene<Msg>) -> bool needs { Native } {
+fn sync_glass(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
     let rects: Vec<f32> = []
-    push_rect(mut rects, w, footer_id().child("say"), FLOAT_RADIUS)
+    // A message takes the place of the key hints.
+    let left = if w.rect_of(footer_id().child("say")) is .Some(_) { "say" } else { "hints" }
+    push_rect(mut rects, w, footer_id().child(left), FLOAT_RADIUS)
     push_rect(mut rects, w, footer_id().child("primary"), FLOAT_RADIUS)
     push_rect(mut rects, w, footer_id().child("replace"), FLOAT_RADIUS)
-    push_rect(mut rects, w, footer_id().child("settings"), FLOAT_RADIUS)
+    push_rect(mut rects, w, footer_id().child(if s.access_link && s.status.len() > 0u64 { "access" } else { "settings" }), FLOAT_RADIUS)
     push_rect(mut rects, w, footer_id().child("news").child("update"), FLOAT_RADIUS)
     push_rect(mut rects, w, menu_id(), FLOAT_RADIUS)
-    Native.glass_sync(SCRIM_ALPHA, FADE_H, rects) == 1u64
+    Native.glass_sync(scrim_alpha(s), FADE_H, rects) == 1u64
 }
+
+/// Things move, unless the user asked macOS for less motion.
+fn motion_pref() -> ui.MotionPref needs { Native } { if Native.less_motion() == 1u64 { .Instant } else { .Full } }
 
 /// What `fill` wrote, as text.
 priv fn text_from(cap: u64, fill: |mut [u8]| -> u64) -> str {
@@ -93,7 +141,6 @@ fn running_apps() -> Vec<str> needs { Native } {
     text_from(65536u64) { mut out => Native.running_apps(mut out) }.lines()
 }
 
-/// The app's version, or `""` when it runs outside its bundle.
 /// Give freshly scanned `apps` the names that macOS shows. Those in `known` keep theirs, which saves asking.
 fn show_names(mut apps: Vec<AppEntry>, known: Vec<AppEntry>, home: str) needs { Native } {
     let old: Map<str, str> = Map.new<str, str>()
@@ -106,4 +153,5 @@ fn show_names(mut apps: Vec<AppEntry>, known: Vec<AppEntry>, home: str) needs { 
     take_names(mut apps, shown, home)
 }
 
+/// The app's version, or `""` when it runs outside its bundle.
 fn app_version() -> str needs { Native } { text_from(64u64) { mut out => Native.version(mut out) } }

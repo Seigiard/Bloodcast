@@ -28,6 +28,8 @@ fn turn_ms(s: State, visible: bool) -> u64 {
     if visible || s.pane.open || (s.prefs.clipboard && !s.paused) { TURN_MS } else { TURN_IDLE_MS }
 }
 
+fn no_event() -> ui.engine.HostEvent { ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 } }
+
 fn wall_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
 
 fn present_check(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind) needs { ui.WindowHost } {
@@ -112,7 +114,7 @@ fn PaletteWindow.hide(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
         if !s.pane.open {
             // Hiding the whole app gives the keyboard back to the one before.
             let _ = p.sh.hide_to_app(0i32)
-        } else if p.left || s.pane.show || target <= 0 {
+        } else if p.left || target <= 0 {
             p.sh.set_visible(false)
         } else {
             let _ = p.sh.hide_to_app(target.to_i32())
@@ -120,10 +122,13 @@ fn PaletteWindow.hide(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
         if !s.pane.open && !s.pane.show { p.be_regular(false) }
         Native.rest(1u64)
     }
+    if !s.sandbox && !(s.transform.stage is .Idle) { PluginHost.transform_clear() }
     p.visible = false
     p.had_focus = false
     p.left = false
-    if !s.sandbox && !(s.transform.stage is .Idle) { PluginHost.transform_clear() }
+    Native.look("")
+    s.look.peeked = ""
+    s.art.drop_thumbs_but(mut p.sh, [])
     reset_after_hide(mut s)
     p.w.invalidate()
     s.dirty = true
@@ -140,22 +145,31 @@ fn PaletteWindow.show(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
     }
     expire_clips(mut s)
     rebuild(mut s)
-    show_notices(mut s)
+    s.status = ""
+    if s.notice.len() > 0u64 {
+        let text = s.notice.clone()
+        complain(mut s, text)
+        s.notice = ""
+    } else { show_notices(mut s) }
+    // Asked before the first frame, which would say that there are no files.
+    poll_files(mut s, true)
+    if !s.headless { p.place() }
+    s.shows += 1
+    p.w.prefer(if s.headless { ui.MotionPref.Instant } else { motion_pref() })
+    s.more_contrast = Native.more_contrast() == 1u64
     if !s.headless {
-        p.place()
         Native.rest(0u64)
-        s.native_glass = sync_glass(p.w)
+        s.native_glass = sync_glass(s, p.w)
     }
     let _ = s.art.prepare(mut p.sh, wanted_art(s), if s.headless { 2.0 } else { Native.scale(0u64) }, ART_TO_OPEN)
     p.w.invalidate()
     let k = p.w.step_host_with(s, mut p.sh, draw)
-    if s.headless {
-        present_check(mut s, mut p.sh, mut p.w, k)
-    } else {
+    if !s.headless {
         let _ = p.sh.present(mut p.w, k, true)
-        let _ = sync_glass(p.w)
+        let _ = sync_glass(s, p.w)
+        Native.arrive()
         p.sh.set_visible(true)
-    }
+    } else { present_check(mut s, mut p.sh, mut p.w, k) }
     p.w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, on_msg)
     p.w.invalidate()
     p.visible = true
@@ -178,7 +192,7 @@ fn PaletteWindow.frame(mut p: PaletteWindow, mut s: State, dirty: bool) needs { 
         return
     }
     let _ = p.sh.present(mut p.w, kind, p.w.wants_frame())
-    let native = sync_glass(p.w)
+    let native = sync_glass(s, p.w)
     if native != s.native_glass {
         s.native_glass = native
         s.dirty = true
@@ -212,7 +226,10 @@ fn PaletteWindow.listen(mut p: PaletteWindow, mut s: State, wait_ms: u64) -> boo
         } else if k == ui.engine.EV_FOCUS || k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_HOTKEY {
             if p.visible { p.had_focus = true }
         } else if k == ui.engine.EV_BLUR {
-            if p.visible && p.had_focus {
+            // Quick Look may take the keyboard for a click. It belongs to the palette.
+            if p.visible && s.look.peek && Native.looking() == 1u64 {
+                s.look.away = true
+            } else if p.visible && p.had_focus {
                 s.want_hide = true
                 p.left = true
             }
@@ -272,12 +289,28 @@ fn save_changes(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     let ok = true
     for c in s.changed { if !s.sandbox && !save_setting(c.0, c.1) { ok = false } }
     s.changed.clear()
-    if !ok { pane_note(mut s, "Could not write settings.txt", true) }
-    if s.binding_edits.len() > 0u64 && !s.sandbox && !save_bindings(s.binding_edits) { pane_note(mut s, "Could not write bindings.tsv", true) }
+    if !ok { pane_note(mut s, "Could not write settings.txt. Check that file in ~/.bloodcast", true) }
+    if s.binding_edits.len() > 0u64 && !s.sandbox && !save_bindings(s.binding_edits) { pane_note(mut s, "Could not write bindings.tsv. Check that file in ~/.bloodcast", true) }
     s.binding_edits.clear()
 }
 
+/// Quick Look had the keyboard: when it closes the palette takes that back, and when the user went to another app
+/// both go.
+fn PaletteWindow.after_look(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native } {
+    if !p.visible || !s.look.away { return }
+    let now = Native.looking()
+    if now == 1u64 { return }
+    s.look.away = false
+    if now == 2u64 {
+        s.want_hide = true
+        // Or the app from before would be fetched in front of the one the user went to.
+        p.left = true
+    } else { p.sh.set_visible(true) }
+}
+
 fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    // The second Bloodcast that reads the text in screenshots, and nothing else.
+    if Native.reader() == 1u64 { return 0u8 }
     let check = SelfCheck { dir: std.sys.Env.var("BLOODCAST_VERIFY_DIR") ?? "" }
     let headless = (std.sys.Env.var("BLOODCAST_HEADLESS") ?? "") == "1"
     if headless && check.dir.len() == 0u64 {
@@ -286,11 +319,12 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
     }
     let state = State { now: wall_seconds(), sandbox: check.dir.len() > 0u64, headless }
     // One Bloodcast is enough: a second one only shows the first.
-    if !state.sandbox && Native.hand_over() == 1u64 { return 0u8 }
+    let start = if state.sandbox { 0u64 } else { Native.renewed() }
+    if start == 2u64 { return 0u8 }
+    let renewed = start == 1u64
+    if !state.sandbox && !renewed && Native.hand_over() == 1u64 { return 0u8 }
     let plugin_bytes = Vec.filled<u8>(65536u64, 0u8)
-    if state.sandbox {
-        load_fixture(mut state)
-    } else {
+    if state.sandbox { load_fixture(mut state) } else {
         load_plugins(mut state, mut plugin_bytes)
         load_all(mut state)
     }
@@ -298,33 +332,46 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
     state.news.own = app_version()
     rebuild(mut state)
     state.scanned_at = state.now
-    let mode = if state.headless { ui.SurfaceMode.Headless {} } else {
-        ui.SurfaceMode.FloatingPanel { start_hidden: true, focus: ui.PanelFocus.Activating, min_w_pt: 460.0, min_h_pt: 320.0 }
+    if renewed {
+        let _ = unpack(mut state, carried())
+        // The settings are read anew, and may have been edited since.
+        drop_unwanted(mut state)
+        // The Bloodcast before this one has told of these.
+        state.notice = ""
     }
-    let sh = ui.Window.open(WIN_W, WIN_H, "Bloodcast", ui.tokens.Theme.Dark, mode)
+    Native.start()
+    // Nobody asked to see it when macOS starts it at login.
+    let quiet = !headless && (renewed || Native.opened_at_login() == 1u64)
+    let pressed = if quiet { rest(mut state) } else { 0u32 }
+    if state.want_quit { return 0u8 }
+    let sh = ui.Window.open(WIN_W, WIN_H, "Bloodcast", ui.tokens.Theme.Dark, if headless { ui.SurfaceMode.Headless {} } else { ui.SurfaceMode.FloatingPanel { start_hidden: true, focus: ui.PanelFocus.Activating, min_w_pt: 460.0, min_h_pt: 320.0 } })
     if !sh.is_open() {
         std.sys.Stdio.eprintln("bloodcast: could not open the palette window")
         if !state.sandbox { PluginHost.plugins_stop() }
         return 2u8
     }
-    if !state.headless && !sh.set_glass(ui.GlassKnobs.glass(ui.GlassStyle.Regular, PANEL_RADIUS)) {
+    if !headless && !sh.set_glass(ui.GlassKnobs.glass(ui.GlassStyle.Regular, PANEL_RADIUS)) {
         std.sys.Stdio.eprintln("bloodcast: native glass is not available on this system")
     }
-    if !state.headless { let _ = sh.set_dock_icon_visible(false) }
-    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048u64, WIN_W, WIN_H)
-    w.prefer(.Instant)
+    if !headless { let _ = sh.set_dock_icon_visible(false) }
+    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(512u64, WIN_W, WIN_H)
     let p = PaletteWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()) }
-    // The settings window, while it is open.
-    let panes: Vec<PaneWindow> = []
     let unregistered = false
+    let reads = true
+    let said = ""
     let expired_at = state.now
-    apply_hotkeys(mut state, mut p.sh, p.visible)
-    // Nobody asked to see it when macOS starts it at login.
-    if state.headless || Native.opened_at_login() == 0u64 { p.show(mut state) }
+    apply_hotkeys(mut state, mut p.sh)
+    if pressed == HOTKEY_ID { state.summon = true } else if pressed > HOTKEY_ID {
+        p.pressed.push(pressed)
+        p.press(mut state)
+    }
+    if !quiet { p.show(mut state) }
     sync_menus(state)
+    let used_at = std.sys.Clock.now()
     while p.sh.is_open() {
         Native.turn()
-        if state.sandbox { selfcheck_tick(mut check, p, panes, mut state) }
+        if headless { Native.offscreen_turn() }
+        if state.sandbox { selfcheck_tick(mut check, p, mut state) }
         if state.need_reload {
             state.need_reload = false
             if !state.sandbox {
@@ -333,8 +380,13 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             }
             let bad = problem_summary(state)
             if bad.len() > 0u64 { complain(mut state, bad) } else { say(mut state, "Reloaded") }
-            pane_note(mut state, if bad.len() > 0u64 { "Reloaded, with problems" } else { "Reloaded" }, bad.len() > 0u64)
-            apply_hotkeys(mut state, mut p.sh, p.visible)
+            pane_note(mut state, if bad.len() > 0u64 { "Reloaded, with problems. The Search page lists them" } else { "Reloaded" }, bad.len() > 0u64)
+            if state.pane.importing.said.len() > 0u64 {
+                let text = state.pane.importing.said.clone()
+                pane_note(mut state, text, state.pane.importing.said_bad)
+                state.pane.importing.said = ""
+            }
+            apply_hotkeys(mut state, mut p.sh)
             sync_menus(state)
             state.dirty = true
         }
@@ -357,7 +409,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             if state.status_bad { say(mut state, "") }
             execute_action(mut state, mut p.sh, p.visible, move pane_act)
             // That was for the settings window: it stays, and speaks for itself.
-            state.want_hide = false
+            stay(mut state)
             if state.status_bad && state.status.len() > 0u64 {
                 let text = state.status.clone()
                 pane_note(mut state, text, true)
@@ -366,7 +418,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         if state.pane.want_login is .Some(on) {
             state.pane.want_login = .None
             if !state.sandbox { state.pane.login = Native.set_login_item(if on { 1u64 } else { 0u64 }) }
-            if on && state.pane.login == 0u64 { pane_note(mut state, "macOS did not allow it", true) }
+            if on && state.pane.login == 0u64 { pane_note(mut state, "macOS did not allow it. Add Bloodcast in System Settings, General, Login Items & Extensions", true) }
             state.dirty = true
         }
         if state.pane.recording && !unregistered {
@@ -376,7 +428,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         } else if !state.pane.recording && (unregistered || state.pane.try_hotkey.len() > 0u64) {
             if !unregistered { drop_hotkeys(mut state, mut p.sh) }
             unregistered = false
-            if state.pane.try_hotkey.len() > 0u64 { try_hotkey(mut state, mut p.sh, p.visible) } else { apply_hotkeys(mut state, mut p.sh, p.visible) }
+            if state.pane.try_hotkey.len() > 0u64 { try_hotkey(mut state, mut p.sh) } else { apply_hotkeys(mut state, mut p.sh) }
         }
         if state.preference_request.clone() is .Some((provider, reset)) {
             state.preference_request = .None
@@ -386,6 +438,11 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             save_changes(mut state)
             sync_menus(state)
         }
+        if !state.prefs.read_screenshots && reads {
+            reads = false
+            if !state.sandbox { Native.texts_forget() }
+        }
+        reads = state.prefs.read_screenshots
         if state.habits_dirty {
             state.habits_dirty = false
             if !state.sandbox && !save_habits(state.habits, state.favorites) { complain(mut state, "Could not save to ~/.bloodcast") }
@@ -393,26 +450,28 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         if state.summon {
             state.summon = false
             state.toggle = false
-            state.want_hide = false
-            if !p.visible { p.show(mut state) } else if !state.headless { p.sh.set_visible(true) }
+            stay(mut state)
+            if !p.visible { p.show(mut state) } else if !headless { p.sh.set_visible(true) }
         }
         if state.toggle {
             state.toggle = false
-            state.want_hide = false
-            if p.visible { p.hide(mut state) } else { p.show(mut state) }
+            if p.visible {
+                state.want_hide = true
+            } else {
+                stay(mut state)
+                p.show(mut state)
+            }
+        }
+        if headless && (state.render_failed || state.pane.show) {
+            std.sys.Stdio.eprintln("bloodcast: offscreen drawing failed or requested a native window")
+            return 1u8
         }
         if state.pane.show {
             if p.visible { p.hide(mut state) }
             state.pane.show = false
-            state.want_hide = false
-            if !state.headless { p.be_regular(true) }
-            if panes.len() > 0u64 {
-                if !state.headless { panes[0].sh.set_visible(true) }
-            } else if open_pane(mut state) is .Some(opened) {
-                panes.push(move opened)
-            } else {
-                present_feedback(mut state, .Failure("Could not open the settings window"), false)
-            }
+            stay(mut state)
+            p.be_regular(true)
+            open_pane(mut state)
         }
         if state.pane.want_paste {
             // Last, so that System Settings opens above our own window.
@@ -420,7 +479,6 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             if !state.sandbox { state.pane.asked = .Some(Native.ask_paste() == 1u64) }
             state.dirty = true
         }
-        if state.pane.offer_hours && panes.len() > 0u64 { panes[0].offer_hours(mut state) }
         if state.want_hide {
             state.want_hide = false
             if p.visible { p.hide(mut state) }
@@ -428,16 +486,18 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             state.want_paste = false
         }
         if state.want_quit { break }
-        if !state.sandbox { poll_plugins(mut state, p.visible, mut plugin_bytes) }
+        poll_files(mut state, p.visible)
+        if p.visible { follow_file(mut state) }
+        let now_said = if p.visible { spoken(state) } else { "" }
+        if now_said != said {
+            said = now_said.clone()
+            if !headless && said.len() > 0u64 { Native.announce(said) }
+        }
+        p.after_look(mut state)
         let dirty = state.dirty
         state.dirty = false
         if p.visible { p.frame(mut state, dirty) }
-        if panes.len() > 0u64 { panes[0].frame(mut state, dirty) }
-        if state.render_failed {
-            std.sys.Stdio.eprintln("bloodcast: offscreen presentation failed")
-            check.failed += 1u64
-            break
-        }
+        if state.pane.open && dirty { Native.form_show(form(state)) }
         if p.visible && !state.sandbox && wall_seconds() - state.scanned_at >= RESCAN_S {
             // After the first frame, so that opening never waits for the disk.
             state.scanned_at = wall_seconds()
@@ -445,23 +505,24 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             show_names(mut apps, state.apps, state.home)
             take_apps(mut state, move apps)
         }
+        if !state.sandbox { poll_plugins(mut state, p.visible, mut plugin_bytes) }
         let soon = !state.sandbox && poll_clipboard(mut state)
         let rest = turn_ms(state, p.visible)
         let wait = if p.pressed.len() > 0u64 { 0u64 } else if soon && rest > TURN_SOON_MS { TURN_SOON_MS } else { rest }
-        if state.headless { wait = headless_wait(check, wait) }
-        if panes.len() > 0u64 {
-            let open = panes[0].listen(mut state, if p.visible { 0u64 } else { wait })
-            if !open || state.pane.close {
-                panes[0].finish(mut state)
-                panes.clear()
+        if headless { wait = headless_wait(check, wait) }
+        if !p.listen(mut state, wait) { break }
+        if state.pane.open {
+            let _ = poll_pane(mut state)
+            poll_import(mut state)
+            if state.pane.close {
+                close_pane(mut state)
                 // Without a window, give the keyboard back.
-                if !p.visible && !state.headless {
+                if !p.visible {
                     let _ = p.sh.hide_to_app(0i32)
                     p.be_regular(false)
                 }
             }
         }
-        if !p.listen(mut state, if p.visible || panes.len() == 0u64 { wait } else { 0u64 }) { break }
         poll_failures(mut state, p.visible)
         poll_menus(mut state)
         poll_news(mut state, wall_seconds())
@@ -471,19 +532,24 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             state.now = expired_at
             expire_clips(mut state)
         }
+        if p.visible || state.pane.open {
+            used_at = std.sys.Clock.now()
+        } else if !state.sandbox && p.pressed.len() == 0u64 && std.sys.Clock.now() - used_at >= REST_AFTER_NS && PluginHost.plugins_busy() == 0u64 {
+            renew(state)
+        }
     }
-    if panes.len() > 0u64 { panes[0].finish(mut state) }
+    if state.pane.open {
+        close_pane(mut state)
+        // An alias may still have been in the making.
+        if state.changed.len() > 0u64 || state.binding_edits.len() > 0u64 { save_changes(mut state) }
+    }
     drop_hotkeys(mut state, mut p.sh)
     if !state.sandbox {
         Native.clear_secret()
         PluginHost.plugins_stop()
     }
     p.sh.close()
-    if state.sandbox && !check.finished {
-        std.sys.Stdio.eprintln("bloodcast: self-check ended before the last step")
-        return 1u8
-    }
-    if check.failed > 0u64 { 1u8 } else { 0u8 }
+    if check.failed > 0u64 || (headless && !check.finished) { 1u8 } else { 0u8 }
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio } {

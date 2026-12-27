@@ -149,5 +149,5 @@ fn text_input(mut s: State, msg: Msg) -> bool {
         leave_transform(mut s)
         return false
     }
-    msg is .Move(_) | .Activate(_) | .OpenActions | .RightClick { .. } | .ToggleFavorite
+    msg is .Side(_) | .Peek | .OpenFilter | .Move(_) | .Activate(_) | .OpenActions | .RightClick { .. } | .ToggleFavorite
 }
