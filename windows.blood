@@ -65,6 +65,7 @@ pub struct Moved {
     pub id: u64
     pub before: Frame
     pub after: Frame
+    pub next: Option<Spot> = .None
 }
 
 /// An open window in the list.
@@ -193,8 +194,11 @@ priv fn edge(length: i64, n: i64) -> i64 { (length * n * 2 + PARTS) / (PARTS * 2
 
 /// The place of a spot on a display, or `None` when it depends on the window.
 pub fn spot_frame(spot: Spot, area: Frame) -> Option<Frame> {
+    tile_frame(spot, area, area.h > area.w && is_strip(spot))
+}
+
+priv fn tile_frame(spot: Spot, area: Frame, turned: bool) -> Option<Frame> {
     let .Some(s) = span_of(spot) else { return .None }
-    let turned = area.h > area.w && is_strip(spot)
     let left = edge(area.w, if turned { s.2 } else { s.0 })
     let right = edge(area.w, if turned { s.3 } else { s.1 })
     let top = edge(area.h, if turned { s.0 } else { s.2 })
@@ -293,6 +297,24 @@ pub enum Going {
     Stays(str)
 }
 
+/// Track the command instead of guessing from the frame. A minimum width can make two steps look alike.
+priv fn half_step(spot: Spot, id: u64, before: Frame, moved: Vec<Moved>) -> (Spot, Option<Spot>) {
+    let (third, wide) = match spot {
+        .LeftHalf => (Spot.FirstThird, Spot.FirstTwoThirds)
+        .RightHalf => (Spot.LastThird, Spot.LastTwoThirds)
+        .CenterHalf => (Spot.CenterThird, Spot.CenterTwoThirds)
+        _ => return (spot, .None)
+    }
+    if moved.len() > 0u64 {
+        let last = moved[moved.len() - 1u64]
+        if last.id == id && is_near(last.after, before) {
+            if last.next == .Some(third) { return (third, .Some(wide)) }
+            if last.next == .Some(wide) { return (wide, .None) }
+        }
+    }
+    (spot, .Some(third))
+}
+
 /// Where `spot` takes the window. `areas` are the usable parts of the displays, without the menu bar and the Dock.
 pub fn plan_move(spot: Spot, window: Front, areas: Vec<Frame>, moved: Vec<Moved>) -> Going {
     if areas.len() == 0u64 { return .Stays("There is no display to put it on") }
@@ -318,6 +340,10 @@ pub fn plan_move(spot: Spot, window: Front, areas: Vec<Frame>, moved: Vec<Moved>
             let next = (here + if spot is .NextDisplay { 1u64 } else { order.len() - 1u64 }) % order.len()
             carried_over(now, area, areas[order[next]])
         }
+        .LeftHalf | .RightHalf | .CenterHalf => {
+            let step = half_step(spot, window.id, now, moved).0
+            tile_frame(step, area, area.h > area.w && spot is .CenterHalf) ?? now
+        }
         _ => spot_frame(spot, area) ?? now
     }
     .To(if window.fixed { fitted(goal, now, areas[display_of(goal, areas)]) } else { goal })
@@ -342,27 +368,44 @@ pub fn needs_fitting(goal: Frame, got: Frame) -> bool { got.w > goal.w + 1 || go
 
 /// Remember where a window was, so that Restore finds the way back.
 pub fn note_move(mut moved: Vec<Moved>, id: u64, before: Frame, after: Frame, spot: Spot) {
+    let next = half_step(spot, id, before, moved).1
     let first = if moved.find_index(|m| m.id == id && is_near(m.after, before)) is .Some(i) { moved[i].before } else { before }
     moved.retain(|m| m.id != id)
+    if moved.len() > 0u64 { moved[moved.len() - 1u64].next = .None }
     if spot is .Restore { return }
     if moved.len() >= MAX_MOVED {
         let oldest = moved[0].id
         moved.retain(|m| m.id != oldest)
     }
-    moved.push(Moved { id, before: first, after })
+    moved.push(Moved { id, before: first, after, next })
 }
 
 /// The list as text on one line, for the next start.
 pub fn moved_text(moved: Vec<Moved>) -> str {
-    std.text.join(["${m.id},${m.before.x},${m.before.y},${m.before.w},${m.before.h},${m.after.x},${m.after.y},${m.after.w},${m.after.h}" for m in moved], ",")
+    let rows = std.text.join(["${m.id},${m.before.x},${m.before.y},${m.before.w},${m.before.h},${m.after.x},${m.after.y},${m.after.w},${m.after.h}" for m in moved], ",")
+    if moved.len() > 0u64 && moved[moved.len() - 1u64].next is .Some(step) {
+        for c in window_commands() { if c.0 == step { return "$rows:${c.2}" } }
+    }
+    rows
 }
 
 /// Read what `moved_text` wrote. Returns false when it is damaged.
 pub fn read_moved(text: str, mut out: Vec<Moved>) -> bool {
     if text.len() == 0u64 { return true }
-    let p = text.split(",")
+    let parts = text.split(":")
+    if parts.len() > 2u64 || parts[0].len() == 0u64 { return false }
+    let p = parts[0].split(",")
     if p.len() % 9u64 != 0u64 { return false }
     for i in 0..p.len() / 9u64 { out.push(Moved { id: whole(p[i * 9u64]).to_u64(), before: frame_at(p, i * 9u64 + 1u64), after: frame_at(p, i * 9u64 + 5u64) }) }
+    if parts.len() == 2u64 {
+        for c in window_commands() {
+            if c.2 == parts[1] {
+                out[out.len() - 1u64].next = .Some(c.0)
+                return true
+            }
+        }
+        return false
+    }
     true
 }
 
