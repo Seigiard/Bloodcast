@@ -1,5 +1,43 @@
 namespace bloodcast
 
+test "a typed address is opened, and a name with a dot in it is not taken for one" {
+    for c in [
+        ("https://example.com/a?b=c", "https://example.com/a?b=c"), ("http://x", "http://x"), ("slack://open", "slack://open"), ("mailto:ann@example.com", "mailto:ann@example.com"), ("ann@example.com", "mailto:ann@example.com"), ("ann.b+news@mail.example.co.uk", "mailto:ann.b+news@mail.example.co.uk")
+        ("example.com", "https://example.com"), ("Example.co.uk", "https://Example.co.uk"), ("example.com/", "https://example.com/"), ("example.com/a", "https://example.com/a"), ("example.com?q=1", "https://example.com?q=1")
+        ("www.example.museum", "https://www.example.museum"), ("example.com:8080", "https://example.com:8080"), ("localhost:3000", "http://localhost:3000"), ("localhost/x", "http://localhost/x")
+        ("192.168.1.1", "http://192.168.1.1"), ("10.0.0.1:81/x", "http://10.0.0.1:81/x"), ("bücher.de", "https://bücher.de")
+    ] { assert typed_link(c.0) == .Some(c.1.clone()) }
+    for q in [
+        "", "a", "a b.com", "readme.md", "main.rs", "run.sh", "notes.txt", "photo.jpg", "version 1.2.3", "1.2.3", "1.2.3.4.5", "256.1.1.1", "3.14", "e.g.", "...", ".com", "example.", "a..com", "-a.com", "localhost", "ann@example", "@example.com", "ann@", "a@b@example.com", "git@github.com:foo/bar", "ann@10.0.0.1"
+        "file:///etc", "://x", "x://", "example.com:", "example.com:port", "10:30", "note: this", "node.js", "a_b.com", "mailto:ann", "vitamin.c", "C:/x"
+    ] { assert typed_link(q) is .None }
+}
+
+test "the user's folders are found like apps, and are not for the trash" {
+    let s = State { os: .Mac, home: "/Users/ann", apps: [AppEntry { name: "Music", path: "/System/Applications/Music.app" }], folders: mac_folders("/Users/ann") }
+    update(mut s, .SetQuery("music"))
+    assert s.results[0].kind is .App && s.results[1].payload == "/Users/ann/Music" && s.results[1].kind is .File
+    update(mut s, .SetQuery("downloads"))
+    // The search for files finds it too.
+    s.look.found = [Found { path: "/Users/ann/Downloads", kind: "" }, Found { path: "/Users/ann/Documents/downloads.txt", kind: "t" }]
+    rebuild(mut s)
+    assert [r.payload.clone() for r in s.results if r.kind is .File] == ["/Users/ann/Downloads", "/Users/ann/Documents/downloads.txt"] && s.results[0].action == Action.Open("/Users/ann/Downloads")
+    open_actions(mut s, .None)
+    assert !s.menu.items.any(|m| m.label == "Move to Trash") && s.menu.items.any(|m| m.label == "Add to Favorites")
+    // It can have a shortcut, and is left out of the search with the other files.
+    assert find_target(s, "dir:/Users/ann/Downloads") is .Some(_)
+    s.prefs.files = false
+    s.look.found.clear()
+    s.menu.open = false
+    update(mut s, .SetQuery("documents"))
+    assert !s.results.any(|r| r.kind is .File)
+}
+
+test "a typed path leads somewhere however it was copied" {
+    for c in [("~", "/home/ann"), ("~/Documents/", "/home/ann/Documents"), ("/usr/share", "/usr/share"), ("'/a b/c.txt'", "/a b/c.txt"), ("/a\\ b", "/a b"), ("file:///etc/hosts", "/etc/hosts"), ("\"/a b\"", "/a b")] { assert typed_path(c.0, "/home/ann") == c.1 }
+    for q in ["", "/", "a/b", "~ann", "//", "'", "2/3", "example.com/a"] { assert typed_path(q, "/home/ann") == "" }
+}
+
 test "parse_commands skips comments, blank lines, and malformed rows" {
     let text = "# comment\n\nGitHub\turl\thttps://github.com\nBroken line\nNoKind\tweird\tvalue\nShell\t shell \t echo hi \n\turl\thttps://empty.name\n"
     let bad: Vec<u64> = []
@@ -56,7 +94,7 @@ test "an address is a web address, another link or a path" {
     }
     for t in ["~", "~/My Folder", "/Applications"] { assert own_address(t).kind == "app" && own_address(t).bad == "" }
     for t in ["", "github", "two words", "see example.com"] { assert own_address(t).bad.starts_with("Type a web address") }
-    assert own_address("https://a.example/{selection}").bad == "Bloodcast can’t fill in {selection}"
+    assert own_address("https://a.example/{browser-tab}").bad == "Bloodcast can’t fill in {browser-tab}"
 }
 
 test "a new link gets a line of its own, whatever the file ends with" {
@@ -68,16 +106,16 @@ test "a new link gets a line of its own, whatever the file ends with" {
 
 test "built-in sources are complete" {
     let sys = builtin_system(.Mac, Desk {})
-    assert sys.len() == 29u64
+    assert sys.len() == 36u64
     for i in 0..sys.len() {
         assert sys[i].name.len() > 0u64
         assert (sys[i].command.len() > 0u64) != (sys[i].deed is .Some(_))
         assert sys[i].symbol.len() > 0u64
     }
     let cmds = builtin_commands()
-    assert std.text.join([c.kind.clone() for c in cmds], " ") == "clipboard files screenshots snippets emoji windows menus bookmarks new-snippet new-link settings reload"
+    assert std.text.join([c.kind.clone() for c in cmds], " ") == "clipboard files screenshots snippets emoji windows menus bookmarks processes new-snippet new-link settings import shortcuts guide about reload"
     for en in sys {
-        let ends = en.name == "Restart" || en.name == "Shut Down" || en.name == "Log Out" || en.name == "Empty Trash" || en.name.starts_with("Quit All")
+        let ends = en.name == "Restart" || en.name == "Shut Down" || en.name == "Log Out" || en.name == "Empty Trash" || en.name.starts_with("Quit ") || en.name == "Clear Clipboard History"
         assert en.confirm == ends
     }
 }

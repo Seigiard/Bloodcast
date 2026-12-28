@@ -10,6 +10,19 @@ priv fn many(n: u64) -> State {
     s
 }
 
+test "a question and what a command prints show their own sign" {
+    let s = State {}
+    assert what_symbol(s) == s.mode.symbol()
+    update(mut s, .SetQuery("new link"))
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && what_symbol(s) == "link" && wanted_art(s).contains(empty_art(s))
+    update(mut s, .SetQuery("Docs"))
+    assert s.results[0].payload == "link"
+    let t = State {}
+    show_printed(mut t, Shell { name: "Disk", command: "df", users: true, printed: .Shown }, 7u64)
+    assert what_symbol(t) == "terminal" && wanted_art(t).contains(empty_art(t))
+}
+
 test "a frame asks for the icons of its rows and controls" {
     let s = many(3u64)
     let wanted = wanted_art(s)
@@ -25,6 +38,18 @@ test "only rows near the viewport ask for icons" {
     let end = drawn_rows(s)
     assert end.0 > 260u64 && end.1 == 300u64
     assert wanted_art(s).len() < 60u64
+}
+
+test "opening waits for the icons that can be seen, not for those of the rows below" {
+    let s = many(300u64)
+    let seen = seen_art(s)
+    let wanted = wanted_art(s)
+    let last = rows_within(s, 0.0).1
+    assert last > 5u64 && last < drawn_rows(s).1
+    assert seen.contains(row_art(s.results[last - 1u64])) && !seen.contains(row_art(s.results[last])) && wanted.contains(row_art(s.results[last]))
+    assert seen.contains(key_art()) && seen.len() < wanted.len()
+    // They have to be there before the palette is.
+    assert seen.len() <= ART_TO_OPEN
 }
 
 test "row icons sit on whole points, or a 1x display blurs them" {

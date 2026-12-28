@@ -1,0 +1,147 @@
+/// What the search tells about this computer: its address, battery, storage and memory, how long it has been on, and
+/// what it is called and runs.
+namespace bloodcast
+
+@derive(Copy, Eq, Show)
+pub enum Fact {
+    Address
+    Battery
+    Storage
+    Memory
+    Uptime
+    System
+    Name
+}
+
+/// The fact that is asked for, and what the system said to it. It is asked anew when the same is typed again.
+pub struct Machine {
+    pub asked: Option<Fact> = Option.None
+    pub wanted: bool = false
+    pub said: str = ""
+}
+
+/// What each fact is asked for with. Before the `;` stand words that can mean nothing else.
+priv const FACT_WORDS: Vec<(Fact, str)> = [
+    (.Address, "my ip|ip address|my ip address|local ip|local ip address|private ip;ip")
+    (.Battery, "battery level|battery status|battery percentage|battery percent|battery life|battery left|battery time|how much battery;battery")
+    (.Storage, "disk space|free space|free disk space|free storage|storage space|storage left|space left|available space|disk usage|how much space|how much storage;storage|disk")
+    (.Memory, "memory usage|free memory|ram usage|how much ram|how much memory|memory left;memory|ram")
+    (.Uptime, "uptime|system uptime|computer uptime|last restart|last reboot|last boot;")
+    (.System, "os version|system version|macos version|mac version|linux version|my os|which os|os build;")
+    (.Name, "hostname|host name|my hostname|computer name|my computer name|device name;")
+]
+
+/// The fact that `typed` asks for, and whether it can mean nothing else.
+pub fn fact_of(typed: str) -> Option<(Fact, bool)> {
+    let q = unasked(typed)
+    if q.len() < 2u64 || q.len() > 40u64 { return .None }
+    for f in FACT_WORDS {
+        let halves = f.1.split(";")
+        if among(q, halves[0]) { return .Some((f.0, true)) }
+        if among(q, halves[1]) { return .Some((f.0, false)) }
+    }
+    .None
+}
+
+/// `212 GB` or `9.2 GB`, where a thousand of one are the next, or with memory 1024.
+priv fn size_text(bytes: f64, step: f64) -> str {
+    let units = ["bytes", "KB", "MB", "GB", "TB", "PB"]
+    let n = bytes
+    let i: u64 = 0
+    while i + 1u64 < units.len() && n >= step - 0.5 {
+        n = n / step
+        i += 1u64
+    }
+    "${format_value(if n >= 99.95 || i == 0u64 { std.f64.round(n) } else { std.f64.round(n * 10.0) / 10.0 })} ${units[i]}"
+}
+
+priv fn used_share(part: f64, whole: f64) -> str { "${std.f64.round(part / whole * 100.0).to_i64()}%" }
+
+priv fn count_in(text: str) -> i64 { plain_long(text.trim()) }
+
+/// Whether other networks know nothing of this address, so that a website sees another one.
+priv fn is_private(address: str) -> bool {
+    if address.starts_with("10.") || address.starts_with("192.168.") || address.starts_with("169.254.") { return true }
+    let parts = address.split(".")
+    if parts.len() != 4u64 { return address.starts_with("fd") || address.starts_with("fc") || address.starts_with("fe80") }
+    let second = count_in(parts[1])
+    (parts[0] == "172" && second >= 16 && second < 32) || (parts[0] == "100" && second >= 64 && second < 128)
+}
+
+/// The answer in what the system said, whose parts are apart by tabs. Without any there is no such thing.
+pub fn fact_answer(f: Fact, said: str, m: Moment) -> Answer {
+    let parts = said.trim().split("\t")
+    let first = parts[0].clone()
+    let more = if parts.len() > 1u64 { parts[1].clone() } else { "" }
+    match f {
+        .Address => {
+            if first.len() == 0u64 { return Answer { text: "Not connected", note: "This computer has no address in a network" } }
+            let where_to = if more.len() > 0u64 { "On ${if more == "VPN" { "a VPN" } else { more }}" } else { "" }
+            let hint = if is_private(first) { "Websites see another one" } else { "" }
+            Answer { text: first, note: "$where_to${if where_to.len() > 0u64 && hint.len() > 0u64 { " · " } else { "" }}$hint" }
+        }
+        .Battery => {
+            if first.len() == 0u64 { return Answer { text: "No battery" } }
+            let mins = if parts.len() > 2u64 { count_in(parts[2]) } else { 0 }
+            // Right after it was plugged in or out nobody knows how long it takes.
+            let time = if mins > 0 { length_text(mins * 60) } else { "" }
+            Answer { text: "$first%", note: match more {
+                "charging" => if time.len() > 0u64 { "Charging · full in $time" } else { "Charging" }
+                "full" => "Fully charged"
+                "mains" => "Plugged in, not charging"
+                _ => if time.len() > 0u64 { "On battery · $time left" } else { "On battery" }
+            } }
+        }
+        .Storage => {
+            let free = count_in(first).to_f64()
+            let all = count_in(more).to_f64()
+            if all <= 0.0 { return Answer { text: "Unknown" } }
+            Answer { text: "${size_text(free, 1000.0)} free", note: "Of ${size_text(all, 1000.0)} · ${used_share(all - free, all)} used", copy: size_text(free, 1000.0) }
+        }
+        .Memory => {
+            let used = count_in(first).to_f64()
+            let all = count_in(more).to_f64()
+            if all <= 0.0 { return Answer { text: "Unknown" } }
+            Answer { text: "${size_text(used, 1024.0)} in use", note: "Of ${size_text(all, 1024.0)} · ${used_share(used, all)}", copy: size_text(used, 1024.0) }
+        }
+        .Uptime => {
+            let secs = count_in(first)
+            Answer { text: length_text(if secs >= 60 { secs / 60 * 60 } else { secs }), note: "On since ${moment_text(m.now - secs, m)}" }
+        }
+        .System | .Name => Answer { text: if first.len() > 0u64 { first } else { "Unknown" }, note: more }
+    }
+}
+
+/// The row for a fact. The first time it only notes what is wanted, and `poll_machine` gets it.
+pub fn fact_row(mut s: State, typed: str, sure: i64, m: Moment) -> Option<ResultItem> {
+    let .Some((f, clear)) = fact_of(typed) else { return .None }
+    if s.machine.asked != .Some(f) {
+        s.machine = Machine { asked: .Some(f), wanted: true }
+        return .None
+    }
+    if s.machine.wanted { return .None }
+    let row = answer_row(fact_answer(f, s.machine.said, m), if clear { sure } else { sure - 1 }, "Answer")
+    row.payload = "info"
+    .Some(row)
+}
+
+/// Once something else is typed, the same question is a new one.
+pub fn forget_fact(mut s: State, typed: str) {
+    if s.machine.asked is .None { return }
+    if fact_of(typed) is .Some((f, _)) { if s.machine.asked == .Some(f) { return } }
+    s.machine = Machine {}
+}
+
+fn fact_from_system(f: Fact) -> str needs { Native } {
+    let which: u64 = match f { .Address => 0, .Battery => 1, .Storage => 2, .Memory => 3, .Uptime => 4, .System => 5, .Name => 6 }
+    text_from(1024u64) { mut out => Native.machine(which, mut out) }
+}
+
+/// Ask the system once a fact is wanted. The self-check gets the same on every computer.
+fn poll_machine(mut s: State) needs { Native } {
+    if !s.machine.wanted { return }
+    s.machine.wanted = false
+    if s.machine.asked is .Some(f) { s.machine.said = if s.sandbox { "83\tcharging\t52" } else { fact_from_system(f) } }
+    rebuild(mut s)
+    s.dirty = true
+}

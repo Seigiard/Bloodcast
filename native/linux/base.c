@@ -71,6 +71,30 @@ char *bloodcast_read_file(const char *path, size_t *len) {
     return t.data;
 }
 
+static char *kept_path(const char *name) {
+    const char *state = getenv("XDG_STATE_HOME");
+    return state && state[0] == '/' ? bloodcast_format("%s/bloodcast/%s", state, name) : bloodcast_format("%s/.local/state/bloodcast/%s", bloodcast_home(), name);
+}
+
+char *bloodcast_kept(const char *name) {
+    char *path = kept_path(name), *text = bloodcast_read_file(path, NULL);
+    free(path);
+    if (text && !*text) free(text), text = NULL;
+    return text;
+}
+
+void bloodcast_keep(const char *name, const char *text) {
+    char *path = kept_path(name);
+    // The folders on the way there.
+    for (char *slash = strchr(path + 1, '/'); slash; slash = strchr(slash + 1, '/')) *slash = 0, mkdir(path, 0700), *slash = '/';
+    if (!text) unlink(path);
+    else {
+        FILE *f = fopen(path, "we");
+        if (f) fchmod(fileno(f), 0600), fputs(text, f), fclose(f);
+    }
+    free(path);
+}
+
 static uint32_t crc_of(uint32_t crc, const uint8_t *bytes, size_t len) {
     crc = ~crc;
     for (size_t i = 0; i < len; i++) {
@@ -398,6 +422,7 @@ OLD(unsigned long, strtoul, const char *, char **, int);
 OLD(long long, strtoll, const char *, char **, int);
 OLD(unsigned long long, strtoull, const char *, char **, int);
 OLD(int, vsscanf, const char *, const char *, va_list);
+OLD(int, vfscanf, FILE *, const char *, va_list);
 long __isoc23_strtol(const char *from, char **end, int base) { return old_strtol(from, end, base); }
 unsigned long __isoc23_strtoul(const char *from, char **end, int base) { return old_strtoul(from, end, base); }
 long long __isoc23_strtoll(const char *from, char **end, int base) { return old_strtoll(from, end, base); }
@@ -406,6 +431,13 @@ int __isoc23_sscanf(const char *from, const char *format, ...) {
     va_list all;
     va_start(all, format);
     int n = old_vsscanf(from, format, all);
+    va_end(all);
+    return n;
+}
+int __isoc23_fscanf(FILE *from, const char *format, ...) {
+    va_list all;
+    va_start(all, format);
+    int n = old_vfscanf(from, format, all);
     va_end(all);
     return n;
 }

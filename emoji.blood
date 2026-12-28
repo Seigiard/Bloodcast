@@ -121,6 +121,15 @@ pub fn emoji_score(q: str, e: Emoji) -> i64 {
     worst + e.weight * 15 - long
 }
 
+/// Whether there is an emoji or a symbol that has every word of `typed`. The list need not be read for that.
+pub fn has_emoji(typed: str) -> bool {
+    let q = plain(emoji_query(typed))
+    let words: Vec<str> = [w.clone() for w in q.split(" ") if w.len() > 0u64]
+    if q.len() < 3u64 || q.len() > 40u64 || words.len() == 0u64 { return false }
+    for line in EMOJI_DATA.lines() { if words.all(|w| word_fit(w, line, false) == 2u64) { return true } }
+    false
+}
+
 /// Typed text as it is looked for. People know many emoji as :names_like_this: from chats.
 pub fn emoji_query(typed: str) -> str {
     let q = typed.trim()

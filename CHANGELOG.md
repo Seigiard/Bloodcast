@@ -2,22 +2,37 @@
 
 ## Unreleased
 
+- Runs on Linux too: on X11, and on Wayland with GNOME, KDE Plasma, Sway, Hyprland and others. The search, its menus and Settings are drawn in liquid glass there, with buttons, switches, sliders and fields that look and move as on macOS, in light and dark. Screen readers such as Orca can read all of it, IBus and Fcitx write Chinese, Japanese and Korean into it, and Files shows how a text file begins
+- Bloodcast opens faster, in steady use and after a rest
+- The cursor in the search stands between the right letters when you move it or click, also in Hebrew and Arabic. Click twice to mark a word, three times for everything, or drag
 - Pin copies in the clipboard history with Cmd+F. They stay on top and don't expire until Bloodcast quits
+- Answers, colors and whatever else Bloodcast copies for you are in the clipboard history too, except passwords and PINs it made
 - New Snippet and New Link in the search, and Save as Snippet and Save as Link for a copy
 - Paste As in Cmd+K turns a copy or a snippet into something else first: other letter case, `snake_case`, sorted lines, indented JSON, URL-encoded, Base64, or a color as RGB or HSL
 - Edit a snippet, show its file or move it to the Trash from Cmd+K
-- Placeholders in snippets, links and commands: `{date}`, `{clipboard}`, `{argument}`, `{cursor}` and more. Snippets that have them as plain text need a backslash now: `\{date}`
+- Placeholders in snippets, links and commands: `{date}`, `{clipboard}`, `{selection}`, `{argument}`, `{cursor}` and more. Snippets that have them as plain text need a backslash now: `\{date}`
 - Links and commands can ask for several things, with defaults and lists to choose from
 - `shell show` in `commands.tsv` shows what a command prints, `shell copy` copies it, and `confirm` asks first
 - The import from Raycast keeps placeholders and takes links with several arguments
 - Emoji & Symbols: find any emoji or symbol by name or meaning, with the ones you used last first, your skin tone, and Return to paste it
-- Window commands: halves, thirds, quarters, center, maximize, restore, next display and more, from the search, an alias or a global shortcut
+- Window commands: halves, thirds, quarters, center, maximize, restore, next display and more, from the search, an alias or a global shortcut. Repeat Left, Right or Center Half for a third, then two thirds
 - Open Windows lists every window, and Return goes there
 - Menu Items finds what is in the menus of the app you came from, and Return chooses it
 - Bookmarks finds those of Chrome, Edge, Brave, Vivaldi, Opera and Firefox by name, site or folder
 - More system actions: volume, media keys, Wi-Fi, eject, hide or quit all other apps and more. Quitting and everything else that could cost work asks first
-- The calculator answers dates and times (`days until march 3`, `3pm london in new york`), number bases, tips, discounts and split bills, and knows about 150 units
-- It converts currencies (`100 usd to eur`) once you turn that on in Settings, Search. While it is on, Bloodcast gets Frankfurter rates once a day. Nothing you type leaves your computer
+- Clear Clipboard History, Quit Bloodcast, Import from Raycast, Shortcuts & Aliases and the guide are in the search
+- Say what you want in a few words: `quit safari`, `turn off wifi`, `volume 30`, `heart emoji`, `clipboard invoice` or `find report`
+- Ask about your computer: `my ip`, `battery`, `disk space`, `memory usage`, `uptime`, `os version` or `hostname`
+- Your Downloads, Documents and other folders are in the search, and can have an alias or a shortcut
+- The search knows other words for things: `reboot` finds Restart, `do not disturb` finds Focus, `imessage` finds Messages, and `help` finds the guide to Bloodcast
+- Passwords, PINs, UUIDs, random numbers, dice and coins: type `new password`, `uuid`, `random 1-100` or `2d6`
+- Type a web address or a path to open it, or an email address to write to it
+- Type a color, such as `#c8152f`, to see it and to get it as RGB, HSL or hex. Pick Color copies one from the screen
+- Keep Awake keeps the computer and its display on, for as long as you like or for 1 or 4 hours
+- Timers: type `timer 10m`, `timer 25 min tea` or `remind me in 20 minutes to call`. The time left stands on top of the search, Cmd+K there adds minutes, and a sound and a message tell when it is up
+- Running Processes shows what each app and program takes, with its helpers in one row, and quits or stops it
+- The calculator answers dates and times (`days until march 3`, `3pm london in new york`), number bases, tips, discounts and split bills, and knows about 150 units. `10 km` alone is shown in miles, `72 f` in Celsius, `march 3` with its weekday, and `90 min` in hours, with a timer to start for it
+- It converts about 150 currencies (`100 usd to eur`) once you turn that on in Settings, Search. While it is on, Bloodcast gets one table of rates from [Frankfurter](https://frankfurter.dev) once a day. Nothing you type leaves your computer. `100 usd in` lists what you can convert to, with the currencies you use first
 
 ## 0.1.4
 

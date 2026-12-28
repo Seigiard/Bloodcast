@@ -9,7 +9,7 @@ pub struct AppEntry {
     pub place: str = ""
     /// Its file name, when macOS shows another one: people may look for either.
     pub file: str = ""
-    /// What else it can be found by, such as "Web Browser". macOS has nothing of the kind.
+    /// What else it can be found by, such as "Web Browser". macOS says nothing of the kind, see `name_known`.
     pub words: str = ""
 }
 
@@ -51,6 +51,8 @@ pub struct SystemEntry {
     pub symbol: str
     /// Whether to ask before running it.
     pub confirm: bool = false
+    /// What else it is found by.
+    pub words: str = ""
     /// What Bloodcast does itself, instead of a command.
     pub deed: Option<Deed> = Option.None
 }
@@ -183,6 +185,48 @@ pub fn scan_apps(os: Os) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } { if
 pub fn builtin_system(os: Os, desk: Desk) -> Vec<SystemEntry> {
     let out = deed_entries()
     for e in if os is .Linux { linux_system(desk) } else { mac_system() } { out.push(e.clone()) }
+    for e in mut out { if e.words.len() == 0u64 { e.words = also_called(ACTION_WORDS, e.name) } }
+    out
+}
+
+/// What else people call the system actions, wherever they come from.
+priv const ACTION_WORDS: str = "Toggle Mute|Unmute Volume Sound Audio Silence
+Volume Up|Louder Sound Audio
+Volume Down|Quieter Lower Sound Audio
+Toggle Microphone|Mute Unmute Mic
+Play or Pause|Resume Stop Music Song Media Video
+Next Track|Skip Song Music Media
+Previous Track|Last Song Back Music Media
+Clear Clipboard History|Delete Copies, Erase Empty Clipboard
+Quit Bloodcast|Exit Close
+Hide All Other Apps|Hide Others
+Quit All Other Apps|Quit Others, Close All
+Quit All Apps|Close All
+Lock Screen|Screen Lock, Mac Computer
+Sleep|Suspend Standby, Mac Computer
+Sleep Displays|Turn Off Screen Monitor
+Start Screen Saver|Screensaver
+Toggle Dark Mode|Light Mode Appearance Theme
+Toggle Wi-Fi|Turn Off Wireless WLAN
+Show Desktop|Hide Windows
+Eject All Disks|Unmount Drives USB
+Open Trash|Bin, Recycle Bin
+Empty Trash|Bin, Recycle Bin
+Log Out|Sign Out, Signout, Logoff
+Restart|Reboot, Mac Computer
+Shut Down|Power Off, Poweroff, Turn Off, Mac Computer"
+
+/// What `table` has for `name`: lines of a name, a bar and the other words for it.
+pub fn also_called(table: str, name: str) -> str {
+    for line in table.lines() { if line.len() > name.len() && line.byte(name.len()) == 124u8 && line.starts_with(name) { return line[name.len() + 1u64..].clone() } }
+    ""
+}
+
+/// The folders that everybody has.
+pub fn scan_folders(os: Os, home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
+    if home.len() == 0u64 { return [] }
+    let out = if os is .Linux { linux_folders(home) } else { mac_folders(home) }
+    out.push(AppEntry { name: "Home Folder", path: home.clone(), words: "${file_name(home)}, User" })
     out
 }
 
@@ -250,7 +294,7 @@ pub fn load_snippets(mut problems: Vec<str>) -> Vec<SnippetEntry> needs { std.sy
     if dir.len() == 0u64 { return [] }
     if !(std.sys.Fs.exists(dir) ?? true) {
         let made = try std.sys.Fs.make_dir_all(dir)
-        if made is .Ok { let _ = write_own("snippets/Welcome.md", welcome_snippet(in_home(config_dir(), home_dir()), this_os().pick("Return", "Enter"))) }
+        if made is .Ok { let _ = write_own("snippets/Welcome.md", welcome_snippet(in_home(config_dir(), home_dir()), this_os().enter())) }
     }
     let listed = (try std.sys.Fs.list(dir)).ok()
     if listed is .None { problems.push("The snippets folder can’t be read") }
@@ -305,6 +349,87 @@ pub fn own_address(typed: str) -> Mapped {
     Mapped { value: v.clone() }
 }
 
+/// What the last part of a web address most often is. Those that files end with too, such as `md` and `sh`, are left out.
+priv const TOPS: str = "ac ae ai am app ar art asia at au ba be bg biz blog br by ca cat cc ch chat cl cloud club cn co codes com community cr cz de design dev digital dk ec edu ee eg email es eu fi fm fr fun games ge gg gl global gov gr group hk hr hu id ie il in info ink int io ir is it je jobs jp ke kr kz la land lgbt li life link live lt lu lv ly ma me media mil mobi moe museum mx my name net network news ng nl no nu nz one online org page pe ph pk pl plus pro pt pub ro rocks ru run sa se sg shop si site sk social software space store studio su systems team tech tel th tn to today tools tr travel tv tw ua uk us uy uz ve vip vn website wiki work world xyz za zone"
+
+/// Whether `host` is the name of a place on the web, and not just something with a dot in it.
+priv fn is_host(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() < 2u64 { return false }
+    let numbers = true
+    for p in parts {
+        if p.len() == 0u64 || p.len() > 63u64 || p.starts_with("-") || p.ends_with("-") { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            let digit = b >= 48u8 && b <= 57u8
+            if !digit { numbers = false }
+            if !(digit || b == 45u8 || b >= 128u8 || (ascii_lower(b) >= 97u8 && ascii_lower(b) <= 122u8)) { return false }
+        }
+    }
+    if numbers {
+        if parts.len() != 4u64 { return false }
+        for p in parts { if p.len() > 3u64 || (p.len() == 3u64 && p > "255") { return false } }
+        return true
+    }
+    let last = parts[parts.len() - 1u64]
+    if eq_ci(parts[0], "www") { return last.len() > 1u64 && !(last.byte(0u64) >= 48u8 && last.byte(0u64) <= 57u8) }
+    for t in TOPS.split(" ") { if eq_ci(t, last) { return true } }
+    false
+}
+
+/// Whether `v` is an email address.
+priv fn is_mailbox(v: str) -> bool {
+    let parts = v.split("@")
+    if parts.len() != 2u64 || parts[0].len() == 0u64 || !is_host(parts[1]) { return false }
+    for i in 0..parts[0].len() {
+        let b = parts[0].byte(i)
+        if !(is_alnum(b) || b >= 128u8 || b == 43u8 || b == 45u8 || b == 46u8 || b == 95u8) { return false }
+    }
+    parts[1].byte(parts[1].len() - 1u64) > 57u8
+}
+
+/// The address to open for `typed`, when it is one.
+pub fn typed_link(typed: str) -> Option<str> {
+    let v = typed.trim()
+    if v.len() < 4u64 || v.len() > 4000u64 { return .None }
+    for i in 0..v.len() { if v.byte(i) <= 32u8 { return .None } }
+    if v.starts_with("mailto:") { return if v.contains("@") { .Some(v.clone()) } else { .None } }
+    if v.contains("://") {
+        let scheme = v.split("://")[0].clone()
+        let fine = scheme.len() > 1u64 && scheme.len() + 3u64 < v.len() && !eq_ci(scheme, "file") && open_target(v, "") == v
+        return if fine { .Some(v.clone()) } else { .None }
+    }
+    if is_mailbox(v) { return .Some("mailto:$v") }
+    let end = v.len()
+    for i in 0..v.len() {
+        if v.byte(i) == 47u8 || v.byte(i) == 63u8 || v.byte(i) == 35u8 {
+            end = i
+            break
+        }
+    }
+    let host = v[0u64..end].clone()
+    let more = end + 1u64 < v.len()
+    if find_ci(":", host, 0u64) is .Some(at) {
+        if !is_port(host[at + 1u64..]) { return .None }
+        host = host[0u64..at].clone()
+        more = true
+    }
+    if eq_ci(host, "localhost") { return if more { .Some("http://$v") } else { .None } }
+    if !is_host(host) { return .None }
+    .Some("${if host.byte(host.len() - 1u64) <= 57u8 { "http" } else { "https" }}://$v")
+}
+
+/// Where a typed or pasted path leads, or `""` for something else. A terminal puts signs around the spaces in one.
+pub fn typed_path(typed: str, home: str) -> str {
+    let v = typed.trim()
+    if v.len() > 2u64 && ((v.starts_with("'") && v.ends_with("'")) || (v.starts_with("\"") && v.ends_with("\""))) { v = v[1u64..v.len() - 1u64].clone() }
+    if v.starts_with("file:///") { v = v[7u64..].clone() }
+    if !(v == "~" || v.starts_with("~/") || v.starts_with("/")) || v.len() > 1000u64 || v.contains("\n") { return "" }
+    let path = open_target(v.replace("\\ ", " "), home)
+    while path.len() > 1u64 && path.ends_with("/") { path = path[0u64..path.len() - 1u64].clone() }
+    if path == "/" { "" } else { path }
+}
+
 /// `text`, the user's commands, with a line for `c` at its end.
 pub fn with_command(text: str, c: CommandEntry) -> str {
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
@@ -340,9 +465,14 @@ pub fn builtin_commands() -> Vec<CommandEntry> {
         CommandEntry { name: "Open Windows", kind: "windows", value: "windows" }
         CommandEntry { name: "Menu Items", kind: "menus", value: "command" }
         CommandEntry { name: "Bookmarks", kind: "bookmarks", value: "bookmark" }
+        CommandEntry { name: "Running Processes", kind: "processes", value: "activity" }
         CommandEntry { name: "New Snippet", kind: "new-snippet", value: "file-text" }
         CommandEntry { name: "New Link", kind: "new-link", value: "link" }
         CommandEntry { name: "Bloodcast Settings", kind: "settings", value: "sliders" }
+        CommandEntry { name: "Import from Raycast", kind: "import", value: "import" }
+        CommandEntry { name: "Shortcuts & Aliases", kind: "shortcuts", value: "keyboard" }
+        CommandEntry { name: "Bloodcast Guide", kind: "guide", value: "book" }
+        CommandEntry { name: "About Bloodcast", kind: "about", value: "info" }
         CommandEntry { name: "Reload Commands and Snippets", kind: "reload", value: "refresh" }
     ]
 }

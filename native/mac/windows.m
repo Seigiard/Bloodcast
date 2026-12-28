@@ -50,7 +50,7 @@ static NSString *text_of_frame(CGRect r) {
 }
 
 // What macOS lets Bloodcast do with windows, see windows.blood. Everything, once the user has allowed it.
-uint64_t bloodcast_window_powers(void) { return 1 | 2 | 8 | 16 | (AXIsProcessTrusted() ? 0 : 4); }
+uint64_t bloodcast_window_powers(void) { return 1 | 2 | 8 | 16 | 64 | (AXIsProcessTrusted() ? 0 : 4); }
 
 // The window that `bloodcast_window_front` told of last.
 static id g_window;
@@ -147,13 +147,19 @@ static bool is_window(AXUIElementRef window, NSString *title) {
     return title.length && ![kind isEqual:(__bridge NSString *)kAXFloatingWindowSubrole] && ![kind isEqual:(__bridge NSString *)kAXSystemFloatingWindowSubrole];
 }
 
-// Goes through the windows of `apps`, in the background. Those on screen come first, the last used one at the top, but
-// the one the user came from after them. Then those that are hidden, and the minimized ones.
-static NSArray *list_windows(NSArray<NSRunningApplication *> *apps, uint64_t from) {
+// How many windows are in front of each one on screen, by its number. Only the main thread asks for that: while macOS
+// answers another one, it can keep the palette from appearing for half a second.
+static NSDictionary<NSNumber *, NSNumber *> *window_depths(void) {
     NSMutableDictionary<NSNumber *, NSNumber *> *depth = [NSMutableDictionary dictionary];
     for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID))) {
         depth[w[(__bridge NSString *)kCGWindowNumber]] = @(depth.count);
     }
+    return depth;
+}
+
+// Goes through the windows of `apps`, in the background. Those on screen come first, the last used one at the top, but
+// the one the user came from after them. Then those that are hidden, and the minimized ones.
+static NSArray *list_windows(NSArray<NSRunningApplication *> *apps, NSDictionary<NSNumber *, NSNumber *> *depth, uint64_t from) {
     NSMutableArray *found = [NSMutableArray array];
     // One app that hangs does not hold up the others.
     dispatch_apply(apps.count, DISPATCH_APPLY_AUTO, ^(size_t i) {
@@ -192,10 +198,11 @@ void bloodcast_windows_ask(void) {
         if (app.activationPolicy == NSApplicationActivationPolicyRegular && app.processIdentifier != getpid()) [apps addObject:app];
     }
     pid_t target = (pid_t)bloodcast_target();
+    NSDictionary *depth = window_depths();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             id front = front_window(target);
-            NSArray *found = list_windows(apps, front ? number_of((__bridge AXUIElementRef)front) : 0);
+            NSArray *found = list_windows(apps, depth, front ? number_of((__bridge AXUIElementRef)front) : 0);
             NSMutableDictionary *open = [NSMutableDictionary dictionary];
             NSMutableString *all = [NSMutableString stringWithString:@"\n"];
             for (NSArray *f in found) {

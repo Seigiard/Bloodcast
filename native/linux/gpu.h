@@ -74,9 +74,10 @@ uint64_t bloodcast_gpu_read(BloodcastGpu *g, uint8_t *out, uint64_t cap, uint32_
 // --- What lies behind the window
 
 // Where the window will be: its frame's top left in pixels of the whole X screen, or on Wayland in points of
-// `output` (the wl_output's name). UNTOLD where the compositor chooses: the middle is assumed.
+// `output` (the wl_output's name). UNTOLD where the compositor chooses: the middle is assumed. `shrink` is how many of the
+// desktop's points one of ours takes on Wayland.
 #define UNTOLD (-1e6f)
-void bloodcast_gpu_place(BloodcastGpu *g, const char *output, float x, float y);
+void bloodcast_gpu_place(BloodcastGpu *g, const char *output, float x, float y, float shrink);
 // Call just before the window is mapped: looks at the screen while the window is not on it yet. Takes a few
 // milliseconds at most; what is not there by then comes in with a later frame.
 void bloodcast_gpu_before_show(BloodcastGpu *g);

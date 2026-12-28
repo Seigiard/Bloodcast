@@ -1,0 +1,49 @@
+namespace bloodcast
+
+priv fn talker() -> State {
+    let s = State { os: .Mac, now: 1000000, system: builtin_system(.Mac, Desk {}), settings: settings_panes(.Mac) }
+    s.apps = [AppEntry { name: n.clone(), path: "/Applications/$n.app" } for n in ["Safari", "Mail", "Google Chrome", "Find My", "Window Left"]]
+    s.running = ["/Applications/Safari.app", "/Applications/Google Chrome.app"]
+    s.windows.powers = CAN_LIST
+    s
+}
+
+/// The titles of what `typed` finds, without what looks elsewhere.
+priv fn told_to(typed: str) -> str {
+    let s = talker()
+    update(mut s, .SetQuery(typed.clone()))
+    std.text.join([r.title.clone() for r in s.results if !(r.kind is .Fallback)], "|")
+}
+
+test "a running app quits when it is told to" {
+    for q in ["quit safari", "Safari quit", "close saf", "exit safari"] { assert told_to(q) == "Quit Safari" }
+    assert told_to("force quit chrome") == "Quit Google Chrome|Find “chrome” in Running Processes" && told_to("kill mail") == "Find “mail” in Running Processes"
+    assert told_to("quit mail") == "" && told_to("kill all") == ""
+    let s = talker()
+    update(mut s, .SetQuery("quit safari"))
+    assert primary_label(s, s.results[0]) == "Quit"
+    update(mut s, .ActivateSelected)
+    assert s.action is .QuitApp(p) && p == "/Applications/Safari.app"
+}
+
+test "a switch goes before its settings when it is to be turned" {
+    for q in ["turn off wifi", "wifi off", "turn wifi off", "enable wifi"] { assert told_to(q) == "Toggle Wi-Fi|Wi-Fi" }
+    assert told_to("dark mode on").starts_with("Toggle Dark Mode") && told_to("open safari") == "Safari" && told_to("mail app") == "Mail"
+    assert told_to("volume 30") == "Set Volume to 30%" && told_to("set volume to 5%") == "Set Volume to 5%" && told_to("vol 101") == "" && told_to("volume 50") == "Set Volume to 50%"
+}
+
+test "a view is asked for with what to look for in it" {
+    assert told_to("clipboard invoice") == "Find “invoice” in Clipboard History" && told_to("find report") == "Find “report” in Files" && told_to("github bookmark") == "Find “github” in Bookmarks"
+    assert told_to("heart emoji") == "Find “heart” in Emoji & Symbols" && told_to("shrug") == "Find “shrug” in Emoji & Symbols" && told_to("euro sign") == "Find “euro” in Emoji & Symbols"
+    // What is called like that goes first, and words that name nothing are not looked for.
+    assert told_to("find my") == "Find My" && told_to("window left") == "Window Left" && told_to("new file") == "" && told_to("close window") == "" && told_to("qqqq emoji") == "" && told_to("hello world") == ""
+    let s = talker()
+    update(mut s, .SetQuery("heart emoji"))
+    update(mut s, .ActivateSelected)
+    assert s.mode is .Emoji && s.query == "heart" && s.results.len() > 10u64 && s.action is .None
+    // Without windows to see there is no view of them.
+    s = talker()
+    s.windows.powers = 0u64
+    update(mut s, .SetQuery("window mail"))
+    assert !s.results.any(|r| r.title.contains("Open Windows"))
+}

@@ -1,0 +1,121 @@
+/// Small sentences, when nothing is called like that: `quit safari`, `turn off wifi`, `heart emoji`, `volume 30`.
+namespace bloodcast
+
+/// They say to do what a row does anyway. Longer ones go before those they begin with.
+priv const DO_WORDS: str = "open|launch|start|run|go to|show me|show|turn on|turn off|turn|switch on|switch off|switch to|switch|toggle|enable|disable"
+priv const DO_TAILS: str = "app|on|off|please"
+/// Of those, the ones that change something: a switch is meant then, and not its settings.
+priv const CHANGE_WORDS: str = "turn on|turn off|turn|switch on|switch off|toggle|enable|disable"
+/// They say nothing about what to look for: `new file`, `close window`, `kill all`.
+priv const VAGUE_WORDS: str = "new|open|close|all|the|a|my|this|next|last|other|show|hide"
+priv const QUIT_WORDS: str = "force quit|force close|quit|close|exit|kill"
+
+/// The words that ask for a view, before what to look for there or, but for the last ones, behind it.
+priv const PLACES: Vec<(Mode, str, str)> = [
+    (.Emoji, "emoji|emojis|smiley|symbol|symbols", "")
+    (.Clipboard, "clipboard history|clipboard|copied", "")
+    (.Files, "files|file|folder", "find file|find|locate")
+    (.Screenshots, "screenshots|screenshot", "")
+    (.Snippets, "snippets|snippet", "")
+    (.Bookmarks, "bookmarks|bookmark", "")
+    (.Windows, "windows|window", "")
+    (.Menus, "menu items|menu item|menu", "")
+    (.Processes, "processes|process", "force quit|force close|kill")
+]
+
+priv fn said_words(typed: str) -> Vec<str> { [w.clone() for w in typed.split(" ") if w.len() > 0u64] }
+
+/// How many of `words` from `from` on are one of `phrases`, which are apart by `|`.
+priv fn led_by(words: Vec<str>, from: u64, phrases: str) -> u64 {
+    for p in phrases.split("|") {
+        let parts = p.split(" ")
+        if p.len() == 0u64 || from + parts.len() > words.len() { continue }
+        let same = for i in 0..parts.len() { if !eq_ci(parts[i], words[from + i]) { break false } } else { true }
+        if same { return parts.len() }
+    }
+    0u64
+}
+
+/// What is looked for in `open safari`, `notes app` and `turn wifi off`.
+pub fn bare_name(typed: str) -> Option<str> {
+    let words = said_words(typed)
+    let n = words.len()
+    let from = led_by(words, 0u64, DO_WORDS)
+    let to = if n > from + 1u64 && among(words[n - 1u64], DO_TAILS) { n - 1u64 } else { n }
+    if to - from == n || from >= to { .None } else { .Some(joined_words(words, from, to)) }
+}
+
+/// Whether `typed`, which has a `bare_name`, asks to change something.
+pub fn asks_change(typed: str) -> bool {
+    let words = said_words(typed)
+    led_by(words, 0u64, CHANGE_WORDS) > 0u64 || among(words[words.len() - 1u64], "on|off")
+}
+
+/// `volume 30`, `set volume to 30%`
+priv fn asked_volume(words: Vec<str>) -> Option<i64> {
+    let said: Vec<str> = [w.clone() for w in words if !among(w, "set|turn|the|to|at|percent|%")]
+    if said.len() != 2u64 || !among(said[0], "volume|vol|sound") { return .None }
+    let n = plain_number(said[1].replace("%", ""))?
+    if n <= 100 { .Some(n) } else { .None }
+}
+
+/// Put the volume that `typed` says in the place of the few that are always there.
+pub fn add_volume(mut out: Vec<ResultItem>, typed: str) {
+    let .Some(n) = asked_volume(said_words(typed)) else { return }
+    let level = n.to_u64()
+    out.retain(|r| !(r.action is .Carry(.Volume(v))) || v == level)
+    if !out.any(|r| r.action is .Carry(.Volume(_))) { out.push(ResultItem { kind: .System, title: "Set Volume to $level%", payload: "volume", action: .Carry(.Volume(level)), score: MEANT }) }
+}
+
+/// The app that runs and is called `name`, or begins like that.
+priv fn app_that_runs(s: State, name: str) -> Option<AppEntry> {
+    let best = MEANT - 1
+    let found: Option<AppEntry> = .None
+    for a in s.apps {
+        let fit = score_plain(plain(name), plain(a.name))
+        if fit > best && is_running(s.running, a.path, a.place.len() > 0u64) {
+            best = fit
+            found = .Some(a.clone())
+        }
+    }
+    found
+}
+
+priv fn has_view(s: State, mode: Mode) -> bool {
+    match mode {
+        .Windows => s.windows.powers & CAN_LIST != 0u64
+        .Menus => s.os is .Mac
+        _ => true
+    }
+}
+
+priv fn look_row(mode: Mode, text: str, score: i64) -> ResultItem {
+    ResultItem { kind: .Command, title: "Find “${head_of(text, 40u64)}” in ${mode.title()}", payload: mode.symbol(), action: .Look { mode, text: text.clone() }, score }
+}
+
+/// Add what the small sentence `typed` asks for.
+pub fn add_asked(mut out: Vec<ResultItem>, s: State, typed: str) {
+    let words = said_words(typed)
+    let n = words.len()
+    if n < 2u64 { return }
+    let from = led_by(words, 0u64, QUIT_WORDS)
+    let to = if from == 0u64 && among(words[n - 1u64], "quit|close|kill") { n - 1u64 } else { n }
+    if to - from < n && to > from {
+        if app_that_runs(s, joined_words(words, from, to)) is .Some(a) { out.push(ResultItem { kind: .System, title: "Quit ${a.name}", payload: "quit", action: .QuitApp(a.path.clone()), score: MEANT }) }
+    }
+    for p in PLACES {
+        if !has_view(s, p.0) { continue }
+        let before = led_by(words, 0u64, p.1)
+        if before == 0u64 { before = led_by(words, 0u64, p.2) }
+        let text = if before > 0u64 && before < n { joined_words(words, before, n) } else if before == 0u64 && among(words[n - 1u64], p.1) { joined_words(words, 0u64, n - 1u64) } else { continue }
+        if !among(text, VAGUE_WORDS) && (!(p.0 is .Emoji) || has_emoji(text)) { out.push(look_row(p.0, text, MEANT - 1)) }
+    }
+}
+
+/// Offer the view with the emoji for a word that some of them have, such as `shrug` or `euro sign`.
+pub fn add_emoji_offer(mut out: Vec<ResultItem>, typed: str) {
+    let words = said_words(typed)
+    let n = words.len()
+    let text = if n > 1u64 && among(words[n - 1u64], "sign") { joined_words(words, 0u64, n - 1u64) } else { typed.clone() }
+    if has_emoji(text) { out.push(look_row(.Emoji, text, MEANT - 1)) }
+}

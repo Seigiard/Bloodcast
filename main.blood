@@ -6,6 +6,10 @@ namespace bloodcast
 
 /// How often the app list may be read again, in seconds, when the palette opens.
 const RESCAN_S: i64 = 30
+/// How long the palette must have been open for that, in nanoseconds, so that the first keys never wait for the disk.
+const RESCAN_AFTER_NS: u64 = 400000000
+/// How long Return may wait for whether Bloodcast may paste, in nanoseconds.
+const UNSURE_NS: u64 = 500000000
 /// How long to sleep without input, in milliseconds: while the clipboard is watched, right after it
 /// changed, and when there is nothing to watch.
 const TURN_MS: u64 = 250
@@ -30,7 +34,8 @@ fn turn_ms(s: State, visible: bool) -> u64 {
     if s.summon || s.dirty || (visible && (s.scroll_push || s.art.more)) { return 0u64 }
     if visible && s.plugin_query.pending && !s.menu.open { return TURN_SOON_MS }
     if s.pane.open && s.pane.art.more { return 0u64 }
-    if visible || s.pane.open || (s.prefs.clipboard && !s.paused) { TURN_MS } else { TURN_IDLE_MS }
+    // A Linux desktop tells at once when something is copied. A Mac has to be asked.
+    if visible || s.pane.open || s.timers.len() > 0u64 || (s.os is .Mac && s.prefs.clipboard && !s.paused) { TURN_MS } else { TURN_IDLE_MS }
 }
 
 fn no_event() -> ui.engine.HostEvent { ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 } }
@@ -48,6 +53,7 @@ struct PaletteWindow {
     ev: buf<ui.engine.HostEvent>
     pressed: Vec<u32> = []
     visible: bool = false
+    shown_at: u64 = 0
     /// It has had the keyboard since it was shown, so losing it means the user went elsewhere.
     had_focus: bool = false
     /// When it lost the keyboard and it is not known yet to whom, or 0.
@@ -145,13 +151,17 @@ fn PaletteWindow.hide(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
 
 fn PaletteWindow.show(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock } {
     s.now = wall_seconds()
-    if !s.headless && front_app(false).len() > 0u64 { p.be_regular(false) }
+    let front = if s.headless { "" } else { front_app(!s.sandbox) }
+    if front.len() > 0u64 { p.be_regular(false) }
     if !s.sandbox {
-        s.windows.powers = Native.window_powers()
         s.utc_offset = Native.utc_offset()
-        s.running = running_apps()
-        s.front_app = front_app(true)
-        s.can_paste = s.prefs.paste && Native.can_paste() == 1u64
+        s.front_app = front
+        // What was true the last time is shown until the answer comes, a moment after the palette.
+        s.unsure = true
+        Native.ask_around()
+        poll_around(mut s)
+        // This view is empty without the permission, and says so in its first picture.
+        if s.mode is .Windows { s.windows.powers = Native.window_powers() }
     }
     expire_clips(mut s)
     rebuild(mut s)
@@ -160,40 +170,49 @@ fn PaletteWindow.show(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
         let text = s.notice.clone()
         complain(mut s, text)
         s.notice = ""
-    } else { show_notices(mut s) }
+    } else if s.notices.len() > 0u64 || s.rung.len() == 0u64 {
+        show_notices(mut s)
+    } else {
+        say(mut s, up_line(s, s.rung, s.now))
+        s.rung = []
+    }
     // Asked before the first frame, which would say that there are no files.
     poll_files(mut s, true)
     if !s.headless { p.place() }
     s.shows += 1
     p.w.prefer(if s.headless { ui.MotionPref.Instant } else { motion_pref() })
     s.more_contrast = Native.more_contrast() == 1u64
-    if !s.headless {
-        Native.rest(0u64)
-        s.native_glass = sync_glass(s, p.w)
-    }
-    let _ = s.art.prepare(mut p.sh, wanted_art(s), if s.headless { 2.0 } else { Native.scale(0u64) }, ART_TO_OPEN)
+    if !s.headless { Native.rest(0u64) }
+    let seen = seen_art(s)
+    let _ = s.art.prepare(mut p.sh, seen, seen, if s.headless { 2.0 } else { Native.scale(0u64) }, ART_TO_OPEN)
+    // Everything has its place after the first round, so that the keyboard, the scroll and the glass find theirs, and
+    // the second makes a picture that is complete.
+    p.w.invalidate()
+    let _ = p.w.step_host_with(s, mut p.sh, draw)
+    p.w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, on_msg)
+    if s.scroll_push { push_scroll(mut s, mut p.w) }
+    if !s.headless { s.native_glass = sync_glass(s, p.w) }
     p.w.invalidate()
     let k = p.w.step_host_with(s, mut p.sh, draw)
+    s.dirty = false
     if !s.headless {
-        let _ = p.sh.present(mut p.w, k, true)
-        let _ = sync_glass(s, p.w)
+        let _ = p.sh.present(mut p.w, k, p.w.wants_frame())
         Native.settings_aside()
         Native.arrive()
         p.sh.set_visible(true)
+        Native.check_icons()
     } else { present_check(mut s, mut p.sh, mut p.w, k) }
-    p.w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, on_msg)
-    p.w.invalidate()
     p.visible = true
+    p.shown_at = std.sys.Clock.now()
     p.had_focus = false
     p.left = false
     p.lost_at = 0u64
-    s.dirty = true
 }
 
 /// Draw what changed.
 fn PaletteWindow.frame(mut p: PaletteWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native } {
     // Blood redraws by itself after input, so look for newly needed icons on every turn.
-    let fresh = s.art.prepare(mut p.sh, wanted_art(s), if s.headless { 2.0 } else { Native.scale(0u64) }, ART_PER_TURN)
+    let fresh = s.art.prepare(mut p.sh, wanted_art(s), seen_art(s), if s.headless { 2.0 } else { Native.scale(0u64) }, ART_PER_TURN)
     if dirty || fresh { p.w.invalidate() }
     if !(dirty || fresh || s.scroll_push || p.w.wants_frame() || p.sh.has_pending_submit()) { return }
     if s.scroll_push { push_scroll(mut s, mut p.w) }
@@ -221,6 +240,11 @@ fn PaletteWindow.listen(mut p: PaletteWindow, mut s: State, wait_ms: u64) -> boo
     std.buf.fill(mut p.ev, no_event())
     let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut p.ev, 0u64, 32u64)
     if !p.sh.poll_inputs_with(wait_ms, mut ev, mut p.w, mut s, ui.OutlineText {}, draw, on_msg) { return false }
+    let composing = p.w.eph.preedit is .Some(_)
+    if composing != s.composing {
+        s.composing = composing
+        s.dirty = true
+    }
     let scrolling = false
     let moved: Option<(f32, f32)> = .None
     for i in 0..32u64 {
@@ -296,8 +320,8 @@ fn PaletteWindow.dispatch(mut p: PaletteWindow, mut s: State) needs { ui.WindowH
 fn PaletteWindow.press(mut p: PaletteWindow, mut s: State) needs { Native, std.sys.Clock } {
     s.now = wall_seconds()
     // A snippet is pasted into the app in front, with or without the palette.
-    if !p.visible && !s.sandbox {
-        s.front_app = front_app(true)
+    if !s.sandbox && (!p.visible || s.unsure) {
+        if !p.visible { s.front_app = front_app(true) }
         s.can_paste = s.prefs.paste && Native.can_paste() == 1u64
     }
     press_pending_shortcut(mut s, mut p.pressed, p.visible)
@@ -371,6 +395,9 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         let _ = unpack(mut state, carried())
         // The settings are read anew, and may have been edited since.
         drop_unwanted(mut state)
+        // It ended with the Bloodcast before this one.
+        if state.awake != 0 { let _ = Native.stay_awake(1u64) }
+        if state.timers.len() > 0u64 { Native.keep_time(1u64) }
         // The Bloodcast before this one has told of these.
         state.notice = ""
     }
@@ -562,9 +589,16 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             state.paste_back = 0
         }
         if state.want_quit { break }
+        if p.visible { follow_path(mut state) }
         poll_files(mut state, p.visible)
         poll_windows(mut state, p.visible)
         poll_bookmarks(mut state, p.visible)
+        poll_processes(mut state, p.visible)
+        poll_chance(mut state)
+        poll_machine(mut state)
+        poll_awake(mut state, wall_seconds())
+        let _ = poll_timers(mut state, wall_seconds(), p.visible)
+        if !state.sandbox { poll_color(mut p.sh) }
         poll_app_menus(mut state, p.visible)
         if p.visible { follow_file(mut state) }
         if !state.sandbox && !styled && state.results.any(|r| r.kind is .Calculator) {
@@ -576,20 +610,24 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
                 state.dirty = true
             }
         }
-        let now_said = if p.visible { spoken(state) } else { "" }
+        let now_said = if p.visible { spoken(state) } else if state.os is .Linux && state.pane.open { spoken_pane(state) } else { "" }
         if now_said != said {
             said = now_said.clone()
             if !headless && said.len() > 0u64 { Native.announce(said) }
         }
         p.after_look(mut state)
         p.after_loss(mut state)
+        if Native.icons_outdated() == 1u64 {
+            state.art.drop_files(mut p.sh)
+            for q in mut panes { state.pane.art.drop_files(mut q.sh) }
+            state.dirty = true
+        }
         let dirty = state.dirty
         state.dirty = false
         if p.visible { p.frame(mut state, dirty) }
         for q in mut panes { q.frame(mut state, dirty) }
         if state.pane.open && dirty && panes.len() == 0u64 { Native.form_show(form(state)) }
-        if p.visible && !state.sandbox && wall_seconds() - state.scanned_at >= RESCAN_S {
-            // After the first frame, so that opening never waits for the disk.
+        if p.visible && !state.sandbox && wall_seconds() - state.scanned_at >= RESCAN_S && std.sys.Clock.now() - p.shown_at >= RESCAN_AFTER_NS {
             state.scanned_at = wall_seconds()
             let apps = scan_apps(state.os)
             show_names(mut apps, state.apps, state.home)
@@ -617,6 +655,9 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
                 }
             }
         }
+        if !state.sandbox { poll_around(mut state) }
+        // Return has to do something even when macOS does not answer.
+        if state.unsure && std.sys.Clock.now() - p.shown_at >= UNSURE_NS { go_on(mut state) }
         poll_printed(mut state, mut p.sh, p.visible)
         poll_failures(mut state, p.visible)
         poll_menus(mut state)

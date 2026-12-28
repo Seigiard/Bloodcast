@@ -2,6 +2,33 @@ namespace bloodcast
 
 priv fn command_of(entries: Vec<SystemEntry>, name: str) -> str { if entries.find_index(|e| e.name == name) is .Some(i) { entries[i].command.clone() } else { "" } }
 
+test "apps, actions and panes are found by what else people call them, and what is meant most comes first" {
+    let s = State { os: .Mac, system: builtin_system(.Mac, Desk {}), settings: settings_panes(.Mac) }
+    s.apps = [AppEntry { name: n.clone(), path: "/System/Applications/$n.app" } for n in ["Books", "Messages", "Music", "System Settings", "Terminal", "TextEdit"]]
+    name_known(mut s.apps)
+    let wanted: Vec<(str, str)> = [
+        ("reboot", "Restart"), ("power off", "Shut Down"), ("sign out", "Log Out"), ("bin", "Open Trash"), ("empty bin", "Empty Trash"), ("light mode", "Toggle Dark Mode")
+        ("next song", "Next Track"), ("skip", "Next Track"), ("unmute", "Toggle Mute"), ("color picker", "Pick Color"), ("dnd", "Focus"), ("do not disturb", "Focus"), ("firewall", "Network")
+        ("imessage", "Messages"), ("notepad", "TextEdit"), ("preferences", "System Settings"), ("task manager", "Running Processes")
+        ("lock mac", "Lock Screen"), ("quicklink", "New Link"), ("open music", "Music"), ("Launch  Text Edit app", "TextEdit"), ("messages app", "Messages")
+        ("set", "System Settings"), ("me", "Messages"), ("book", "Books"), ("music", "Music"), ("volume", "Volume Up"), ("volume 50", "Set Volume to 50%")
+        ("bigger", "Make Larger"), ("fullscreen", "Toggle Full Screen"), ("next monitor", "Next Display"), ("help", "Bloodcast Guide"), ("check for updates", "About Bloodcast"), ("version", "About Bloodcast"), ("hotkeys", "Shortcuts & Aliases"), ("bloodcast", "Bloodcast Settings")
+        ("clear", "Clear Clipboard History"), ("clear clipboard", "Clear Clipboard History"), ("quit bloodcast", "Quit Bloodcast"), ("raycast", "Import from Raycast"), ("copy", "Clipboard History"), ("coffee", "Keep Awake")
+    ]
+    for w in wanted {
+        update(mut s, .SetQuery(w.0.clone()))
+        assert s.results[0].title == w.1
+    }
+    // Letters that are only scattered over a name count as long as nothing else fits.
+    update(mut s, .SetQuery("note"))
+    assert s.results.any(|r| r.title == "Control Center")
+    s.apps.push(AppEntry { name: "Notes", path: "/System/Applications/Notes.app" })
+    s.apps.push(AppEntry { name: "Keynote", path: "/Applications/Keynote.app" })
+    update(mut s, .SetQuery("note"))
+    assert s.results[0].title == "Notes" && s.results[1].title == "Keynote" && !s.results.any(|r| r.title == "Control Center")
+    assert also_called("Sleep|A\nSleep Displays|B", "Sleep Displays") == "B" && also_called("Sleep|A", "Slee") == ""
+}
+
 test "every action has a name of its own and a symbol, on every desktop" {
     for names in ["", "gnome", "ubuntu:gnome", "kde", "xfce", "x-cinnamon", "mate", "lxqt", "sway", "hyprland", "niri", "labwc", "i3", "cosmic"] {
         for wayland in [false, true] {
@@ -49,7 +76,7 @@ test "whatever ends a session or deletes something is asked about once" {
             assert e.confirm == (e.name == "Empty Trash" || ends && !asks)
         }
     }
-    for e in deed_entries() { assert e.confirm == (e.deed is .Some(.QuitAll) || e.deed is .Some(.QuitOthers)) }
+    for e in deed_entries() { assert e.confirm == (e.deed is .Some(.QuitAll | .QuitOthers | .Quit | .ClearCopies)) }
     for e in mac_system() { if e.name == "Log Out" || e.name == "Restart" || e.name == "Shut Down" || e.name == "Empty Trash" { assert e.confirm } }
 }
 
@@ -59,3 +86,44 @@ test "every tool that a command needs is looked for" {
     }
 }
 
+priv fn finds(s: State, name: str) -> bool { s.results.any(|r| r.title == name) }
+
+test "keeping awake can be stopped only while it is on" {
+    let s = State { system: deed_entries(), now: 1800000000, utc_offset: 3600 }
+    update(mut s, .SetQuery("awake"))
+    assert finds(s, "Keep Awake") && finds(s, "Keep Awake for 1 Hour") && !finds(s, "Stop Keeping Awake") && !icon_rows(s).contains("Awake")
+    s.awake = -1
+    rebuild(mut s)
+    let at = s.results.find_index(|r| r.title == "Stop Keeping Awake") ?? 99u64
+    assert at == 0u64 && s.results[at].note == "Staying awake" && icon_rows(s).contains("13\t0\t0\tStop Keeping Awake\n")
+    s.awake = 1800003599
+    assert awake_line(s) == "Staying awake until 09:59"
+    s.style = .Some(DateStyle { twelve: true })
+    assert awake_line(s) == "Staying awake until 9:59 AM"
+    assert menu_choice_at(13u64) == .Some(.LetSleep)
+}
+
+test "only whoever asks about it gets to stop keeping awake first" {
+    let s = State { system: deed_entries(), awake: -1, apps: [AppEntry { name: "Steam", path: "/Applications/Steam.app" }, AppEntry { name: "Keynote", path: "/Applications/Keynote.app" }, AppEntry { name: "App Store", path: "/Applications/App Store.app" }, AppEntry { name: "Slack", path: "/Applications/Slack.app" }] }
+    for (q, first) in [("s", "Snippets"), ("st", "Steam"), ("k", "Keynote"), ("a", "App Store"), ("awake", "Stop Keeping Awake"), ("keep awa", "Stop Keeping Awake"), ("caffeinate", "Stop Keeping Awake"), ("stop keep", "Stop Keeping Awake"), ("stop caff", "Stop Keeping Awake"), ("let sleep", "Stop Keeping Awake")] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0u64].title == first
+    }
+    s.apps.push(AppEntry { name: "Awake", path: "/Applications/Awake.app" })
+    update(mut s, .SetQuery("awake"))
+    assert s.results[0].title == "Awake" && s.results[1].title == "Stop Keeping Awake"
+    // It can have a shortcut while nothing is kept awake.
+    s.awake = 0
+    assert find_target(s, "sys:Stop Keeping Awake") is .Some(_)
+    update(mut s, .SetQuery("caffeine"))
+    assert s.results[0u64].title == "Keep Awake" && !finds(s, "Stop Keeping Awake")
+}
+
+test "a color is picked only where the desktop lets apps do that" {
+    let s = State { system: deed_entries() }
+    update(mut s, .SetQuery("pick color"))
+    assert s.results[0u64].title == "Pick Color" && s.results[0u64].action == Action.Carry(.PickColor)
+    s.windows.powers = CAN_MOVE | CAN_LIST | CAN_MINIMIZE | CAN_QUIT
+    rebuild(mut s)
+    assert !finds(s, "Pick Color")
+}

@@ -32,6 +32,8 @@ pub struct Template {
 pub struct Asking {
     pub what: Template = Template {}
     pub questions: Vec<Question> = []
+    /// What stood at the questions that Shift+Tab went back from, by their keys.
+    pub left: Vec<(str, str)> = []
 }
 
 pub fn is_asking(s: State) -> bool { s.asking.questions.len() > 0u64 }
@@ -114,17 +116,47 @@ pub fn answered(s: State, answer: str) -> Action {
     conclude(t, s.snippets, s.home)
 }
 
-/// Take `answer` and go to the next question.
-pub fn take_answer(mut s: State, answer: str) {
-    if !is_asking(s) || is_last(s) { return }
+/// Take `answer` and go to the next question. Returns what stood there when Shift+Tab went back from it.
+pub fn take_answer(mut s: State, answer: str) -> Option<str> {
+    if !is_asking(s) || is_last(s) { return .None }
     let key = question(s).key
     s.asking.what.answers.push((key, answer.clone()))
+    let next = question(s).key
+    let at = s.asking.left.find_index(|a| a.0 == next)?
+    let said = s.asking.left[at].1.clone()
+    s.asking.left.retain(|a| a.0 != next)
+    put_back(mut s, said)
+    .Some(said)
 }
 
-/// Go back to the question before. Returns false at the first one.
-pub fn ask_again(mut s: State) -> bool {
-    if s.asking.what.answers.len() == 0u64 { return false }
-    s.asking.what.answers.truncate(s.asking.what.answers.len() - 1u64)
+/// Put what was said at the question on screen into its field.
+priv fn put_back(mut s: State, said: str) {
+    let q = question(s)
+    // A choice is made from the list, which this would narrow.
+    s.query = if q.choices.len() > 0u64 || q.otherwise == .Some(said.clone()) { "" } else { said.clone() }
+}
+
+/// Go back to the question before, with what was typed there. Returns what the answer was, or `None` at the first one.
+pub fn ask_again(mut s: State) -> Option<str> {
+    let n = s.asking.what.answers.len()
+    if n == 0u64 { return .None }
+    let said = s.asking.what.answers[n - 1u64].1.clone()
+    s.asking.what.answers.truncate(n - 1u64)
+    put_back(mut s, said)
+    .Some(said)
+}
+
+/// Tab while there is something to ask: to the next question or the one before, as in a form. Returns false when it can
+/// leave as it does elsewhere, because there is one question and nothing typed.
+pub fn tab_asked(mut s: State, back: bool) -> bool {
+    if s.asking.questions.len() == 1u64 && s.query.len() == 0u64 { return false }
+    if back {
+        if s.asking.what.answers.len() == 0u64 { return true }
+        let q = question(s)
+        let stands = if q.choices.len() == 0u64 { s.query.clone() } else if s.results.get_cloned(s.sel) is .Some(r) { r.title } else { "" }
+        if stands.len() > 0u64 { s.asking.left.push((q.key, stands)) }
+        update(mut s, .Back)
+    } else if !is_last(s) { update(mut s, .ActivateSelected) }
     true
 }
 
@@ -173,7 +205,8 @@ priv fn answers_for(s: State, typed: str) -> Vec<ResultItem> {
     if q.choices.len() > 0u64 {
         for c in q.choices {
             if typed.len() > 0u64 && !has_words(plain(typed), c) { continue }
-            out.push(ResultItem { kind: .Fallback, title: c.clone(), note: if q.otherwise == .Some(c.clone()) { "Default" } else { "" }, payload: "check", action: .Answer(c.clone()), section: section.clone(), order: out.len() })
+            let usual = q.otherwise == .Some(c.clone())
+            out.push(ResultItem { kind: .Fallback, title: c.clone(), note: if usual { "Default" } else { "" }, payload: if usual { "choice-default" } else { "choice" }, action: .Answer(c.clone()), section: section.clone(), order: out.len() })
         }
         // What is chosen without choosing comes first.
         if typed.len() == 0u64 { if out.find_index(|r| r.note.len() > 0u64) is .Some(at) { out[at].score = 1 } }
@@ -182,9 +215,9 @@ priv fn answers_for(s: State, typed: str) -> Vec<ResultItem> {
     if typed.len() > 0u64 {
         // A search says what it looks for. What goes into a text speaks for itself.
         let title = if s.asking.what.then is .Open && s.asking.questions.len() == 1u64 { "$name: $typed" } else { typed.clone() }
-        out.push(ResultItem { kind: .Fallback, title, payload: "search", action: .Answer(typed.clone()), section })
+        out.push(ResultItem { kind: .Fallback, title, payload: what_symbol(s), action: .Answer(typed.clone()), section })
     } else if q.otherwise is .Some(d) {
-        out.push(ResultItem { kind: .Fallback, title: if d.len() == 0u64 { "Leave it empty" } else { d.clone() }, note: if d.len() == 0u64 { "" } else { "Default" }, payload: "search", action: .Answer(d.clone()), section })
+        out.push(ResultItem { kind: .Fallback, title: if d.len() == 0u64 { "Leave it empty" } else { d.clone() }, note: if d.len() == 0u64 { "" } else { "Default" }, payload: what_symbol(s), action: .Answer(d.clone()), section })
     }
     out
 }
@@ -208,10 +241,10 @@ pub fn asking_hint(s: State) -> str {
 pub fn asking_help(s: State) -> str {
     if s.asking.what.then is .Save | .SaveLink {
         if question(s).key == "address" { return "Type a web address or a path. {query} in it asks each time" }
-        return "Type a name for the ${if s.asking.what.then is .Save { "snippet" } else { "link" }}, then press Return"
+        return "Type a name for the ${if s.asking.what.then is .Save { "snippet" } else { "link" }}, then press ${s.os.enter()}"
     }
     let into = match s.asking.what.then { .Open => "link", .Run => "command", _ => "snippet" }
-    "Type what to put into this $into, then press Return"
+    "Type what to put into this $into, then press ${s.os.enter()}"
 }
 
 /// Why what is typed can't be an answer, or `""`.

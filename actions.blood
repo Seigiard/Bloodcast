@@ -10,6 +10,7 @@ fn finish(mut s: State, ok: bool, problem: str) {
 
 fn put_on_clipboard(mut s: State, mut sh: ui.Window, text: str) needs { ui.WindowHost, Native } {
     let ok = sh.clipboard_write(text)
+    if ok && s.chance.secret.len() > 0u64 && text == s.chance.secret { Native.mark_secret() }
     // This change is ours: it must not come back as something the user copied.
     if ok { s.clip_stamp = Native.clipboard_stamp() }
     finish(mut s, ok, "Could not copy it. Try again")
@@ -63,6 +64,28 @@ fn copies_for(s: State, pieces: Vec<Piece>) -> Result<Vec<str>, str> needs { Nat
     .Err(if most == 0u64 { "There is no copied text to fill in" } else if !s.prefs.clipboard { "This needs an older copy, and clipboard history is off" } else { "This needs an older copy than there is" })
 }
 
+/// The text that is selected in the app in front. Without any it says why, and gives `None`.
+fn selection_for(mut s: State) -> Option<str> needs { Native } {
+    let bytes = Vec.filled<u8>(MAX_CLIP, 0u8)
+    let n = Native.selected_text(mut bytes)
+    if n > 0 { return .Some(std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "") }
+    if n == -1 {
+        ask_rights(mut s, "Reading what is selected needs the permission that pasting needs")
+        return .None
+    }
+    finish(mut s, false, no_selection(n, head_of(s.front_app, 60u64)))
+    .None
+}
+
+/// Why there is no selected text from `app`, after what `Native.selected_text` said.
+pub fn no_selection(n: i64, app: str) -> str {
+    match n {
+        -2 => "Too much is selected to fill it in"
+        -3 => "${if app.len() > 0u64 { app.clone() } else { "The app" }} does not answer. Try again in a moment"
+        _ => if app.len() > 0u64 { "No text is selected in $app" } else { "No text is selected" }
+    }
+}
+
 /// Look up what goes into `t` and use it.
 fn fill_and_use(mut s: State, mut sh: ui.Window, visible: bool, t: Template) needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
     let pieces = pieces_of(t.text, s.snippets)
@@ -79,16 +102,22 @@ fn fill_and_use(mut s: State, mut sh: ui.Window, visible: bool, t: Template) nee
             }
         }
     }
+    if mark_count(pieces, "selection") > 0u64 {
+        let .Some(text) = selection_for(mut s) else { return }
+        g.selection = text
+    }
     let done = fill_in(pieces, g, t.into)
     let act = use_filled(t, done.text, s.home)
     if act is .Open(what) {
         // A copy that is the whole address could be anything, and opening a file can run it.
-        if starts_with_copy(pieces) && !is_link(what) {
-            finish(mut s, false, "What you copied is not a web address")
+        let found = starts_with_found(pieces)
+        if found.len() > 0u64 && !is_link(what) {
+            finish(mut s, false, if found == "selection" { "What is selected is not a web address" } else { "What you copied is not a web address" })
             return
         }
     }
-    execute_action(mut s, mut sh, visible, act)
+    // Not among the copies, or the next one filled in could take it for one.
+    if act is .Copy(filled) { put_on_clipboard(mut s, mut sh, filled) } else { execute_action(mut s, mut sh, visible, act) }
     if s.want_paste { s.paste_back = done.back }
     if copied && t.then is .Paste | .Copy && !s.status_bad {
         s.fill_stamp = s.clip_stamp
@@ -143,11 +172,17 @@ fn is_own(s: State, path: str) -> bool { s.own_dir.len() > 0u64 && path.starts_w
 fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Action) needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
     match move act {
         // Views are opened, and questions asked, by `update` itself.
-        .None | .Go(_) | .Ask(_) | .Answer(_) => {}
+        .None | .Go(_) | .Look { .. } | .Ask(_) | .Answer(_) => {}
         .Fill(t) => fill_and_use(mut s, mut sh, visible, t),
         .SaveSnippet { name, text } => save_snippet(mut s, name, text),
         .SaveLink { name, link } => save_link(mut s, name, link),
-        .Copy(text) => put_on_clipboard(mut s, mut sh, text),
+        .Copy(text) => {
+            put_on_clipboard(mut s, mut sh, text)
+            if s.want_hide {
+                s.now = wall_seconds()
+                remember_copy(mut s, text)
+            }
+        }
         .Paste(text) => {
             put_on_clipboard(mut s, mut sh, text)
             s.want_paste = s.want_hide
@@ -224,11 +259,14 @@ fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Acti
             } else { finish(mut s, run > 0u64, "Could not run the command") }
         }
         .Reveal(path) => finish(mut s, Native.reveal(path) == 1u64, gone(path)),
+        .Stop { pid, path, force } => stop_process(mut s, pid, path, force),
         .QuitApp(path) => finish(mut s, Native.quit_app(path) > 0u64, "${head_of(name_of(s, path), 60u64)} is not running any more"),
         .LockScreen => finish(mut s, Native.lock_screen() == 1u64, s.os.pick("macOS did not lock the screen", "The screen did not lock. Your desktop may need a screen locker")),
         .Arrange(spot) => arrange(mut s, spot),
         .Raise(id) => finish(mut s, Native.window_raise(id) == 1u64, "That window is not there any more"),
         .Carry(deed) => carry_out(mut s, deed),
+        .StartTimer(t) => start_timer(mut s, t),
+        .StopTimer(id) => stop_timer(mut s, id),
         .ChooseMenu(id) => choose_menu(mut s, id),
         .Reload => s.need_reload = true,
         .OpenSettings => s.pane.show = true,
@@ -253,11 +291,12 @@ fn poll_menus(mut s: State) needs { Native } {
     if menu_choice_at(row) is .Some(choice) {
         menu_chosen(mut s, choice)
         if choice is .Pause { sync_menus(s) }
+        if choice is .LetSleep { let _ = stay_awake(mut s, 0) }
     }
 }
 
 /// Take what commands printed that ended since the last turn.
-fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native } {
+fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
     loop {
         let over = Native.run_over()
         if over == 0u64 { break }
@@ -267,6 +306,8 @@ fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.Windo
         if copy.len() > 0u64 {
             if sh.clipboard_write(copy) {
                 s.clip_stamp = Native.clipboard_stamp()
+                s.now = wall_seconds()
+                remember_copy(mut s, copy)
             } else {
                 s.told = ""
                 complain(mut s, "Could not copy it. Try again")
@@ -301,7 +342,8 @@ fn poll_clipboard(mut s: State) -> bool needs { Native, std.sys.Clock } {
     }
     let from = if stamp > 0 && stamp != s.clip_fresh { front_app(false) } else { "" }
     if !clipboard_turn(mut s, stamp, (std.sys.Clock.now() / 1000000u64).to_i64(), from) { return stamp != s.clip_stamp }
-    if s.prefs.skip.find_index(|name| same_alias(skip_name(name), skip_name(s.clip_from))) is .Some(_) {
+    let skipped = s.prefs.skip.find_index(|name| same_alias(skip_name(name), skip_name(s.clip_from))) is .Some(_)
+    if skipped && s.os is .Mac {
         s.clip_stamp = stamp
         return false
     }
@@ -311,9 +353,12 @@ fn poll_clipboard(mut s: State) -> bool needs { Native, std.sys.Clock } {
     if n < 0 { return true }
     s.clip_stamp = stamp
     let text = std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? ""
+    if passed_over(mut s, text, skipped) { return false }
     if text.len() > 0u64 {
         s.now = wall_seconds()
-        let source = s.clip_from.clone()
+        // When an app is closed, a Linux desktop goes on offering what was copied there. That is no copy from the next app.
+        let again = !(s.os is .Mac) && s.clipboard.len() > 0u64 && s.clipboard[0].text == text
+        let source = if again { "" } else { s.clip_from.clone() }
         update(mut s, .ClipboardCaptured { text, from: source })
         s.dirty = true
     } else if s.prefs.images {

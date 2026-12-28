@@ -29,6 +29,13 @@ priv fn drop_links(mut apps: Vec<AppEntry>) needs { std.sys.Fs } {
 
 /// Index `.app` bundles from the places macOS keeps them and `~/Applications`, descending one folder
 /// deep (for example `Utilities`).
+/// Nobody can delete them, so there is no need to look, which macOS would have to ask the user for.
+pub fn mac_folders(home: str) -> Vec<AppEntry> {
+    let out: Vec<AppEntry> = [AppEntry { name: "Applications", path: "/Applications", words: "Apps Programs" }]
+    for f in [("Desktop", ""), ("Documents", ""), ("Downloads", ""), ("Movies", "Videos"), ("Music", "Songs"), ("Pictures", "Images Photos")] { out.push(AppEntry { name: f.0, path: std.path.join(home, f.0), words: f.1 }) }
+    out
+}
+
 pub fn mac_apps() -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
     let apps: Vec<AppEntry> = []
     let home = home_dir()
@@ -39,6 +46,7 @@ pub fn mac_apps() -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
     let finder = "/System/Library/CoreServices/Finder.app"
     if std.sys.Fs.exists(finder) ?? false { apps.push(AppEntry { name: "Finder", path: finder }) }
     drop_links(mut apps)
+    name_known(mut apps)
     settle_apps(mut apps, home)
     apps
 }
@@ -99,5 +107,62 @@ pub fn mac_panes() -> Vec<SystemEntry> {
         ("Wallpaper", "com.apple.Wallpaper-Settings.extension", "Wallpaper")
         ("Wi-Fi", "com.apple.wifi-settings-extension", "Wi-Fi")
     ]
-    [SystemEntry { name: p.0.clone(), command: "x-apple.systempreferences:${p.1}", symbol: "/System/Library/ExtensionKit/Extensions/${p.2}.appex" } for p in panes]
+    [SystemEntry { name: p.0.clone(), command: "x-apple.systempreferences:${p.1}", symbol: "/System/Library/ExtensionKit/Extensions/${p.2}.appex", words: also_called(PANE_WORDS, p.0) } for p in panes]
+}
+
+/// What people look for in the panes, or call them.
+priv const PANE_WORDS: str = "Accessibility|VoiceOver Zoom Reduce Motion Contrast
+AirDrop & Handoff|AirPlay Receiver
+Appearance|Dark Light Mode Theme Accent
+Battery|Energy, Low Power Mode, Charging
+Bluetooth|Headphones AirPods Wireless
+Control Center|Menu Bar
+Date & Time|Clock, Time Zone
+Desktop & Dock|Hot Corners, Mission Control, Stage Manager, Widgets, Default Browser
+Displays|Monitor Screen Resolution Brightness, Night Shift
+Focus|DND, Do Not Disturb
+Keyboard|Input Sources Dictation Text Replacements Typing
+Language & Region|Locale Number Format
+Lock Screen Settings|Require Password, Turn Display Off
+Login Items & Extensions|Startup, Open at Login, Background
+Mouse|Pointer Scroll Direction
+Network|Internet Ethernet Firewall DNS Proxy, IP Address
+Notifications|Alerts Badges Banners
+Privacy & Security|Permissions FileVault Location Camera Microphone, Screen Recording, Full Disk Access
+Screen Time|App Limits Downtime
+Sharing|File Sharing, Remote Login, Computer Name
+Software Update|Upgrade macOS Version
+Sound|Audio Speakers Output Input Headphones Microphone Volume Alert
+Spotlight|Search
+Storage|Free Disk Space
+Time Machine|Backup
+Touch ID & Password|Fingerprint Passcode, Login Password
+Trackpad|Gestures Scroll Direction, Tap to Click
+Users & Groups|Accounts Admin Guest
+Wallpaper|Background, Desktop Picture, Screen Saver
+Wi-Fi|Wireless WLAN Internet"
+
+/// What people call the apps that come with macOS, above all those who had another system.
+priv const APP_WORDS: str = "System Settings|Preferences Prefs, System Preferences, Control Panel
+Activity Monitor|Task Manager, Force Quit
+Terminal|Shell, Command Line, Command Prompt
+Finder|File Manager, Explorer
+Messages|iMessage SMS Chat
+Mail|Email
+TextEdit|Text Editor, Notepad, WordPad
+Screenshot|Screen Recording, Snipping Tool
+Preview|PDF Image Viewer
+Safari|Web Browser
+Disk Utility|Format Partition Erase
+Digital Color Meter|Color Picker Eyedropper
+Contacts|Address Book
+Console|Logs
+Keychain Access|Certificates
+QuickTime Player|Video Player, Screen Recording
+Voice Memos|Audio Recorder
+Clock|Alarm Stopwatch, World Clock, Countdown"
+
+/// Give the apps that come with macOS their other words.
+pub fn name_known(mut apps: Vec<AppEntry>) {
+    for a in mut apps { if a.path.starts_with("/System/") || a.name == "Safari" { a.words = also_called(APP_WORDS, a.name) } }
 }

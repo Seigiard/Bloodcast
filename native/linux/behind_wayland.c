@@ -253,8 +253,10 @@ bool bloodcast_wayland_take(Seer *s, const BehindPlace *at, BehindPicture *out, 
     if (!o || o->turned || o->w < 1) return false; // a turned screen comes turned
     float all_w = (float)o->w / at->scale, all_h = (float)o->h / at->scale;
     float left = at->x <= UNTOLD ? (all_w - at->w) / 2.0f : at->x, top = at->y <= UNTOLD ? (all_h - at->h) / 2.0f : at->y;
-    int x = (int)floorf(fmaxf(left - at->margin, 0.0f)), y = (int)floorf(fmaxf(top - at->margin, 0.0f));
-    int w = (int)ceilf(fminf(left + at->w + at->margin, all_w)) - x, h = (int)ceilf(fminf(top + at->h + at->margin, all_h)) - y;
+    // The compositor is asked in its own points, and says no to one too many.
+    float by = at->shrink, most_w = floorf(all_w * by + 0.01f), most_h = floorf(all_h * by + 0.01f);
+    int x = (int)floorf(fmaxf(left - at->margin, 0.0f) * by), y = (int)floorf(fmaxf(top - at->margin, 0.0f) * by);
+    int w = (int)fminf(ceilf((left + at->w + at->margin) * by), most_w) - x, h = (int)fminf(ceilf((top + at->h + at->margin) * by), most_h) - y;
     if (w < 1 || h < 1) return false;
 
     Shot shot = {0};
@@ -288,6 +290,6 @@ bool bloodcast_wayland_take(Seer *s, const BehindPlace *at, BehindPicture *out, 
     p_wl_proxy_marshal_flags(frame, FRAME_DESTROY, NULL, 1, WL_MARSHAL_FLAG_DESTROY);
     p_wl_display_flush(s->display);
     float scale = (float)shot.w / (float)w;
-    if (*own) *out = (BehindPicture){.pixels = *own, .w = (int)shot.w, .h = (int)shot.h, .bgr = bgr, .x = (left - (float)x) * scale, .y = (top - (float)y) * scale, .scale = scale, .left = (float)x * scale, .top = (float)y * scale};
+    if (*own) *out = (BehindPicture){.pixels = *own, .w = (int)shot.w, .h = (int)shot.h, .bgr = bgr, .x = (left * by - (float)x) * scale, .y = (top * by - (float)y) * scale, .scale = scale * by, .left = (float)x * scale, .top = (float)y * scale};
     return *own;
 }

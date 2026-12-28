@@ -284,7 +284,7 @@ static void free_words(Words *w) {
     for (size_t i = 0; i < w->n; i++) free(w->words[i]);
 }
 
-static bool in_path(const char *name) {
+bool bloodcast_in_path(const char *name) {
     const char *path = getenv("PATH");
     if (strchr(name, '/')) return access(name, X_OK) == 0;
     char *copy = strdup(path ? path : "/usr/local/bin:/usr/bin:/bin"), *rest = copy;
@@ -370,13 +370,13 @@ static void add_terminal(Words *out) {
         { "foot", NULL }, { "alacritty", "-e" }, { "wezterm", "start" }, { "xfce4-terminal", "-x" }, { "mate-terminal", "-x" }, { "tilix", "-e" }, { "xterm", "-e" },
     };
     const char *own = getenv("TERMINAL");
-    if (own && *own && in_path(own)) {
+    if (own && *own && bloodcast_in_path(own)) {
         add_word(out, strdup(own));
         for (size_t i = 0; i < sizeof known / sizeof *known; i++) if (!strcmp(own, known[i].name) && known[i].flag) add_word(out, strdup(known[i].flag));
         return;
     }
     for (size_t i = 0; i < sizeof known / sizeof *known; i++) {
-        if (!in_path(known[i].name)) continue;
+        if (!bloodcast_in_path(known[i].name)) continue;
         add_word(out, strdup(known[i].name));
         if (known[i].flag) add_word(out, strdup(known[i].flag));
         return;
@@ -460,7 +460,7 @@ static uint64_t open_with_usual(const char *kind, const char *what) {
         run = bloodcast_launch(apps[0], what, NULL);
         free(apps[0]);
     }
-    if (!run && in_path("xdg-open")) run = bloodcast_spawn((char *[]){ "xdg-open", (char *)what, NULL }, NULL, "xdg-open", true);
+    if (!run && bloodcast_in_path("xdg-open")) run = bloodcast_spawn((char *[]){ "xdg-open", (char *)what, NULL }, NULL, "xdg-open", true);
     return run;
 }
 

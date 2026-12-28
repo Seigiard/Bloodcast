@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 static DBusConnection *bus;
+static DBusConnection *joined[2]; // all that the loop listens to
 
 static void readable(void *watch) {
     dbus_watch_handle(watch, DBUS_WATCH_READABLE);
@@ -48,12 +49,33 @@ static void toggle_timeout(DBusTimeout *timeout, void *unused) {
 
 static bool turn(void) {
     bool any = false;
-    while (dbus_connection_get_dispatch_status(bus) == DBUS_DISPATCH_DATA_REMAINS) {
-        dbus_connection_dispatch(bus);
-        any = true;
+    for (int i = 0; i < 2; i++) {
+        while (joined[i] && dbus_connection_get_dispatch_status(joined[i]) == DBUS_DISPATCH_DATA_REMAINS) {
+            dbus_connection_dispatch(joined[i]);
+            any = true;
+        }
+        if (joined[i]) dbus_connection_flush(joined[i]);
     }
-    dbus_connection_flush(bus);
     return any;
+}
+
+void bloodcast_join_bus(DBusConnection *with) {
+    static bool turns;
+    // It may end before the app does.
+    dbus_connection_set_exit_on_disconnect(with, FALSE);
+    joined[joined[0] != NULL] = with;
+    dbus_connection_set_watch_functions(with, add_watch, remove_watch, toggle_watch, NULL, NULL);
+    dbus_connection_set_timeout_functions(with, add_timeout, remove_timeout, toggle_timeout, NULL, NULL);
+    if (!turns) bloodcast_each_turn(turn);
+    turns = true;
+}
+
+void bloodcast_part_bus(DBusConnection *with) {
+    for (int i = 0; i < 2; i++) if (joined[i] == with) joined[i] = NULL;
+    dbus_connection_set_watch_functions(with, NULL, NULL, NULL, NULL, NULL);
+    dbus_connection_set_timeout_functions(with, NULL, NULL, NULL, NULL, NULL);
+    dbus_connection_close(with);
+    dbus_connection_unref(with);
 }
 
 static int old_bus = -1;
@@ -83,12 +105,7 @@ DBusConnection *bloodcast_bus(void) {
     DBusConnection *made = dbus_bus_get_private(DBUS_BUS_SESSION, &why);
     dbus_error_free(&why);
     if (!made) return NULL;
-    bus = made;
-    // The session may end before the app does.
-    dbus_connection_set_exit_on_disconnect(bus, FALSE);
-    dbus_connection_set_watch_functions(bus, add_watch, remove_watch, toggle_watch, NULL, NULL);
-    dbus_connection_set_timeout_functions(bus, add_timeout, remove_timeout, toggle_timeout, NULL, NULL);
-    bloodcast_each_turn(turn);
+    bloodcast_join_bus(bus = made);
     return bus;
 }
 

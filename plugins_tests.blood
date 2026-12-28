@@ -131,7 +131,8 @@ test "a conversion displays its unit and date, but Return copies just the amount
     assert s.results[1].kind is .Fallback
     assert s.action == Action.Copy("4.20") && s.favorites.len() == 0u64 && s.habits.len() == 0u64
     update(mut s, .OpenActions)
-    assert s.menu.items.len() == 2u64 && s.menu.items[1].label == "Exchange rates"
+    assert s.menu.items.len() == 3u64 && s.menu.items[1].label == "Exchange rates"
+    assert s.menu.items[2].label == "Paste" && s.menu.items[2].act is .Run(.Paste(text)) && text == "4.20"
     update(mut s, .Pick(1u64))
     assert s.action == Action.Open("https://example.org/")
 }

@@ -194,6 +194,25 @@ static bool open_door(void) {
     return true;
 }
 
+// From here on this one listens to nobody, so that a Bloodcast that starts now waits for its end instead of leaving to it.
+static void shut_door(void) {
+    if (door < 0) return;
+    struct sockaddr_un at = door_address();
+    unlink(at.sun_path);
+    bloodcast_unwatch(door);
+    close(door);
+    door = -1;
+}
+
+// Waits until no Bloodcast runs any more, for a few seconds at most.
+static void wait_for_end(void) {
+    char *path = door_path(".lock");
+    int fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    free(path);
+    for (int i = 0; fd >= 0 && i < 300 && flock(fd, LOCK_EX | LOCK_NB); i++) usleep(10000);
+    if (fd >= 0) close(fd);
+}
+
 // --- Starting
 
 static const char help[] =
@@ -206,7 +225,7 @@ static const char help[] =
 
 // Whether this process has done all it was started for: it said something to the Bloodcast that runs, or helps it.
 uint64_t bloodcast_reader(void) {
-    if (bloodcast_pictures_served() || bloodcast_fetched()) return 1;
+    if (bloodcast_pictures_served() || bloodcast_fetched() || bloodcast_said()) return 1;
     char **w = words();
     if (!w[0] || !w[1] || getenv("BLOODCAST_VERIFY_DIR")) return 0;
     if (started_with("--version") || started_with("-v")) {
@@ -216,7 +235,12 @@ uint64_t bloodcast_reader(void) {
         return 1;
     }
     if (started_with("--help") || started_with("-h") || started_with("help")) return fputs(help, stdout), 1;
-    if (started_with("quit")) return tell_other("quit"), 1;
+    if (started_with("quit")) {
+        if (tell_other("quit")) wait_for_end();
+        return 1;
+    }
+    // For install.sh --remove.
+    if (started_with("--give-back")) return bloodcast_give_back(), 1;
     static const char *const known[] = { "toggle", "show", "settings", "press", "--autostart", NULL };
     bool is_known = false;
     for (int i = 0; known[i]; i++) is_known |= !strcmp(w[1], known[i]);
@@ -254,10 +278,8 @@ static void asked_to_end(int unused) {
 }
 
 static void at_the_end(void) {
+    shut_door();
     bloodcast_clipboard_leave();
-    if (door < 0) return;
-    struct sockaddr_un at = door_address();
-    unlink(at.sun_path);
 }
 
 void bloodcast_start(void) {
@@ -268,6 +290,7 @@ void bloodcast_start(void) {
     atexit(at_the_end);
     open_door();
     bloodcast_settings_read();
+    bloodcast_reader_find();
     bloodcast_paste_find();
     if (started_with("settings")) menu_choice = MENU_SETTINGS;
 }
@@ -288,7 +311,7 @@ void bloodcast_offscreen_turn(void) { bloodcast_pump(0); }
 static uint8_t *carried;
 static size_t carried_len, carried_text;
 
-uint64_t bloodcast_busy(void) { return bloodcast_runs_under_way() || bloodcast_pasting() || bloodcast_texts_unread() > 0; }
+uint64_t bloodcast_busy(void) { return bloodcast_runs_under_way() || bloodcast_pasting() || bloodcast_picks_color() || bloodcast_texts_unread() > 0; }
 
 static void keep_open(const char *name, int fd) {
     if (fd < 0) return;
@@ -377,6 +400,7 @@ void bloodcast_rest(uint64_t rest) {
 uint64_t bloodcast_menu_choice(void) {
     uint64_t row = menu_choice;
     menu_choice = 0;
+    if (row == MENU_QUIT) shut_door();
     return row;
 }
 
@@ -441,15 +465,31 @@ float bloodcast_scale(uint64_t settings) {
     return 1.0f;
 }
 
-// Says `text` for a moment, while the palette is hidden.
-void bloodcast_tell(const uint8_t *bytes, size_t len) {
+static void add_hint(DBusMessageIter *list, const char *key, int type, const void *is) {
+    DBusMessageIter pair, value;
+    dbus_message_iter_open_container(list, DBUS_TYPE_DICT_ENTRY, NULL, &pair);
+    dbus_message_iter_append_basic(&pair, DBUS_TYPE_STRING, &key);
+    dbus_message_iter_open_container(&pair, DBUS_TYPE_VARIANT, (char[]){ (char)type, 0 }, &value);
+    dbus_message_iter_append_basic(&value, type, is);
+    dbus_message_iter_close_container(&pair, &value);
+    dbus_message_iter_close_container(list, &pair);
+}
+
+typedef struct { int32_t ms; char text[]; } Said;
+
+static void notified(DBusMessage *answer, void *data) {
+    Said *said = data;
+    if (!answer) bloodcast_say(said->text, said->ms);
+    free(said);
+}
+
+// Says `text` for `ms`. With a `sound`, by its name in the desktop's theme, it stays in the desktop's list after that.
+static void notify(const char *text, int32_t ms, const char *sound) {
     DBusMessage *call = dbus_message_new_method_call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify");
-    char *text = bloodcast_text_of(bytes, len);
-    const char *name = "Bloodcast", *icon = "bloodcast", *body = "", *key = "transient";
+    const char *name = "Bloodcast", *icon = "bloodcast", *body = "";
     uint32_t replaces = 0;
-    int32_t ms = 2500;
     dbus_bool_t yes = TRUE;
-    DBusMessageIter all, list, pair, value;
+    DBusMessageIter all, list;
     dbus_message_iter_init_append(call, &all);
     dbus_message_iter_append_basic(&all, DBUS_TYPE_STRING, &name);
     dbus_message_iter_append_basic(&all, DBUS_TYPE_UINT32, &replaces);
@@ -459,14 +499,41 @@ void bloodcast_tell(const uint8_t *bytes, size_t len) {
     dbus_message_iter_open_container(&all, DBUS_TYPE_ARRAY, "s", &list);
     dbus_message_iter_close_container(&all, &list);
     dbus_message_iter_open_container(&all, DBUS_TYPE_ARRAY, "{sv}", &list);
-    dbus_message_iter_open_container(&list, DBUS_TYPE_DICT_ENTRY, NULL, &pair);
-    dbus_message_iter_append_basic(&pair, DBUS_TYPE_STRING, &key);
-    dbus_message_iter_open_container(&pair, DBUS_TYPE_VARIANT, "b", &value);
-    dbus_message_iter_append_basic(&value, DBUS_TYPE_BOOLEAN, &yes);
-    dbus_message_iter_close_container(&pair, &value);
-    dbus_message_iter_close_container(&list, &pair);
+    if (sound) add_hint(&list, "sound-name", DBUS_TYPE_STRING, &sound);
+    else add_hint(&list, "transient", DBUS_TYPE_BOOLEAN, &yes);
     dbus_message_iter_close_container(&all, &list);
     dbus_message_iter_append_basic(&all, DBUS_TYPE_INT32, &ms);
-    bloodcast_ask(bloodcast_bus(), call, 5000, NULL, NULL);
+    Said *said = malloc(sizeof *said + strlen(text) + 1);
+    if (said) said->ms = ms, strcpy(said->text, text);
+    // A desktop that lacks them may still have a file of another one's, which starts nothing.
+    bloodcast_ask(bloodcast_bus(), call, 1200, said ? notified : NULL, said);
+}
+
+// Says `text` for a moment, while the palette is hidden.
+void bloodcast_tell(const uint8_t *bytes, size_t len) {
+    char *text = bloodcast_text_of(bytes, len);
+    notify(text, 2500, NULL);
     free(text);
+}
+
+#define ALARM "alarm-clock-elapsed"
+
+// Plays the sound where the desktop's notifications have none. Without a player there is only the text.
+static void sound_unless_played(DBusMessage *answer, void *unused) {
+    (void)unused;
+    char **can = NULL;
+    int n = 0;
+    bool plays = false;
+    if (answer && dbus_message_get_args(answer, NULL, DBUS_TYPE_ARRAY, DBUS_TYPE_STRING, &can, &n, DBUS_TYPE_INVALID)) for (int i = 0; i < n; i++) if (!strcmp(can[i], "sound")) plays = true;
+    dbus_free_string_array(can);
+    static const char play[] = "f=/usr/share/sounds/freedesktop/stereo/" ALARM ".oga; { canberra-gtk-play -i " ALARM " || pw-play $f || paplay $f; } >/dev/null 2>&1; true";
+    if (!plays) bloodcast_run(1, 0, (const uint8_t *)play, sizeof play - 1);
+}
+
+// A timer is up: the same for longer, with a sound.
+void bloodcast_ring(const uint8_t *bytes, size_t len) {
+    char *text = bloodcast_text_of(bytes, len);
+    notify(text, 10000, ALARM);
+    free(text);
+    bloodcast_ask(bloodcast_bus(), dbus_message_new_method_call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "GetCapabilities"), 1200, sound_unless_played, NULL);
 }

@@ -6,6 +6,7 @@
 namespace bloodcast
 
 pub const REPO_URL: str = "https://github.com/ChloeVPin/Bloodcast"
+pub const GUIDE_URL: str = "$REPO_URL/blob/main/docs/guide.md"
 
 @derive(Copy, Eq, Show)
 pub enum Page {
@@ -117,6 +118,8 @@ pub struct Pane {
     /// Another window has the keyboard. Nothing in this one is colored then, as on a Mac.
     pub behind: bool = false
     pub touch: Touch = Touch {}
+    /// What has the keyboard in this window.
+    pub focus: ui.Id = ui.Id.none()
     /// How far the table of shortcuts is scrolled, as rows out of sight are not drawn.
     pub scroll: f32 = 0.0
     /// The icons in that table. A window can only show the ones it uploaded itself.
@@ -178,6 +181,7 @@ pub fn settle_bindings(mut s: State) {
 
 /// What is left of the window once it closed: the page it was on, and what the main loop has yet to do.
 pub fn leave_pane(mut s: State) {
+    end_alias(mut s)
     s.pane = Pane { page: s.pane.page, want_login: s.pane.want_login, try_hotkey: s.pane.try_hotkey.clone(), record_for: s.pane.record_for.clone(), action: s.pane.action.clone() }
     drop_empty_bindings(mut s)
 }
@@ -185,14 +189,25 @@ pub fn leave_pane(mut s: State) {
 /// Apply one message from the settings window. Pure, like `update`.
 pub fn update_pane(mut s: State, move msg: PaneMsg) {
     if msg is .Touch(t) {
-        touch(mut s.pane.touch, t.clone())
+        if t is .TypeAlias { target, text: _ } && target != s.pane.touch.alias_of { end_alias(mut s) }
+        if t is .EndAlias { end_alias(mut s) } else { touch(mut s.pane.touch, t.clone()) }
         return
     }
-    // Doing anything else ends the typing of an alias.
-    let (named, alias) = (s.pane.touch.alias_of.clone(), s.pane.touch.alias.clone())
+    // Doing anything else ends the typing of an alias. When it could not be had, that is still said.
+    let typed = s.pane.touch.alias_of.len() > 0u64
+    end_alias(mut s)
+    let why = if typed && s.pane.note_bad { s.pane.note.clone() } else { "" }
     s.pane.touch = Touch {}
     apply_pane(mut s, move msg)
-    if named.len() > 0u64 { apply_pane(mut s, .SetAlias { target: named, text: alias }) }
+    if why.len() > 0u64 && s.pane.note.len() == 0u64 { pane_note(mut s, why, true) }
+}
+
+/// The alias that is being typed counts now, if there is one.
+pub fn end_alias(mut s: State) {
+    let (target, text) = (s.pane.touch.alias_of.clone(), s.pane.touch.alias.clone())
+    s.pane.touch.alias_of = ""
+    s.pane.touch.alias = ""
+    if target.len() > 0u64 { apply_pane(mut s, .SetAlias { target, text }) }
 }
 
 priv fn apply_pane(mut s: State, move msg: PaneMsg) {
@@ -326,7 +341,7 @@ priv fn apply_pane(mut s: State, move msg: PaneMsg) {
             }
             match what {
                 .ClearHistory => {
-                    s.clipboard.retain(|c| c.pin > 0u64)
+                    clear_copies(mut s)
                     pane_note(mut s, "History cleared", false)
                 }
                 .ResetRanking => {
@@ -394,13 +409,13 @@ pub fn pastes(s: State) -> bool { s.prefs.paste && s.pane.rights > 0u64 }
 
 pub fn paste_line(s: State) -> str {
     // The permission is wanted for windows and media keys too, whatever this is set to.
-    if !s.prefs.paste && (s.pane.rights > 0u64 || s.pane.asked is .None) { return "Return only copies" }
-    if s.pane.rights == 2u64 { return "Return pastes into the app you came from" }
+    if !s.prefs.paste && (s.pane.rights > 0u64 || s.pane.asked is .None) { return "${s.os.enter()} only copies" }
+    if s.pane.rights == 2u64 { return "${s.os.enter()} pastes into the app you came from" }
     if s.pane.rights == 1u64 { return "Only into the apps you chose in System Settings" }
     match s.pane.asked {
-        .Some(true) => "In System Settings, click + and choose Bloodcast"
-        .Some(false) => s.os.pick("Turn on Bloodcast in the System Settings list", "Allow it in the window your desktop shows")
-        .None => s.os.pick("Off until macOS allows it, like window commands and media keys", "Return only copies until your desktop allows it")
+        .Some(true) => s.os.pick("In System Settings, click + and choose Bloodcast", "Allow remote interaction in the window your desktop shows")
+        .Some(false) => s.os.pick("Turn on Bloodcast in the System Settings list", "This desktop lets no app paste")
+        .None => s.os.pick("Off until macOS allows it, like window commands and media keys", "Enter only copies until your desktop allows it")
     }
 }
 
@@ -452,6 +467,7 @@ priv fn danger(s: State, what: Danger, key: str, label: str) -> Control {
 
 priv fn general_groups(s: State) -> Vec<FormGroup> {
     let recording = s.pane.recording && s.pane.record_for.len() == 0u64
+    let refused = s.refusal.len() > 0u64 && !s.by_hand && !recording
     let login = match s.pane.login {
         2 => "Allow it in System Settings, General, Login Items & Extensions"
         3 => "Only when Bloodcast runs as an app"
@@ -459,7 +475,7 @@ priv fn general_groups(s: State) -> Vec<FormGroup> {
     }
     let out: Vec<FormGroup> = [
         FormGroup { rows: [
-            FormRow { key: "hotkey", title: "Open Bloodcast", sub: if s.by_hand { "In your desktop’s settings, add a shortcut that runs “bloodcast toggle”" } else if recording { "Esc cancels" } else { "Shows and hides it from any app" }, also: "shortcut hotkey keyboard", controls: if s.by_hand { [] } else { [Control.Keys { target: "", caps: std.text.join(s.os.caps(s.prefs.hotkey), " ") }] } }
+            FormRow { key: "hotkey", title: "Open Bloodcast", sub: if s.by_hand { "In your desktop’s settings, add a shortcut that runs “bloodcast toggle”" } else if recording { "Esc cancels" } else if refused { "${s.refusal[0u64..find_ci(". ", s.refusal, 0u64) ?? s.refusal.len()]}. Click the shortcut to record another" } else { "Shows and hides it from any app" }, bad: refused, also: "shortcut hotkey keyboard", controls: if s.by_hand { [] } else { [Control.Keys { target: "", caps: std.text.join(s.os.caps(s.prefs.hotkey), " ") }] } }
         ] }
         FormGroup { rows: [
             FormRow { key: "login", title: "Open at login", sub: login, bad: s.pane.login == 2u64, also: "start startup launch", controls: if s.pane.login == 3u64 { [] } else { [Control.Toggle { key: "login", on: s.pane.login != 0u64 }] } }
@@ -520,7 +536,7 @@ priv fn files_groups(s: State) -> Vec<FormGroup> {
             ]
             foot: s.os.pick("Bloodcast asks Spotlight, which keeps its list on this Mac. Folders you hide from Spotlight stay hidden here.", "Bloodcast looks through your folders itself, and keeps no list. Hidden folders and what Git ignores are left out.")
         }
-        FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Tesseract reads them here, into a private file. Turning this off deletes it"), also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
+        FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: if s.look.no_reader { "Install Tesseract to use this. It reads them here, into a private file" } else { s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Tesseract reads them here, into a private file. Turning this off deletes it") }, also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
         if s.os is .Linux { FormGroup { rows: [] } } else { FormGroup { rows: [FormRow { key: "access", title: "Something missing?", sub: "macOS may keep some folders from Bloodcast", also: "permission full disk access privacy", controls: [button("access", "Open System Settings…")] }] } }
     ]
 }
@@ -579,7 +595,7 @@ fn setting_matches(words: Vec<str>, group: str, r: FormRow) -> bool {
     true
 }
 
-/// The settings that fit what is typed in the sidebar, under the names of their pages.
+/// The settings that fit what is typed in the sidebar, under the names of their pages and of the groups there.
 pub fn found_settings(s: State) -> Vec<FormGroup> {
     let words = [plain(w) for w in s.pane.find.trim().split(" ") if w.len() > 0u64]
     let out: Vec<FormGroup> = []
@@ -592,8 +608,17 @@ pub fn found_settings(s: State) -> Vec<FormGroup> {
         let groups: Vec<FormGroup> = if p is .Shortcuts { [FormGroup { rows: [FormRow { key: "all_shortcuts", title: "Aliases and shortcuts", sub: "For apps, commands, views, snippets and system actions", also: "hotkey keyboard", controls: [button("page:4", "Show")] }] }] } else { page_groups(s, p) }
         let rows: Vec<FormRow> = []
         for g in groups {
+            // An app to remove says nothing without the words above it.
+            if g.title.len() > 0u64 && rows.len() > 0u64 {
+                out.push(FormGroup { title: p.label(), rows: move rows })
+                rows = []
+            }
             for r in g.rows {
                 if setting_matches(words, "${p.label()} ${g.title}", r) { rows.push(r.clone()) }
+            }
+            if g.title.len() > 0u64 && rows.len() > 0u64 {
+                out.push(FormGroup { title: "${p.label()} › ${g.title}", rows: move rows })
+                rows = []
             }
         }
         if rows.len() > 0u64 { out.push(FormGroup { title: p.label(), rows }) }
@@ -623,8 +648,9 @@ pub fn kind_name(item: ResultItem) -> str {
         .System => if item.note.len() > 0u64 { item.note.clone() } else { "System action" }
         .Setting => "System Settings"
         .File => item.note.clone()
-        .Window | .Bookmark => item.note.clone()
-        .Calculator | .Clipboard | .Fallback | .Printed | .Emoji | .MenuItem => ""
+        .Window | .Bookmark | .Process => item.note.clone()
+        .Timer => "Timer"
+        .Calculator | .Currency | .Clipboard | .Fallback | .Printed | .Emoji | .MenuItem => ""
         .Command => match item.action {
             .Plugin(_, _) => item.note.clone()
             .Go(_) => "View"

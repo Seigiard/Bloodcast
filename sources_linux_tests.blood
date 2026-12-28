@@ -62,6 +62,17 @@ priv fn lay_entry(path: str, text: str) needs { std.sys.Fs } { let _ = try std.s
 
 priv fn entry_of(name: str, more: str) -> str { "[Desktop Entry]\nType=Application\nName=$name\nExec=$name\n$more" }
 
+priv fn all_of(f: AppEntry) -> str { "${f.name} ${f.path} ${f.words}" }
+
+test "the folders of the user are where the desktop has them" {
+    let plain_ones = user_folders("", "/home/ann")
+    assert plain_ones.len() == 6u64 && all_of(plain_ones[2]) == "Downloads /home/ann/Downloads " && all_of(plain_ones[5]) == "Videos /home/ann/Videos Movies"
+    // In French, with a folder on another disk, and with one that is switched off by being the home folder.
+    let text = "# This file is written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$$HOME/Bureau\"\nXDG_DOWNLOAD_DIR=\"$$HOME/T\u{E9}l\u{E9}chargements\"\nXDG_MUSIC_DIR=\"/data/Musique/\"\nXDG_PICTURES_DIR=\"$$HOME/\"\n"
+    let french = user_folders(text, "/home/ann")
+    assert french.len() == 5u64 && all_of(french[0]) == "Bureau /home/ann/Bureau Desktop" && all_of(french[2]) == "Téléchargements /home/ann/Téléchargements Downloads" && all_of(french[3]) == "Musique /data/Musique Music Songs"
+}
+
 test "the list has every app once, and none that is hidden" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         std.sys.Env.Test.set("LANG", "")

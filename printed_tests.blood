@@ -103,7 +103,7 @@ test "what a command prints can go to the clipboard, unless it failed" {
 
 test "a command that wants to be confirmed asks first, after its questions" {
     let s = shell_desk()
-    assert pressed(mut s, "tidy") is .None && s.menu.open && s.menu.asks && s.menu.title == "Tidy now?" && s.menu.items[1u64].label == "Run"
+    assert pressed(mut s, "tidy") is .None && s.menu.open && s.menu.asks && s.menu.title == "Run Tidy now?" && s.menu.items[1u64].label == "Run"
     update(mut s, .ActivateSelected)
     assert !s.menu.open && s.action is .None
     update(mut s, .ActivateSelected)
@@ -112,7 +112,7 @@ test "a command that wants to be confirmed asks first, after its questions" {
     assert sh.command == "tidy"
     s.action = .None
     assert pressed(mut s, "wipe") is .None && is_asking(s) && !s.menu.open
-    assert pressed(mut s, "old") is .None && s.menu.open && s.menu.title == "Wipe now?" && s.menu.items[1u64].label == "Run"
+    assert pressed(mut s, "old") is .None && s.menu.open && s.menu.title == "Run Wipe now?" && s.menu.items[1u64].label == "Run"
     update(mut s, .Pick(1u64))
     let .RunShell(wipe) = s.action else { return assert false }
     assert wipe.printed is .Shown && wipe.command.contains("bc1='old'")

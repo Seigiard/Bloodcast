@@ -9,6 +9,8 @@ VERSION=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
 [ -n "$VERSION" ] || { echo "make-linux.sh: package.blood has no version" >&2; exit 1; }
 MACHINE=$(uname -m)
 export BLOOD_CC="$PWD/scripts/cc-linux.sh"
+# Relocations that are packed need glibc 2.36.
+export BLOOD_NO_RELR=1
 blood pkg fetch
 blood build --release --opt s
 NAME="bloodcast-$VERSION-linux-$MACHINE"
@@ -33,7 +35,8 @@ TO="${XDG_DATA_HOME:-$HOME/.local/share}"
 BIN="$HOME/.local/bin"
 [ ! -x "$BIN/bloodcast" ] || "$BIN/bloodcast" quit || true
 if [ "${1:-}" = --remove ]; then
-    rm -rf "$BIN/bloodcast" "$TO/applications/bloodcast.desktop" "$TO/icons/hicolor/512x512/apps/bloodcast.png" \
+    [ ! -x "$BIN/bloodcast" ] || "$BIN/bloodcast" --give-back || true
+    rm -rf "$BIN/bloodcast" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/bloodcast.desktop" "$TO/applications/bloodcast.desktop" "$TO/icons/hicolor/512x512/apps/bloodcast.png" \
         "$TO/icons/hicolor/symbolic/apps/bloodcast-symbolic.svg" "$TO/doc/bloodcast" "$TO/bloodcast"
     echo "Bloodcast is gone"
     exit
@@ -64,12 +67,20 @@ Installed-Size: $(du -sk "$ROOT" | cut -f1)
 Section: utils
 Priority: optional
 Homepage: https://github.com/ChloeVPin/Bloodcast
-Depends: libc6 (>= 2.34), libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgles2, libharfbuzz0b, libwayland-client0 (>= 1.20), libwayland-cursor0, libwayland-egl1, libx11-6, libxcb1, libxcb-icccm4, libxcb-randr0, libxcb-xfixes0, libxcb-xinput0, libxcb-xkb1, libxcb-xtest0, libxext6, libxkbcommon0, libxkbcommon-x11-0
-Recommends: fonts-noto-color-emoji, libcurl4t64 | libcurl4 | libcurl3t64-gnutls | libcurl3-gnutls, libgdk-pixbuf-2.0-0, librsvg2-2, tesseract-ocr, xdg-desktop-portal
+Depends: libc6 (>= 2.34), libdbus-1-3, libegl1, libfontconfig1, libfreetype6, libgles2, libharfbuzz0b, libwayland-client0 (>= 1.20), libwayland-cursor0, libwayland-egl1, libx11-6, libxcb1, libxcb-icccm4, libxcb-randr0, libxcb-render0, libxcb-xfixes0, libxcb-xinput0, libxcb-xkb1, libxcb-xtest0, libxext6, libxkbcommon0, libxkbcommon-x11-0
+Recommends: fonts-noto-color-emoji, libgl1-mesa-dri, libcurl4t64 | libcurl4 | libcurl3t64-gnutls | libcurl3-gnutls, libgdk-pixbuf-2.0-0, librsvg2-2, tesseract-ocr, xdg-desktop-portal
 Description: Launcher with search, clipboard history and snippets
  Open apps, find files and screenshots, paste what you copied, move windows,
  calculate and convert, all from the keyboard.
 CONTROL
+# What it loads has to come from the packages named above, and from no newer glibc.
+NEWEST=$(objdump -T "$ROOT/bin/bloodcast" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -n 1)
+if objdump -p "$ROOT/bin/bloodcast" | grep -q GLIBC_ABI; then NEWEST=GLIBC_2.36; fi
+[ "$(printf '%s\nGLIBC_2.34\n' "$NEWEST" | sort -V | tail -n 1)" = GLIBC_2.34 ] || { echo "make-linux.sh: this needs $NEWEST" >&2; exit 1; }
+for LIB in $(objdump -p "$ROOT/bin/bloodcast" | awk '$1 == "NEEDED" { print $2 }'); do
+    PACKAGE=$(dpkg -S "*/$LIB" | sed -n 's/:.*//p' | sort -u | head -n 1)
+    grep -Eq "^Depends:.* $PACKAGE(,| |$)" dist/linux/DEBIAN/control || { echo "make-linux.sh: Depends lacks $PACKAGE" >&2; exit 1; }
+done
 dpkg-deb --root-owner-group --build dist/linux "dist/$NAME.deb"
 rm -rf dist/linux
 ls -l "dist/$NAME.tar.gz" "dist/$NAME.deb"

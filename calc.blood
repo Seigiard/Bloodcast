@@ -865,6 +865,21 @@ pub fn quick(query: str) -> Option<str> {
     .None
 }
 
+/// `log 100` or `sin 30°`, without the parentheses. A root needs none in any sum.
+pub fn bare_call(query: str) -> Option<str> {
+    let words: Vec<str> = [w.clone() for w in query.trim().split(" ") if w.len() > 0u64]
+    if words.len() != 2u64 || !["ln", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan"].any(|f| eq_ci(f, words[0])) { return .None }
+    let b = words[1].byte(0u64)
+    if is_digit(b) || b == 45u8 || b == 46u8 { quick("${words[0]}(${words[1]})") } else { .None }
+}
+
+/// What to know about an angle in `query`, a sum with an answer: nobody expects that sin(30) is -0.988.
+pub fn angle_note(query: str) -> str {
+    if ["asin", "acos", "atan"].any(|f| find_ci(f, query, 0u64) is .Some(_)) { return "In radians" }
+    let turns = ["sin", "cos", "tan"].any(|f| find_ci(f, query, 0u64) is .Some(_)) && !["sinh", "cosh", "tanh", "deg", "°", "pi", "π", "tau"].any(|f| find_ci(f, query, 0u64) is .Some(_))
+    if turns { "The angle is in radians. Type 30° for degrees" } else { "" }
+}
+
 /// Whether `q` is nothing but a percentage.
 priv fn is_share(q: str) -> bool { q.ends_with("%") && all_digits(q.replace("%", "").replace(".", "").replace(",", "").trim()) }
 

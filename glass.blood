@@ -9,6 +9,8 @@ namespace bloodcast
 pub const GLASS_REGULAR: f32 = 0.0
 pub const GLASS_CLEAR: f32 = 1.0
 pub const GLASS_LENS: f32 = 2.0
+/// Only the light along the edge of a pane, and its shadow. What is inside stays as it is.
+pub const GLASS_RIM: f32 = 3.0
 
 /// A piece of glass on top of everything drawn so far. `lit` is more light on all of it, as under a finger.
 pub fn glass_style(kind: f32, radius: f32, lit: f32) -> ui.Style {
@@ -150,6 +152,10 @@ pub struct Touch {
     /// The target whose alias is being typed, and what it is so far.
     pub alias_of: str = ""
     pub alias: str = ""
+    /// What should get the keyboard, and how far the page should scroll. `follow_keyboard` sees to both.
+    pub seek: ui.Id = ui.Id.none()
+    pub tries: u64 = 0
+    pub roll: f32 = 0.0
 }
 
 @derive(Eq)
@@ -164,6 +170,13 @@ pub enum TouchMsg {
     /// Scroll the menu by some rows.
     Roll(i64)
     TypeAlias { target: str, text: str }
+    EndAlias
+    /// Leave the alias as it was.
+    DropAlias
+    /// Take the keyboard to a control.
+    Seek(ui.Id)
+    /// Scroll the page by some points.
+    Scroll(f32)
 }
 
 /// Scroll an open menu to its lit row.
@@ -209,6 +222,14 @@ pub fn touch(mut t: Touch, move msg: TouchMsg) {
             t.alias_of = target
             t.alias = text
         }
+        .EndAlias => {}
+        .DropAlias => {
+            t.alias_of = ""
+            t.alias = ""
+            t.seek = table_id()
+        }
+        .Seek(id) => t.seek = id,
+        .Scroll(by) => t.roll += by,
     }
 }
 
@@ -221,6 +242,8 @@ const SLIDER_KNOB: f32 = 20.0
 pub const BUTTON_H: f32 = 24.0
 /// How much larger a knob is while it is a drop of glass.
 const LENS_GROWS: f32 = 0.5
+/// The cross that empties a search.
+const CROSS_W: f32 = 14.0
 const MENU_ROW: f32 = 24.0
 const MENU_EDGE: f32 = 5.0
 /// Where the words of a menu start; the check mark is before them.
@@ -342,8 +365,9 @@ pub enum Face {
     Empty
 }
 
-/// A push button as wide as its words need, or `w` points.
-fn push_control(mut v: ui.View<Msg>, t: Tones, key: str, label: str, face: Face, w: f32, move msg: Msg) {
+/// A push button as wide as its words need, or `w` points. The keyboard puts a ring around it: that is no press, though
+/// Blood takes it for one.
+fn push_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, face: Face, w: f32, move msg: Msg) {
     let font = ui.Font.aligned(13.0, if face is .Brand | .Accent { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ui.TextAlign.Center)
     let wide = if w > 0.0 { w } else { std.f32.ceil(v.measure_text(label, font)) + 24.0 }
     let back = match face {
@@ -360,7 +384,8 @@ fn push_control(mut v: ui.View<Msg>, t: Tones, key: str, label: str, face: Face,
     }
     let down = if face is .Brand | .Accent { ui.Color.mix_srgb(back, grey(if t.light { 0u32 } else { 255u32 }), 0.18) } else { t.button_down }
     v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
-        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(down), color: .Some(ink), pad: ui.Insets.zero(), focus_for: v.scope_id().child("action") })
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if s.pane.focus == owner { back } else { down }), color: .Some(ink), pad: ui.Insets.zero(), focus_for: owner })
         v.button_box("action", label, .Fill, .Fill, st, move msg)
     }
 }
@@ -399,7 +424,8 @@ fn menu_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, c
     let wide = std.f32.ceil(v.measure_text(label, font)) + 24.0
     let back = if s.pane.touch.popup.key == key { t.button_down } else { t.button }
     v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
-        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(t.button_down), color: .Some(t.ink), pad: ui.Insets.zero(), focus_for: v.scope_id().child("action") })
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if s.pane.focus == owner { back } else { t.button_down }), color: .Some(t.ink), pad: ui.Insets.zero(), focus_for: owner })
         v.button_box("action", label, .Fill, .Fill, st, .Miss)
         let n = choices.len()
         if n > 0u64 { opens_menu(mut v, s, Popup { key: key.clone(), choices: choices.clone(), now: n, sel: n, split }) }
@@ -589,7 +615,7 @@ fn parts_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, value: str, 
                     let lit = v.style(word)
                     let msg = pane_event(s, key, choices[i].0) ?? .StopRecording
                     v.button_box("action", choices[i].1, .Fill, .Fill, lit, .Pane(msg.clone()))
-                    if i == now { v.describe(ui.SELECTED, "") }
+                    v.describe(if i == now { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                     v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
                         let x = (e.x - e.rect.x) / each + i.to_f32() - 0.5
                         let far = (n - 1u64).to_f32()
@@ -607,23 +633,31 @@ fn parts_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, value: str, 
     }
 }
 
-/// A place to type in. With `lens` it is a search field: a capsule with a lens, and a cross once something is in it.
-fn field_control(mut v: ui.View<Msg>, t: Tones, key: str, hint: str, value: str, w: f32, lens: bool, back: ui.Color, line: ui.Color, send: |move str| -> Msg) {
+/// A place to type in, with `keys` of its own. With `lens` it is a search field: a capsule with a lens, and a cross
+/// once something is in it.
+fn field_control(mut v: ui.View<Msg>, t: Tones, key: str, hint: str, value: str, marked: Marked, w: f32, lens: bool, back: ui.Color, line: ui.Color, send: |move str| -> Msg, keys: |mut ui.View<Msg>| -> ()) {
     let radius: f32 = if lens { BUTTON_H / 2.0 } else { 6.0 }
-    let owner = v.scope_id().child(key).child("field")
+    let owner = v.scope_id().child(key).child("words").child("field")
     let st = v.style(ui.Style { radius, corners: .Squircle, bg: .Some(back), border: .Some(line), border_w: 1.0, focus_for: owner })
     v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: BUTTON_H }, align: .Center, gap: 5.0, pad: ui.Insets { left: 7.0, right: 6.0 }, style: st }) { mut v =>
         if lens { sign(mut v, "lens", .Lens, 13.0, t.ink_soft, 1.3, false) }
         let clear = ui.Color.clear()
         let font = control_font()
-        let words = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), color: .Some(if value.len() == 0u64 { t.ink_soft } else { t.ink }), caret_ink: .Some(t.lit), font })
-        v.field("field", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 18.0 }, font: .Some(font), style: words }, |move text| send(move text))
-        if lens && value.len() > 0u64 {
-            v.stack("clear", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) { mut v =>
-                let round = v.style(ui.Style { corners: .Circle, bg: .Some(t.ink_soft) })
-                v.rect("round", ui.Box { w: .Fill, h: .Fill, style: round })
-                sign(mut v, "cross", .Cross, 14.0, back.with_alpha(1.0), 1.3, false)
-                v.button_box("action", "Clear", .Fill, .Fill, v.style(unseen_face()), send(""))
+        let crossed = lens && value.len() > 0u64
+        let aside: f32 = if crossed { CROSS_W + 5.0 } else { 0.0 }
+        let words = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets { right: aside }, color: .Some(if value.len() == 0u64 { t.ink_soft } else { t.ink }), caret_ink: .Some(t.lit), font })
+        v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }) { mut v =>
+            v.field("field", hint, value, ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(font), style: words }, |move text| send(move text))
+            // The cross is a part of the field, so that it is no stop for Tab: Esc does the same.
+            mind_letters(mut v, key, value, font, marked, |move how| .Mark { field: key.clone(), text: value.clone(), how }, aside, if crossed { .Some(send("")) } else { .None })
+            keys(mut v)
+            if !crossed { return }
+            v.row("cross_place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.stack("cross", ui.Box { w: .Fixed { pt: CROSS_W }, h: .Fixed { pt: CROSS_W } }) { mut v =>
+                    v.rect("round", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { corners: .Circle, bg: .Some(t.ink_soft) }) })
+                    sign(mut v, "cross", .Cross, CROSS_W, back.with_alpha(1.0), 1.3, false)
+                }
             }
         }
     }

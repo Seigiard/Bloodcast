@@ -252,8 +252,13 @@ void bloodcast_read_texts(char **paths) {
 // How many screenshots are still to be read.
 uint64_t bloodcast_texts_unread(void) { return unread; }
 
-// Whether the first one takes long, as it does on a Mac that gets ready for it.
-uint64_t bloodcast_texts_slow(void) { return 0; }
+// Whether the first one takes long, as it does on a Mac that gets ready for it: 1, or 2 when nothing here can read them.
+uint64_t bloodcast_texts_state(void) {
+    static uint64_t asked, state;
+    uint64_t now = bloodcast_now_ns();
+    if (!asked || now - asked > 2000000000u) asked = now, state = bloodcast_in_path("tesseract") ? 0 : 2;
+    return state;
+}
 
 // Stops reading, and forgets every text, also on disk.
 void bloodcast_texts_forget(void) {

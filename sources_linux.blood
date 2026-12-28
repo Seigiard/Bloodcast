@@ -198,10 +198,38 @@ pub fn linux_apps() -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
     apps
 }
 
+/// The user's folders in `text`, a `user-dirs.dirs`, with the English words for them. In another language they are
+/// called differently, and one that is the home folder itself is none.
+pub fn user_folders(text: str, home: str) -> Vec<AppEntry> {
+    let out: Vec<AppEntry> = []
+    for f in [("DESKTOP", "Desktop", ""), ("DOCUMENTS", "Documents", ""), ("DOWNLOAD", "Downloads", ""), ("MUSIC", "Music", "Songs"), ("PICTURES", "Pictures", "Images Photos"), ("VIDEOS", "Videos", "Movies")] {
+        let path = std.path.join(home, f.1)
+        for line in text.lines() {
+            let said = std.text.strip_prefix(line.trim(), "XDG_${f.0}_DIR=") ?? ""
+            if said.len() == 0u64 { continue }
+            path = said.replace("\"", "").replace("$$HOME", home)
+            while path.len() > 1u64 && path.ends_with("/") { path = path[0u64..path.len() - 1u64].clone() }
+        }
+        if path == home || !path.starts_with("/") || out.any(|o| o.path == path) { continue }
+        let name = file_name(path)
+        let words = if name == f.1 { f.2 } else { "${f.1} ${f.2}".trim() }
+        out.push(AppEntry { name, path, words })
+    }
+    out
+}
+
+pub fn linux_folders(home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
+    let set = env("XDG_CONFIG_HOME")
+    let out = user_folders(std.sys.Fs.read_text(std.path.join(if set.len() > 0u64 { set } else { std.path.join(home, ".config") }, "user-dirs.dirs")) ?? "", home)
+    let there: Vec<AppEntry> = []
+    for f in out { if std.sys.Fs.exists(f.path) ?? false { there.push(f.clone()) } }
+    there
+}
+
 /// The pages of the desktop's settings.
 pub fn linux_panes() -> Vec<SystemEntry> needs { std.sys.Fs, std.sys.Env } {
     let desktops = env("XDG_CURRENT_DESKTOP").split(":")
-    let out: Vec<SystemEntry> = [SystemEntry { name: f.entry.name.clone(), command: f.path.clone(), symbol: f.path.clone() } for f in entries() if f.entry.is_pane(desktops)]
+    let out: Vec<SystemEntry> = [SystemEntry { name: f.entry.name.clone(), command: f.path.clone(), symbol: f.path.clone(), words: f.entry.words.clone() } for f in entries() if f.entry.is_pane(desktops)]
     out.sort_by(|a, b| by_name(a.name, b.name))
     out
 }

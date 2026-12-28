@@ -74,6 +74,7 @@ pub enum Mode {
     Windows
     Menus
     Bookmarks
+    Processes
 }
 
 /// The views in the order of Tab. The others are found by name: going past them must not make macOS ask for
@@ -97,6 +98,7 @@ pub fn Mode.title(m: Mode) -> str {
         .Windows => "Open Windows"
         .Menus => "Menu Items"
         .Bookmarks => "Bookmarks"
+        .Processes => "Running Processes"
     }
 }
 
@@ -111,6 +113,7 @@ pub fn Mode.symbol(m: Mode) -> str {
         .Windows => "windows"
         .Menus => "command"
         .Bookmarks => "bookmark"
+        .Processes => "activity"
     }
 }
 
@@ -126,6 +129,7 @@ pub fn Mode.hint(m: Mode) -> str {
         .Windows => "Go to a window…"
         .Menus => "Find a menu item…"
         .Bookmarks => "Find a bookmark…"
+        .Processes => "Find what is running…"
     }
 }
 
@@ -136,14 +140,14 @@ pub fn Mode.next(m: Mode) -> Mode {
         .Files => .Screenshots
         .Screenshots => .Snippets
         .Snippets => .Emoji
-        .Emoji | .Windows | .Menus | .Bookmarks => .All
+        .Emoji | .Windows | .Menus | .Bookmarks | .Processes => .All
     }
 }
 
 pub fn Mode.prev(m: Mode) -> Mode {
     match m {
         .All => .Emoji
-        .Clipboard | .Windows | .Menus | .Bookmarks => .All
+        .Clipboard | .Windows | .Menus | .Bookmarks | .Processes => .All
         .Files => .Clipboard
         .Screenshots => .Files
         .Snippets => .Screenshots
@@ -173,6 +177,12 @@ pub enum MenuAct {
     /// Ask what to turn a text into, and use what it becomes.
     AskRecast
     Recast(Recast)
+    /// Make up another password, number or whatever it is.
+    Another
+    /// Give the timer with this number that many more seconds, or with 0 all of its time again.
+    MoreTime { id: i64, secs: i64 }
+    /// Ask `question` before this row does what it says.
+    AskFirst { question: str, act: Action }
 }
 
 pub struct MenuItem {
@@ -217,6 +227,9 @@ pub struct State {
     /// The system it runs on. The tests are for the Mac unless they say otherwise.
     pub os: Os = .Mac
     pub query: str = ""
+    /// An input method, as for Chinese, has text in the search field that is not part of the query yet.
+    pub composing: bool = false
+    pub marked: Marked = Marked {}
     pub mode: Mode = .All
     /// The text that waits for what to put into it. The search shows nothing else then.
     pub asking: Asking = Asking {}
@@ -229,12 +242,21 @@ pub struct State {
     pub emoji: EmojiBook = EmojiBook {}
     pub app_menus: AppMenus = AppMenus {}
     pub bookmarks: Bookmarks = Bookmarks {}
+    pub processes: Processes = Processes {}
+    pub chance: Chance = Chance {}
+    pub machine: Machine = Machine {}
+    /// Until when the computer is kept awake, in seconds since 1970. -1 is until told otherwise, and 0 is not at all.
+    pub awake: i64 = 0
+    /// The timers that run, the next one to be up first.
+    pub timers: Vec<Timer> = []
     pub sel: u64 = 0
     /// How far the list is scrolled, in points.
     pub scroll: f32 = 0.0
     /// `scroll` was set here and the scene has yet to follow.
     pub scroll_push: bool = false
     pub apps: Vec<AppEntry> = []
+    /// The user's Downloads, Documents and the like.
+    pub folders: Vec<AppEntry> = []
     pub commands: Vec<CommandEntry> = []
     pub installed: Vec<InstalledPlugin> = []
     pub plugin_switch_request: Option<(str, bool)> = .None
@@ -272,6 +294,8 @@ pub struct State {
     pub refusal: str = ""
     /// The desktop lets no app have shortcuts.
     pub by_hand: bool = false
+    /// Timers that were up while the palette was hidden, for when it opens. The message is long gone by then.
+    pub rung: Vec<Timer> = []
     /// Said on screen without the palette, once the action worked.
     pub tell: str = ""
     /// Said about something that ended in the background, wherever the user is by then.
@@ -298,6 +322,8 @@ pub struct State {
     pub clip_stamp: i64 = 0
     /// A newer one that is given a moment to show a secret mark, since when, and the app in front then.
     pub clip_fresh: i64 = 0
+    /// What `text_number` makes of the last text from an app that is left out of the history, or 0.
+    pub clip_passed: i64 = 0
     pub clip_since: i64 = 0
     pub clip_from: str = ""
     /// Copies are not kept for now, until the user goes on or Bloodcast quits.
@@ -315,6 +341,10 @@ pub struct State {
     pub front_app: str = ""
     /// Whether Return pastes: it is on, and macOS lets Bloodcast press Cmd+V there.
     pub can_paste: bool = false
+    /// The palette just opened, and macOS has yet to say whether that is still so. What Return and the like ask for
+    /// waits in `later` until it did.
+    pub unsure: bool = false
+    pub later: Vec<Msg> = []
     pub want_paste: bool = false
     /// How many characters the cursor goes back after that.
     pub paste_back: i64 = 0
@@ -358,6 +388,8 @@ pub struct State {
 @derive(Eq)
 pub enum Msg {
     SetQuery(str)
+    /// The pointer marks `text` in a field, here or in Settings.
+    Mark { field: str, text: str, how: Marking }
     Move(i64)
     Activate(u64)
     ActivateSelected
@@ -433,6 +465,7 @@ pub fn load_all(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     s.home = home_dir()
     s.own_dir = config_dir()
     s.apps = scan_apps(s.os)
+    s.folders = scan_folders(s.os, s.home)
     s.system = builtin_system(s.os, if s.os is .Linux { this_desk() } else { Desk {} })
     s.settings = scan_panes(s.os)
     read_palette_files(mut s)
@@ -535,16 +568,18 @@ pub fn stay(mut s: State) {
 }
 
 /// The results `first..end` near enough to the viewport to be drawn.
-pub fn drawn_rows(s: State) -> (u64, u64) {
+pub fn drawn_rows(s: State) -> (u64, u64) { rows_within(s, if s.mode is .Emoji { EMOJI_LINES_BEYOND * s.mode.grid().h } else { OVERSCAN }) }
+
+/// The results `first..end` that are in the viewport or at most `margin` away from it.
+pub fn rows_within(s: State, margin: f32) -> (u64, u64) {
     let first = s.results.len()
     let end = first
     let y: f32 = 0.0
-    let beyond = if s.mode is .Emoji { EMOJI_LINES_BEYOND * s.mode.grid().h } else { OVERSCAN }
     for i in 0..s.results.len() {
         let top = y
         y += section_height(s, i) + item_height(s, i)
-        if y >= s.scroll - beyond && first == s.results.len() { first = i }
-        if top > s.scroll + LIST_H + beyond {
+        if y >= s.scroll - margin && first == s.results.len() { first = i }
+        if top > s.scroll + LIST_H + margin {
             end = i
             break
         }
@@ -605,6 +640,15 @@ priv fn restart(mut s: State) {
     scroll_to(mut s, 0.0)
 }
 
+/// The same, with the row called `title` selected when it is there.
+priv fn restart_at(mut s: State, title: str) {
+    restart(mut s)
+    if s.results.find_index(|r| r.title == title) is .Some(at) {
+        s.sel = at
+        reveal_selection(mut s)
+    }
+}
+
 priv fn enter(mut s: State, m: Mode) {
     if m != s.mode {
         s.views += 1
@@ -630,12 +674,19 @@ pub fn is_inside(s: State) -> bool { s.mode != .All || is_busy(s) }
 pub fn field_hint(s: State) -> str {
     if is_asking(s) { return asking_hint(s) }
     if is_showing(s) { return "${s.showing.shell.name}…" }
+    if s.mode is .Screenshots && (s.look.no_reader || !s.prefs.read_screenshots) { return "Find screenshots by name or day…" }
     if s.mode is .Menus && s.front_app.len() > 0u64 { "Find a menu item of ${s.front_app}…" } else { s.mode.hint() }
 }
 
 priv fn close_menu(mut s: State) {
     s.menu = Menu {}
     s.pointer = Pointer {}
+}
+
+/// What Return does with `item`, for a question: a command that asks for more first is still run in the end.
+priv fn plain_label(s: State, item: ResultItem) -> str {
+    let label = primary_label(s, item)
+    if label.ends_with("…") { "Run" } else { label }
 }
 
 priv fn open_confirm(mut s: State, item: ResultItem, from: Option<(f32, f32)>) {
@@ -645,10 +696,10 @@ priv fn open_confirm(mut s: State, item: ResultItem, from: Option<(f32, f32)>) {
         open: true
         asks: true
         about: .Some(item.clone())
-        title: if title == "Empty Trash" { "Empty the Trash for good?" } else if item.kind is .Command { "$title now?" } else if is_asking(s) { "${s.asking.what.name} now?" } else { "${title.replace(" Out", " out").replace(" Down", " down")} now?" }
+        title: if title == "Empty Trash" { "Empty the Trash for good?" } else if item.kind is .Command { "${plain_label(s, item)} $title now?" } else if process_of(s, item) is .Some(p) { "${primary_label(s, item)} ${told_apart(s, p)} now?" } else if item.kind is .Timer { "${primary_label(s, item)} $title now?" } else if is_asking(s) { "${plain_label(s, item)} ${s.asking.what.name} now?" } else { "${title.replace(" Out", " out").replace(" Down", " down")} now?" }
         items: [
             MenuItem { label: "Cancel", act: .Close }
-            MenuItem { label: if item.kind is .Command | .Fallback { if primary_label(s, item).ends_with("…") { "Go On" } else { primary_label(s, item) } } else { title.clone() }, act: .Run(action_of(s, item)), danger: true }
+            MenuItem { label: if item.kind is .Command | .Fallback | .Process | .Timer { if primary_label(s, item).ends_with("…") { "Go On" } else { primary_label(s, item) } } else { title.clone() }, act: .Run(action_of(s, item)), danger: true }
         ]
     }
     place_menu(mut s, from)
@@ -836,6 +887,10 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
         first.push(MenuItem { label: "Copy All", act: .Run(.Copy(all_printed(s))), hint: "⌘↩" })
         first.push(MenuItem { label: "Run Again", act: .Run(.RunShell(s.showing.shell.clone())) })
     }
+    if item.kind is .Calculator | .Currency {
+        if s.can_paste { if main is .Copy(text) { first.push(MenuItem { label: "Paste", act: .Run(.Paste(text.clone())) }) } }
+        if wish_of(s.query.trim()) is .Some(_) && s.chance.bytes.len() > 0u64 { first.push(MenuItem { label: "Make Another", act: .Another }) }
+    }
     if item.kind is .Emoji { for m in emoji_actions(s, item) { first.push(m.clone()) } }
     if item.kind is .App {
         first.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(item.payload.clone())), hint: "⌘↩" })
@@ -850,6 +905,17 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
         }
     }
     if item.kind is .Bookmark { if main is .Open(link) { first.push(MenuItem { label: "Save as Link…", act: .Run(ask_link(link)) }) } }
+    if process_of(s, item) is .Some(p) {
+        first.push(MenuItem { label: "Copy Process ID", act: .Run(.Copy("${p.pid}")) })
+        first.push(MenuItem { label: "Copy Path", act: .Run(.Copy(p.path.clone())) })
+        first.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(if p.app.starts_with("/") { p.app.clone() } else { p.path.clone() })), hint: "⌘↩" })
+        first.push(MenuItem { label: "Force Quit", act: .AskFirst { question: "Force Quit ${told_apart(s, p)} now?", act: .Stop { pid: p.pid, path: p.path.clone(), force: true } }, danger: true, apart: true })
+    }
+    if item.kind is .Timer { if main is .StopTimer(id) {
+        first.push(MenuItem { label: "Add 1 Minute", act: .MoreTime { id, secs: 60 } })
+        first.push(MenuItem { label: "Add 5 Minutes", act: .MoreTime { id, secs: 300 } })
+        first.push(MenuItem { label: "Start Over", act: .MoreTime { id, secs: 0 } })
+    } }
     if item.kind is .MenuItem { first.push(MenuItem { label: "Copy Name", act: .Run(.Copy("${item.note} › ${item.title}")) }) }
     if can_recast(recast_text(s, item)) { first.push(MenuItem { label: if s.can_paste { "Paste As…" } else { "Copy As…" }, act: .AskRecast }) }
     if clip && s.clipboard[item.source].image.id == 0u64 { first.push(MenuItem { label: "Save as Snippet…", act: .Run(ask_name(s.clipboard[item.source].text)) }) }
@@ -861,7 +927,7 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
 
     let own: Vec<MenuItem> = []
     if item.key.len() > 0u64 {
-        if !(item.kind is .Calculator) { own.push(MenuItem { label: if s.favorites.contains(item.key) { "Remove from Favorites" } else { "Add to Favorites" }, act: .ToggleFavorite, hint: "⌘F" }) }
+        if can_favor(item) { own.push(MenuItem { label: if s.favorites.contains(item.key) { "Remove from Favorites" } else { "Add to Favorites" }, act: .ToggleFavorite, hint: "⌘F" }) }
         if heat_of(s.habits, item.key, s.now) > 0.0 { own.push(MenuItem { label: "Forget Past Use", act: .Forget }) }
     }
     if clip {
@@ -879,7 +945,7 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
 
     let last: Vec<MenuItem> = []
     if file.len() > 0u64 { last.push(MenuItem { label: "Move to Trash", act: .Run(.Trash(file)), danger: true }) }
-    if item.kind is .File { last.push(MenuItem { label: "Move to Trash", act: .Run(.Trash(item.payload.clone())), danger: true }) }
+    if item.kind is .File && item.key.len() == 0u64 { last.push(MenuItem { label: "Move to Trash", act: .Run(.Trash(item.payload.clone())), danger: true }) }
     if item.running { last.push(MenuItem { label: "Quit ${item.title}", act: .Run(.QuitApp(item.payload.clone())) }) }
 
     add_group(mut first, move own)
@@ -908,18 +974,20 @@ pub fn primary_label(s: State, item: ResultItem) -> str {
     match item.kind {
         .App | .Setting => "Open"
         .File => if s.mode is .Screenshots { paste_label(s) } else { "Open" }
-        .Calculator | .Printed => "Copy"
+        .Calculator | .Currency | .Printed => "Copy"
         .Clipboard | .Emoji => paste_label(s)
         .Snippet => if s.snippets.get_view(item.source) is .Some(n) { if n.asks { "Fill In…" } else { paste_label(s) } } else { "" }
-        .System => "Run"
+        .System => if item.action is .QuitApp(_) { "Quit" } else { "Run" }
         .Window => "Go to Window"
         .Bookmark => "Open"
+        .Process => if item.action is .QuitApp(_) || (s.os is .Mac && is_running(s.running, item.payload, false)) { "Quit" } else { "Stop" }
+        .Timer => if item.action is .StopTimer(_) { "Stop" } else { "Start" }
         .Fallback => "Search"
         .MenuItem => "Choose"
         .Command => match item.action {
             .Ask(a) => if a.what.then is .Run { "Run…" } else if a.what.then is .Save | .SaveLink { "Create…" } else if a.questions.len() == 1u64 && a.questions[0u64].name.len() == 0u64 || a.questions[0u64].name == "query" { "Search…" } else { "Open…" }
             .AllowPaste => "Allow…"
-            .Open(_) | .Go(_) | .OpenSettings | .OpenPage(_) => "Open"
+            .Open(_) | .Go(_) | .Look { .. } | .OpenSettings | .OpenPage(_) => "Open"
             .Fill(t) => if t.then is .Open { "Open" } else { "Run" }
             _ => "Run"
         }
@@ -951,8 +1019,11 @@ priv fn open_filter(mut s: State) {
     if items.len() == 0u64 { return }
     s.pointer = Pointer {}
     s.menus += 1
-    s.menu = Menu { open: true, title: "Show", items, sel: at, keys: "⌘P", x: WIN_W - 20.0 - VIEWS_W - 10.0 - MENU_W, y: HEADER_H - 6.0 }
+    s.menu = Menu { open: true, title: if s.mode is .Processes { "Sort" } else { "Show" }, items, sel: at, keys: "⌘P", x: WIN_W - 20.0 - VIEWS_W - 10.0 - MENU_W, y: HEADER_H - 6.0 }
 }
+
+/// Whether `item` can be a favorite. A currency has a key only to remember its use: its answer goes with the question.
+priv fn can_favor(item: ResultItem) -> bool { item.key.len() > 0u64 && !item.key.starts_with(MONEY_KEY) }
 
 pub fn pin_label(s: State, item: ResultItem) -> str { if s.clipboard[item.source].pin > 0u64 { "Unpin" } else { "Pin" } }
 
@@ -965,7 +1036,7 @@ priv fn toggle_favorite(mut s: State, item: ResultItem) {
         let _ = follow(mut s, item)
         return
     }
-    if item.key.len() == 0u64 || item.kind is .Calculator { return }
+    if !can_favor(item) { return }
     if s.favorites.contains(item.key) {
         s.favorites.retain(|k| k != item.key)
         say(mut s, "Removed from Favorites")
@@ -988,7 +1059,9 @@ priv fn same_item(a: ResultItem, b: ResultItem) -> bool {
         // Titles are cut short, so two copies can have the same one.
         .Clipboard => a.source == b.source
         .File => a.payload == b.payload
-        .MenuItem | .Bookmark => a.action == b.action
+        .MenuItem | .Bookmark | .Timer => a.action == b.action
+        // Another program can get its number.
+        .Process => a.source == b.source && a.title == b.title
         _ => a.title == b.title && a.payload == b.payload
     }
 }
@@ -1009,14 +1082,16 @@ fn follow(mut s: State, item: ResultItem) -> bool {
 
 /// Rebuild the list when what it is made of changed. The selection stays on its row, but at the top of the
 /// list it stays at the top, unless a menu is open for that row.
-priv fn rebuild_around(mut s: State) {
-    let held: Option<ResultItem> = if s.sel == 0u64 && !s.menu.open { .None } else { s.results.get_cloned(s.sel) }
+pub fn rebuild_around(mut s: State) {
+    // What runs changes places by itself, and nobody should stop what just came to the top.
+    let held: Option<ResultItem> = if s.sel == 0u64 && !s.menu.open && !(s.mode is .Processes) { .None } else { s.results.get_cloned(s.sel) }
     let seen = selection_in_view(s)
     rebuild(mut s)
     let .Some(item) = held else { return }
     let there = select(mut s, item)
-    // The menu of something that is gone goes too. A question stays: a shortcut asks about what the search leaves out.
-    if !there && !s.menu.asks && s.menu.about is .Some(_) { close_menu(mut s) }
+    // The menu of something that is gone goes too. A question stays when a shortcut can have asked it: it is about what
+    // the search leaves out.
+    if !there { if s.menu.about.clone() is .Some(about) { if !s.menu.asks || about.kind is .Process | .Timer { close_menu(mut s) } } }
     if seen { reveal_selection(mut s) }
 }
 
@@ -1067,6 +1142,9 @@ pub fn show_snippet(mut s: State, name: str) {
     reveal_selection(mut s)
 }
 
+/// Forget all copies but the pinned ones.
+pub fn clear_copies(mut s: State) { s.clipboard.retain(|c| c.pin > 0u64) }
+
 /// Do `act`, and remember that `key` was used.
 pub fn run_item(mut s: State, key: str, act: Action) {
     if key.len() > 0u64 {
@@ -1080,6 +1158,11 @@ pub fn run_item(mut s: State, key: str, act: Action) {
         restart(mut s)
         return
     }
+    if act is .Look { mode, text } {
+        update(mut s, .SetMode(mode))
+        update(mut s, .SetQuery(text.clone()))
+        return
+    }
     if act is .Ask(a) {
         s.query = ""
         enter(mut s, .All)
@@ -1091,8 +1174,7 @@ pub fn run_item(mut s: State, key: str, act: Action) {
     if act is .Answer(answer) {
         s.query = ""
         s.views += 1
-        take_answer(mut s, answer)
-        restart(mut s)
+        if take_answer(mut s, answer) is .Some(said) { restart_at(mut s, said) } else { restart(mut s) }
         return
     }
     s.action = act.clone()
@@ -1136,6 +1218,18 @@ priv fn pick(mut s: State, index: u64) {
         .Recast(r) => if item is .Some(it) {
             if r.of(recast_text(s, it)) is .Some(text) { run_item(mut s, "", if s.can_paste { .Paste(text) } else { .Copy(text) }) }
         }
+        .Another => make_another(mut s),
+        .MoreTime { id, secs } => if item is .Some(it) {
+            more_time(mut s, id, secs)
+            let _ = follow(mut s, it)
+        }
+        .AskFirst { question, act } => {
+            s.menu = Menu {
+                open: true, asks: true, about: item.clone(), title: question.clone()
+                items: [MenuItem { label: "Cancel", act: .Close }, MenuItem { label: choice.label.clone(), act: .Run(act.clone()), danger: true }]
+            }
+            place_menu(mut s, from)
+        }
         .AskClear => {
             s.menu = Menu {
                 open: true
@@ -1149,7 +1243,7 @@ priv fn pick(mut s: State, index: u64) {
             place_menu(mut s, from)
         }
         .ClearClips => {
-            s.clipboard.retain(|c| c.pin > 0u64)
+            clear_copies(mut s)
             restart(mut s)
             say(mut s, "History cleared")
         }
@@ -1167,7 +1261,7 @@ priv fn pick(mut s: State, index: u64) {
                 return
             }
             // The menu's first row on something that needs confirming still has to ask.
-            if it.confirm && !choice.danger {
+            if it.confirm && index == 0u64 && !choice.danger {
                 open_confirm(mut s, it, from)
             } else {
                 run_item(mut s, if index == 0u64 || choice.danger && it.confirm { it.key.clone() } else { "" }, act)
@@ -1197,6 +1291,11 @@ priv fn query_of(text: str) -> str {
 /// `state.action`, `state.want_hide`, `state.want_quit`, `state.need_reload`, `state.habits_dirty`,
 /// `state.changed`, `state.binding_edits` and `state.pane`.
 pub fn update(mut s: State, move msg: Msg) {
+    // What came after something that waits must not overtake it.
+    if s.later.len() > 0u64 || (s.unsure && msg is .Activate(_) | .ActivateSelected | .SecondAction | .OpenActions | .RightClick { .. } | .Pick(_)) {
+        s.later.push(move msg)
+        return
+    }
     if text_input(mut s, msg) { return }
     let menu = s.menu.open
     match move msg {
@@ -1206,8 +1305,10 @@ pub fn update(mut s: State, move msg: Msg) {
                 return
             }
             s.query = query_of(text)
+            s.marked = Marked {}
             restart(mut s)
         }
+        .Mark { field, text, how } => mark(mut s.marked, field, text, how)
         .Move(delta) => {
             s.pointer = Pointer {}
             if menu {
@@ -1277,7 +1378,7 @@ pub fn update(mut s: State, move msg: Msg) {
             }
             if s.results.get_cloned(s.sel) is .Some(item) {
                 let act = second_action(s, item)
-                let used = item.kind is .Snippet | .Calculator | .Emoji
+                let used = item.kind is .Snippet | .Calculator | .Currency | .Emoji
                 if !(act is .None) { run_item(mut s, if used { item.key.clone() } else { "" }, act) }
             }
         }
@@ -1313,6 +1414,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 update(mut s, .Move(if back { -1 } else { 1 }))
                 return
             }
+            if is_asking(s) { if tab_asked(mut s, back) { return } }
             enter(mut s, if back { Mode.prev(s.mode) } else { Mode.next(s.mode) })
             restart(mut s)
         }
@@ -1323,7 +1425,12 @@ pub fn update(mut s: State, move msg: Msg) {
                 return
             }
             s.query = ""
-            if ask_again(mut s) { s.views += 1 } else { enter(mut s, .All) }
+            if ask_again(mut s) is .Some(said) {
+                s.views += 1
+                restart_at(mut s, said)
+                return
+            }
+            enter(mut s, .All)
             restart(mut s)
         }
         .OpenAccessibility => {
@@ -1335,7 +1442,10 @@ pub fn update(mut s: State, move msg: Msg) {
             close_menu(mut s)
             s.action = .OpenSettings
         }
-        .Pane(m) => update_pane(mut s, move m),
+        .Pane(m) => {
+            if m is .FindSetting(_) | .Find(_) | .Touch(.TypeAlias { .. }) { s.marked = Marked {} }
+            update_pane(mut s, move m)
+        }
         .Toggle => s.toggle = true,
         // One step back at a time: the menu, the text, the view, the palette.
         .Hide => {
@@ -1347,7 +1457,11 @@ pub fn update(mut s: State, move msg: Msg) {
             }
             s.look.peek = false
             if looking { return }
-            if s.query.len() > 0u64 { update(mut s, .SetQuery("")) } else if !is_inside(s) { s.want_hide = true } else { update(mut s, .Back) }
+            if s.query.len() > 0u64 { update(mut s, .SetQuery("")) } else if !is_inside(s) { s.want_hide = true } else {
+                update(mut s, .Back)
+                // Out of here, not back to change something.
+                if is_asking(s) { update(mut s, .SetQuery("")) }
+            }
         }
         .Quit => s.want_quit = true,
         .Reload => s.need_reload = true,
@@ -1391,6 +1505,14 @@ pub fn change_clips(mut s: State, change: |mut Vec<Clip>| -> ()) {
     if seen { reveal_selection(mut s) }
 }
 
+/// Keep `text`, which Bloodcast copied for the user, among the copies: an answer may be wanted again. What is there
+/// already stays where it is while the history is open, and a new password stays out.
+pub fn remember_copy(mut s: State, text: str) {
+    if !s.prefs.clipboard || s.paused || text.len() > MAX_CLIP || (text == s.chance.secret && text.len() > 0u64) { return }
+    if s.mode is .Clipboard && s.clipboard.find_index(|c| c.text == text) is .Some(_) { return }
+    update(mut s, .ClipboardCaptured { text: text.clone(), from: "Bloodcast" })
+}
+
 /// Forget copies that are too old by now.
 pub fn expire_clips(mut s: State) {
     let hours = s.prefs.clip_hours
@@ -1412,6 +1534,29 @@ pub fn take_apps(mut s: State, move apps: Vec<AppEntry>) {
     s.apps = move apps
     rebuild_around(mut s)
     s.dirty = true
+}
+
+/// Take which apps run, by their bundle paths, whether Bloodcast may paste into the one it was opened over, and what
+/// it may do with windows.
+pub fn take_around(mut s: State, may_paste: bool, powers: u64, move running: Vec<str>) {
+    let can_paste = s.prefs.paste && may_paste
+    if can_paste != s.can_paste || powers != s.windows.powers || running != s.running {
+        s.can_paste = can_paste
+        s.windows.powers = powers
+        s.running = move running
+        rebuild_around(mut s)
+        s.dirty = true
+    }
+    go_on(mut s)
+}
+
+/// Do what waited for that answer.
+pub fn go_on(mut s: State) {
+    s.unsure = false
+    for msg in std.mem.take(mut s.later) {
+        update(mut s, msg.clone())
+        s.dirty = true
+    }
 }
 
 /// How long a new clipboard change must stand before its text is read, in milliseconds. An app may add
@@ -1443,9 +1588,24 @@ pub fn clipboard_turn(mut s: State, stamp: i64, ms: i64, from: str) -> bool {
     ms - s.clip_since >= CLIP_SETTLE_MS
 }
 
+/// Whether `text`, which is on the clipboard now, stays out of the history: it comes from a `skipped` app, or it is what
+/// such an app copied last. A Linux desktop goes on offering that by itself once the app is closed.
+pub fn passed_over(mut s: State, text: str, skipped: bool) -> bool {
+    if skipped {
+        s.clip_passed = if s.os is .Mac || text.len() == 0u64 { 0 } else { text_number(text) }
+        return true
+    }
+    if s.clip_passed == 0 { return false }
+    if text_number(text) == s.clip_passed { return true }
+    s.clip_passed = 0
+    false
+}
+
 /// Clear the transient session state when the palette hides so the next summon starts fresh.
 pub fn reset_after_hide(mut s: State) {
     s.transform = TextSession {}
+    s.unsure = false
+    s.later = []
     s.query = ""
     s.mode = .All
     s.asking = Asking {}
@@ -1453,7 +1613,9 @@ pub fn reset_after_hide(mut s: State) {
     s.only = ""
     s.emoji = EmojiBook {}
     s.bookmarks = Bookmarks {}
-    s.look = Look { unread: s.look.unread, slow: s.look.slow, peeked: s.look.peeked.clone() }
+    s.chance = Chance {}
+    s.machine = Machine {}
+    s.look = Look { unread: s.look.unread, slow: s.look.slow, no_reader: s.look.no_reader, peeked: s.look.peeked.clone() }
     s.action = .None
     s.toggle = false
     close_menu(mut s)

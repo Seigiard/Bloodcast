@@ -1,0 +1,138 @@
+/// The letters of a field: where each begins, and marking them with the pointer. Blood puts the cursor where a click
+/// is and leaves the rest to the app.
+namespace bloodcast
+
+/// So many bytes are measured from the start for each letter, as the letters before one decide how close it stands.
+/// In a longer text it takes too many measurements, so each stretch of this length is shared out among its letters.
+priv const STRETCH: u64 = 64
+
+/// Widths as `mind_letters` has found them, from the start of the text up to each byte.
+priv layer Placed(upto: Vec<f32>): ui.SpanWidth {
+    fn width(text: Vec<u8>, lo: u64, hi: u64) -> f32 { if hi <= text.len() && hi < upto.len() && lo < hi { upto[hi] - upto[lo] } else { 0.0 } }
+}
+
+/// How wide `text` is up to the end of each letter. The bytes of one letter all have its end, and `ends` are its ends.
+priv fn widths<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, mut ends: Vec<u64>) -> Vec<f32> {
+    let upto: Vec<f32> = [0.0f32]
+    let from: u64 = 0
+    while from < text.len() {
+        let until = if text.len() <= STRETCH { text.len() } else { text.floor_char_boundary(from + STRETCH) }
+        let start = upto[from]
+        let sum: f32 = 0.0
+        let at = from
+        while at < until {
+            let next = std.text.next_grapheme(text, at)
+            sum = if text.len() <= STRETCH { v.measure_text(text[0u64..next], font) } else { sum + v.measure_text(text[at..next], font) }
+            while upto.len() <= next { upto.push(start + sum) }
+            ends.push(next)
+            at = next
+        }
+        if text.len() > STRETCH && sum > 0.0 {
+            let share = v.measure_text(text[from..at], font) / sum
+            for i in from + 1u64..=at { upto[i] = start + (upto[i] - start) * share }
+        }
+        from = at
+    }
+    upto
+}
+
+/// Each place in `text` where the cursor can stand, and how far from the left that is.
+priv fn stops_of<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> Vec<ui.authority.GlyphStop> {
+    let ends: Vec<u64> = [0u64]
+    let upto = widths(mut v, text, font, mut ends)
+    let x: Vec<f32> = []
+    provide { Placed(upto) } { ui.bidi_offsets(std.bytes.of_str(text), ends, mut x) }
+    let out: Vec<ui.authority.GlyphStop> = []
+    if x.len() == ends.len() { for i in 0..ends.len() { out.push(ui.authority.GlyphStop { byte: ends[i], x: x[i] }) } }
+    out
+}
+
+/// What the pointer has marked in a field.
+@derive(Eq)
+pub struct Marked {
+    /// The field, and the text that was in it. With any other text nothing is marked.
+    pub field: str = ""
+    pub text: str = ""
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// What the press took, which pulling the pointer leaves marked: a place, a word or everything.
+    pub first: u64 = 0
+    pub last: u64 = 0
+    pub words: bool = false
+    pub held: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Marking {
+    /// Pressed at a place in the text, for the `clicks`th time.
+    Press { at: u64, clicks: u32, more: bool }
+    Pull(u64)
+    Let
+}
+
+/// A press puts the cursor there, two mark the word and three everything. Pulled on, it marks letters after one press and
+/// whole words after two. With Shift a press marks from where the cursor was put last.
+pub fn mark(mut m: Marked, field: str, text: str, how: Marking) {
+    match how {
+        .Press { at, clicks, more } => {
+            let nth = if clicks == 0u32 { 0u32 } else { (clicks - 1u32) % 3u32 }
+            let (first, last) = if nth == 0u32 { (at, at) } else if nth == 1u32 { ui.edit_run(std.bytes.of_str(text).view_of(), 0u64, text.len(), at) } else { (0u64, text.len()) }
+            let from = if !more { first } else if m.field == field && m.text == text { m.from } else { text.len() }
+            m = Marked { field: field.clone(), text: text.clone(), from, to: last, first: if more { from } else { first }, last: if more { from } else { last }, words: nth == 1u32 && !more, held: nth < 2u32 }
+        }
+        .Pull(at) => {
+            if !m.held || m.field != field || m.text != text { return }
+            let (first, last) = if m.words { ui.edit_run(std.bytes.of_str(text).view_of(), 0u64, text.len(), at) } else { (at, at) }
+            if at < m.first {
+                m.from = m.last
+                m.to = first
+            } else {
+                m.from = m.first
+                m.to = std.num.max(last, m.last)
+            }
+        }
+        .Let => { m.held = false }
+    }
+}
+
+/// Goes right after a field. It tells Blood where the letters begin, which it takes to be equally wide otherwise, so that
+/// the cursor, what is marked and what a click hits would be off. And it lets the pointer mark them. The last `taken` points of the
+/// field are for something else, and a press there does `other`.
+pub fn mind_letters<Msg: std.Clone>(mut v: ui.View<Msg>, name: str, text: str, font: ui.Font, m: Marked, send: |move Marking| -> Msg, taken: f32, other: Option<Msg>) {
+    if text.len() == 0u64 || v.fields.len() == 0u64 { return }
+    let field = v.fields.len() - 1u64
+    if v.fields[field].value_len.to_u64() != text.len() { return }
+    if m.field == name && m.text == text { v.fields[field].selection = ui.FieldSelection { anchor: m.from, caret: m.to } }
+    let stops: Vec<ui.authority.GlyphStop> = if v.request is .Some(_) || (v.is_probe && v.input_request is .None) { [] } else { stops_of(mut v, text, font) }
+    if !v.is_probe && v.fields[field].stop_count == 0u32 {
+        v.fields[field].first_stop = v.field_stops.len().to_u32()
+        v.fields[field].stop_count = stops.len().to_u32()
+        for stop in stops { v.field_stops.push(stop) }
+    }
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        let held = m.held && m.field == name
+        if !held && e.x >= e.rect.w - taken {
+            if e.kind is .Down { button: .Left, clicks: _ } && other is .Some(msg) { return .Send(msg.clone()) }
+            return .Pass
+        }
+        let at: u64 = 0
+        let off = std.f32.INFINITY
+        let wide: f32 = 0.0
+        for stop in stops {
+            if std.f32.abs(stop.x - e.x) < off {
+                off = std.f32.abs(stop.x - e.x)
+                at = stop.byte
+            }
+            wide = std.num.max(wide, stop.x)
+        }
+        // A text that is longer than its field is moved aside by Blood, which does not tell how far.
+        if stops.len() == 0u64 || wide > e.rect.w - taken - 1.5 { return .Pass }
+        match e.kind {
+            .Down { button: .Left, clicks } => .Send(send(.Press { at, clicks, more: e.mods.shift }))
+            .Move => if held { .Send(send(.Pull(at))) } else { .Pass }
+            .Up { button: .Left } => .Send(send(.Let))
+            .Cancel => .Send(send(.Let))
+            _ => .Pass
+        }
+    })
+}

@@ -90,7 +90,14 @@ pub fn more_art() -> ArtSpec { glyph("more", 16.0, INK_GLYPH) }
 pub fn update_art() -> ArtSpec { ArtSpec { size: 12.0, ..glyph("out", 16.0, INK_GLYPH) } }
 /// At the start of the search field: a lens, or the way back out of a view.
 pub fn lead_art(inside: bool) -> ArtSpec { ArtSpec { size: 24.0, ..glyph(if !inside { "search" } else { "back" }, 20.0, INK_SOFT) } }
-pub fn empty_art(m: Mode) -> ArtSpec { ArtSpec { size: 40.0, ..glyph(m.symbol(), 32.0, INK_FAINT) } }
+pub fn empty_art(s: State) -> ArtSpec { ArtSpec { size: 40.0, ..glyph(what_symbol(s), 32.0, INK_FAINT) } }
+
+/// The sign of the view, or of what has taken its place.
+pub fn what_symbol(s: State) -> str {
+    if is_showing(s) { return "terminal" }
+    if !is_asking(s) { return s.mode.symbol() }
+    match s.asking.what.then { .Open => "search", .Run => "terminal", .SaveLink => "link", _ => "file-text" }
+}
 
 /// On the button of a view.
 pub fn view_art(m: Mode, on: bool) -> ArtSpec { ArtSpec { size: 16.0, ..glyph(m.symbol(), 16.0, if on { INK_GLYPH } else { INK_FAINT }) } }
@@ -104,12 +111,16 @@ pub fn look_art(s: State, item: ResultItem) -> ArtSpec {
 /// Instead of a picture while there is none.
 pub fn large_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .File, name: item.payload.clone(), size: 96.0 } }
 
-/// Every icon the palette's next frame shows.
-pub fn wanted_art(s: State) -> Vec<ArtSpec> {
+/// Every icon the palette's next frame draws, rows just out of sight included.
+pub fn wanted_art(s: State) -> Vec<ArtSpec> { art_of(s, drawn_rows(s)) }
+
+/// Those that can be seen.
+pub fn seen_art(s: State) -> Vec<ArtSpec> { art_of(s, rows_within(s, 0.0)) }
+
+priv fn art_of(s: State, span: (u64, u64)) -> Vec<ArtSpec> {
     let out: Vec<ArtSpec> = [lead_art(is_inside(s)), key_art(), more_art()]
     if newer_version(s).len() > 0u64 { out.push(update_art()) }
-    if s.results.len() == 0u64 { out.push(empty_art(s.mode)) }
-    let span = drawn_rows(s)
+    if s.results.len() == 0u64 { out.push(empty_art(s)) }
     for m in MODES { out.push(view_art(m, m == s.mode)) }
     if filters(s.mode).len() > 0u64 { out.push(filter_art()) }
     for i in span.0..span.1 {
@@ -165,9 +176,27 @@ fn Shelf.drop_thumbs_but(mut h: Shelf, mut sh: ui.Window, keep: Vec<ArtSpec>) ne
     h.art.retain(|a| !(a.spec.kind is .Thumb) || keep.contains(a.spec))
 }
 
-/// Draw and upload the icons in `wanted` that are missing, at most `limit`. Returns whether there are
-/// new ones to show; the rest follow on the next turn.
-fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f32, limit: u64) -> bool needs { ui.WindowHost, Native } {
+/// What `Native.draw_icon` calls it: the icon of a file, one of `native/icons.inc`, or an emoji.
+priv fn ArtSpec.native_kind(a: ArtSpec) -> u64 { if a.kind is .File { 0u64 } else if a.kind is .Emoji { 2u64 } else { 1u64 } }
+
+/// Draw the icons of the view that opens next, for the Bloodcast that replaces this one.
+fn keep_art(s: State) needs { Native } {
+    let scale = if s.art.scale > 0.0 { s.art.scale } else { Native.scale(0u64) }
+    for a in seen_art(s) {
+        if !(a.kind is .Thumb) { Native.keep_icon(a.native_kind(), a.size, a.pt, scale, a.ink, a.name) }
+    }
+}
+
+/// Let go of the icons that macOS draws, so that `prepare` asks for them again.
+fn Shelf.drop_files(mut h: Shelf, mut sh: ui.Window) needs { ui.WindowHost } {
+    for a in h.art { if a.spec.kind is .File { sh.release_image(a.image) } }
+    h.art.retain(|a| !(a.spec.kind is .File))
+}
+
+/// Draw and upload the icons in `wanted` that are missing, at most `limit`; the rest follow on the next turn.
+/// Returns whether one of the new ones is in `seen`, so that the palette has to be drawn again. Only for those it waits
+/// for macOS.
+fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, seen: Vec<ArtSpec>, scale: f32, limit: u64) -> bool needs { ui.WindowHost, Native } {
     if scale != h.scale {
         h.drop_all_but(mut sh, [])
         h.scale = scale
@@ -180,6 +209,7 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f
     h.more = false
     let made: u64 = 0
     let emoji: u64 = 0
+    let shows = false
     let bytes: Vec<u8> = []
     for spec in wanted {
         if h.has(spec) { continue }
@@ -192,6 +222,7 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f
             // It is being made, and wakes the loop when it is there.
             if state == 0u64 { continue }
             made += 1u64
+            shows = shows || seen.contains(spec)
             h.art.push(Art { spec: spec.clone(), image: if state == 1u64 { sh.upload_image(bytes.view_of()[0u64..need], w, tall) } else { ui.ImageId.none() } })
             continue
         }
@@ -200,15 +231,17 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f
             h.more = true
             break
         }
-        if bytes.len() == 0u64 { bytes = Vec.filled<u8>(262144u64, 0u8) }
-        let kind = if spec.kind is .File { 0u64 } else if spec.kind is .Emoji { 2u64 } else { 1u64 }
-        let side = Native.draw_icon(kind, spec.size, spec.pt, scale, spec.ink, spec.name, mut bytes)
-        // macOS is slow with this one, which wakes the loop when it is there.
+        let need = std.num.max<u64>(262144, std.f32.round(spec.size * scale * spec.size * scale * 4.0).to_u64())
+        if bytes.len() < need { bytes = Vec.filled<u8>(need, 0u8) }
+        let in_view = seen.contains(spec)
+        let side = Native.draw_icon(spec.native_kind(), if in_view { 1u64 } else { 0u64 }, spec.size, spec.pt, scale, spec.ink, spec.name, mut bytes)
+        // It is being made, and wakes the loop when it is there.
         if side == ICON_LATER { continue }
         if !(spec.kind is .Emoji) { made += 1u64 }
+        shows = shows || in_view
         // A name without an icon is remembered too, or every turn would try it again.
         let image = if side == 0u64 { ui.ImageId.none() } else { sh.upload_image(bytes.view_of()[0u64..side * side * 4u64], side, side) }
         h.art.push(Art { spec: spec.clone(), image })
     }
-    made + emoji > 0u64
+    shows
 }

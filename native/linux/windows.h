@@ -25,6 +25,8 @@ struct desktop {
     bool (*act)(uint64_t id, enum act what);
 };
 
+uint64_t bloodcast_window_powers(void);
+
 #define MAX_WINDOWS 400
 #define MAX_ROOMS 16
 

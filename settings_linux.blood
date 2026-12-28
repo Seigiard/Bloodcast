@@ -32,8 +32,12 @@ fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.Windo
     let _ = sh.set_glass(settings_glass(s))
     let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048u64, SETTINGS_W, SETTINGS_H)
     w.prefer(motion_pref())
+    // The pages have the keyboard first, and look like it from the first frame on.
+    s.pane.focus = pages_id()
+    s.pane.touch.seek = pages_id()
     let q = SettingsWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), light: pane_light(s), contrast: s.more_contrast }
     q.frame(mut s, true)
+    follow_keyboard(mut s, mut q.w, false)
     q.sh.set_visible(true)
     .Some(q)
 }
@@ -48,7 +52,8 @@ fn SettingsWindow.frame(mut q: SettingsWindow, mut s: State, dirty: bool) needs 
         let _ = q.sh.set_glass(settings_glass(s))
         q.w.invalidate()
     }
-    let fresh = s.pane.art.prepare(mut q.sh, settings_art(s), Native.scale(1u64), 6u64)
+    let seen = settings_art(s)
+    let fresh = s.pane.art.prepare(mut q.sh, seen, seen, Native.scale(1u64), 6u64)
     if dirty || fresh { q.w.invalidate() }
     if !(dirty || fresh || q.w.wants_frame() || q.sh.has_pending_submit()) { return }
     let kind = q.w.step_host_with(s, mut q.sh, draw_settings)
@@ -61,8 +66,10 @@ fn SettingsWindow.listen(mut q: SettingsWindow, mut s: State) -> bool needs { ui
     std.buf.fill(mut q.ev, no_event())
     let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut q.ev, 0u64, 32u64)
     if !q.sh.poll_inputs_with(0u64, mut ev, mut q.w, mut s, ui.OutlineText {}, draw_settings, on_msg) { return false }
+    let by_key = false
     for i in 0..32u64 {
         let e = q.ev.get(i)
+        if e.kind == ui.engine.EV_KEY { by_key = true }
         if e.kind == ui.engine.EV_FOCUS || e.kind == ui.engine.EV_BLUR {
             s.pane.behind = e.kind == ui.engine.EV_BLUR
             // The user may come back from the desktop's settings.
@@ -72,6 +79,7 @@ fn SettingsWindow.listen(mut q: SettingsWindow, mut s: State) -> bool needs { ui
             Native.drag_window()
         }
     }
+    follow_keyboard(mut s, mut q.w, by_key)
     let y = q.w.scroll_of(settings_scroll_id(s))
     if y != s.pane.scroll {
         s.pane.scroll = y

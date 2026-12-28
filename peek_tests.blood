@@ -30,6 +30,15 @@ test "the preview takes the room of the list, and goes with the arrows" {
     assert !previewing(s) && s.mode is .Files && !s.want_hide && !wanted_art(s).contains(peek_art(s.results[1]))
 }
 
+test "a text file shows how it begins beside the list, once it is known to have no picture" {
+    let s = two_files(.Linux)
+    s.look.words = "First line"
+    let side = main_id().child("body").child("side").index(s.results[0].source)
+    assert drawn(s).rect_of(side.child("start")) is .None && drawn(s).rect_of(side.child("look")) is .Some(_)
+    s.art.art.push(Art { spec: look_art(s, s.results[0]), image: ui.ImageId.none() })
+    assert drawn(s).rect_of(side.child("start").child("words")) is .Some(_) && drawn(s).rect_of(side.child("look")) is .None
+}
+
 test "on a Mac Quick Look shows the file, and the list stays" {
     let s = two_files(.Mac)
     update(mut s, .Peek)

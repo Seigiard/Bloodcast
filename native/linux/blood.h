@@ -82,4 +82,5 @@ enum { CURSOR_DEFAULT, CURSOR_POINTER, CURSOR_TEXT, CURSOR_RESIZE_EW, CURSOR_RES
 #define CAP_PANEL_ORIGIN (1ull << 8)
 #define CAP_LAYER_OVERLAY (1ull << 9)
 #define CAP_HIDE_TO_APP (1ull << 12)
+#define CAP_A11Y (1ull << 13)
 #define CAP_IME (1ull << 14)

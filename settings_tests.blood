@@ -68,7 +68,11 @@ test "the paste switch asks macOS first, then turns pasting off and on" {
     s.pane.want_paste = false
     s.pane.asked = .Some(true)
     assert paste_line(s) == "In System Settings, click + and choose Bloodcast"
+    s.os = .Linux
+    assert paste_line(s) == "Allow remote interaction in the window your desktop shows"
     s.pane.rights = 2
+    assert paste_line(s) == "Enter pastes into the app you came from"
+    s.os = .Mac
     assert pastes(s) && paste_line(s) == "Return pastes into the app you came from"
     update(mut s, .Pane(.Flip(.Paste)))
     assert !pastes(s) && !s.pane.want_paste && s.pane.asked is .None && paste_line(s) == "Return only copies"
@@ -145,12 +149,15 @@ test "every control on every page, in every state, means something" {
 test "a search in the sidebar looks through every page" {
     let s = opened()
     s.pane.page = .About
-    for q in [("dark mode", "Search"), ("LOGIN", "General"), ("ocr", "Files"), ("hotkey apps", "Shortcuts"), ("duckduckgo", "Search"), ("ignored", "Clipboard")] {
+    for q in [("dark mode", "Search › Show in the main search"), ("LOGIN", "General"), ("ocr", "Files › Screenshots"), ("hotkey apps", "Shortcuts"), ("duckduckgo", "Search"), ("ignored", "Clipboard › Never keep copies from")] {
         update(mut s, .Pane(.FindSetting(q.0.clone())))
         let groups = found_settings(s)
         assert groups.len() == 1u64 && groups[0].title == q.1
         assert form(s).contains("G\t${q.1}\n")
     }
+    update(mut s, .Pane(.FindSetting("clipboard")))
+    let titles: Vec<str> = [g.title.clone() for g in found_settings(s)]
+    assert titles[0] == "Clipboard" && titles[1] == "Clipboard › Never keep copies from"
     update(mut s, .Pane(.FindSetting("zzz")))
     assert found_settings(s).len() == 0u64 && form(s).contains("E\tNo settings found")
     update(mut s, .Pane(.Go(.Clipboard)))
@@ -236,6 +243,10 @@ test "the row that records says how to stop and how to remove" {
 test "where no app can have shortcuts, the settings say what to do instead" {
     let s = opened()
     assert form(s).contains("Shows and hides it from any app") && form(s).contains("\nC\tkeys\t")
+    tell_refusal(mut s, "Another app keeps ⌥ Space. Choose another shortcut in Settings")
+    assert form(s).contains("Another app keeps ⌥ Space. Click the shortcut to record another") && !form(s).contains("Shows and hides")
+    tell_refusal(mut s, "")
+    assert form(s).contains("Shows and hides it from any app")
     s.by_hand = true
     assert form(s).contains("runs “bloodcast toggle”") && !form(s).contains("\nC\tkeys\t")
     s.bindings = [Binding { target: "view:clipboard", shortcut: "cmd+j", refused: true }]

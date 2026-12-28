@@ -8,6 +8,12 @@ test "history moves repeats to the front, ignores blanks and stays bounded" {
     clipboard_push(mut items, Clip { text: "two" })
     clipboard_push(mut items, Clip { text: "one", at: 9 })
     assert items.len() == 2u64 && items[0u64].text == "one" && items[0u64].at == 9
+    clipboard_push(mut items, Clip { text: "two", from: "Notes" })
+    clipboard_push(mut items, Clip { text: "two" })
+    assert items[0].from == "Notes"
+    clipboard_push(mut items, Clip { text: "two", from: "Mail" })
+    assert items[0].from == "Mail"
+    clipboard_push(mut items, Clip { text: "one", at: 9 })
     for i in 0..80u64 { clipboard_push(mut items, Clip { text: "item $i" }) }
     assert items.len() == MAX_CLIPBOARD && items[0u64].text == "item 79"
 }

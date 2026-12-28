@@ -168,7 +168,17 @@ test "copied pictures are pasted, narrowed to, deleted and handed over" {
     // Restore still works after a rest, also on a display to the left of the main one.
     s.windows.moved = [Moved { id: 77, before: Frame { x: -300, y: 25, w: 640, h: 400 }, after: Frame { x: 0, y: 25, w: 720, h: 875 } }, Moved { id: 78, before: Frame { w: 5, h: 6 }, after: Frame {} }]
     assert unpack(mut more, pack(s)) && more.windows.moved == s.windows.moved && more.fill_from == s.fill_from
+    // Its first picture already says what Return does.
+    s.can_paste = true
+    assert !more.can_paste && unpack(mut more, pack(s)) && more.can_paste
+    assert unpack(mut more, "5\t0\t0\t\t9\t2\t\né") && !more.can_paste
     assert unpack(mut more, "5\t0\t0\t\t9\t2\né") && more.windows.moved.len() == 0u64 && !unpack(mut more, "5\t0\t0\t\t9\t2\t1,2,3\né")
+    assert unpack(mut more, pack(s))
+    s.awake = 1700000000
+    assert unpack(mut more, pack(s)) && more.awake == 1700000000 && more.windows.moved == s.windows.moved
+    s.clip_passed = 77
+    assert more.clip_passed == 0 && unpack(mut more, pack(s)) && more.clip_passed == 77
+    assert unpack(mut more, "5\t0\t0\t\t9\t2\t\né") && more.awake == 0 && !unpack(mut more, "5\t0\t0\t\t9\t2\t\tx\né")
     assert unpack(mut more, pack(s))
     assert !unpack(mut more, "5\t0\t0\t\t9\t3\né") && !unpack(mut more, "5\t0\t0\t\t9\t1\né") && !unpack(mut more, "5\t0\t0\t\t9\t-1\né") && more.clipboard.len() == 2u64
     update(mut s, .OpenFilter)
@@ -188,6 +198,16 @@ test "one word is offered to the dictionary, and the web is searched where the u
     assert s.results.find_index(|r| r.title == "Search DuckDuckGo") is .Some(_)
     update(mut s, .SetQuery("two words"))
     assert s.results.find_index(|r| r.title == "Look Up in Dictionary") is .None
+    for q in ["define ad hoc", "Definition of  ad hoc", "meaning of ad hoc"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0].title == "Look Up in Dictionary" && s.results[1].title == "Search DuckDuckGo"
+        if s.results[0].action is .Open(link) { assert link == "dict://ad%20hoc" } else { assert false }
+    }
+    update(mut s, .SetQuery("Fernweh meaning"))
+    if s.results[0].action is .Open(link) { assert link == "dict://Fernweh" } else { assert false }
+    s.os = .Linux
+    update(mut s, .SetQuery("define ad hoc"))
+    assert s.results[0].title == "Search DuckDuckGo" && s.results.find_index(|r| r.title == "Look Up in Dictionary") is .None
 }
 
 test "every view has a button that opens it, clear of the search field" {
@@ -220,7 +240,17 @@ test "no screenshot found is not said for sure while some are unread" {
     s.look.slow = true
     assert empty_subtitle(s).contains("about a minute")
     s.look.unread = 0
-    assert empty_title(s) == "No results" && empty_subtitle(s).starts_with("Nothing here matches")
+    assert empty_title(s) == "No results" && empty_subtitle(s).starts_with("Nothing here matches") && field_hint(s).contains("their text")
+    // Without Tesseract only the name and the day are known, and it says so.
+    s.look.no_reader = true
+    assert empty_subtitle(s).starts_with("Install Tesseract") && field_hint(s) == "Find screenshots by name or day…" && found_settings_say(s, "Install Tesseract")
+    s.prefs.read_screenshots = false
+    assert empty_subtitle(s).starts_with("Nothing here matches") && field_hint(s) == "Find screenshots by name or day…"
+}
+
+priv fn found_settings_say(s: State, what: str) -> bool {
+    for g in page_groups(s, .Files) { for r in g.rows { if r.sub.contains(what) { return true } } }
+    false
 }
 
 priv fn shown(s: State) -> ui.Scene<Msg> {
@@ -252,6 +282,10 @@ test "a long folder leaves room for the file's name, which keeps its end" {
     let r = w.rect_of(list_id().index(at).child("title")) ?? ui.Rect.zero()
     assert title.starts_with("report about") && title.ends_with("on 12.pdf") && title.contains("…")
     assert note.w > 100.0 && note.w <= WORD_ROOM && r.x + r.w < note.x
+    // On the selected row it stands before what Return does.
+    s.sel = at
+    let chosen = text_at(shown(s), list_id().child("glide").child("light").child("word"))
+    assert chosen.starts_with("a folder with") && chosen.ends_with("  ·  Open")
 }
 
 test "a long path is cut before its last folder" {

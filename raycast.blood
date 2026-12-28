@@ -372,7 +372,7 @@ priv fn starts_safely(pieces: Vec<Piece>) -> bool {
     if pieces.len() == 0u64 { return true }
     match pieces[0u64] {
         .Plain(t) => t.contains(":") || t.contains("/")
-        .Fill(m) => m.word == "clipboard" || (m.word == "argument" && m.choices.len() == 0u64 && m.otherwise is .None)
+        .Fill(m) => m.word == "clipboard" || m.word == "selection" || (m.word == "argument" && m.choices.len() == 0u64 && m.otherwise is .None)
     }
 }
 
@@ -383,7 +383,7 @@ pub fn map_link(link: str) -> Mapped {
     if text.len() > MAX_LINK { return Mapped { bad: "Its link is too long" } }
     if text.starts_with("\\\\") || (text.len() > 2u64 && text.byte(1u64) == 58u8 && (text.byte(2u64) == 92u8 || text.byte(2u64) == 47u8)) { return Mapped { bad: "It is a Windows path" } }
     let low = std.text.ascii_lower_str(text)
-    for scheme in ["javascript:", "data:", "vbscript:"] { if low.starts_with(scheme) { return Mapped { bad: "macOS can’t open a “$scheme” link" } } }
+    for scheme in ["javascript:", "data:", "vbscript:"] { if low.starts_with(scheme) { return Mapped { bad: "${this_os().pick("macOS", "Your desktop")} can’t open a “$scheme” link" } } }
     let mark = unknown_mark(text)
     if mark.len() > 0u64 { return Mapped { bad: "It needs $mark, which Bloodcast can’t fill in" } }
     let out = ""
