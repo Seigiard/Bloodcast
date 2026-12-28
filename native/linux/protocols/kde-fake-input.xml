@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What KDE's compositor calls input that a program makes up, described anew for Bloodcast. The rows it never asks
+     for only keep the numbers of those after them. -->
+<protocol name="kde_fake_input">
+  <interface name="org_kde_kwin_fake_input" version="4">
+    <request name="authenticate">
+      <arg name="application" type="string"/>
+      <arg name="reason" type="string"/>
+    </request>
+    <request name="unused_motion"/>
+    <request name="unused_button"/>
+    <request name="unused_axis"/>
+    <request name="unused_touch_down" since="2"/>
+    <request name="unused_touch_motion" since="2"/>
+    <request name="unused_touch_up" since="2"/>
+    <request name="unused_touch_cancel" since="2"/>
+    <request name="unused_touch_frame" since="2"/>
+    <request name="unused_motion_absolute" since="3"/>
+    <request name="keyboard_key" since="4">
+      <arg name="key" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+  </interface>
+</protocol>

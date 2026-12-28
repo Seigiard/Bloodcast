@@ -389,7 +389,8 @@ fn apply_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native 
         s.bindings[i].refused = !took
     }
     let caps = s.os.shortcut(s.prefs.hotkey)
-    tell_refusal(mut s, if ok { "" } else { "${if kept { "Another app keeps" } else { s.os.pick("macOS refused", "Your desktop refused") }} $caps. Choose another shortcut in Settings" })
+    s.by_hand = !s.sandbox && Native.shortcut_by_hand() == 1u64
+    tell_refusal(mut s, if ok || s.by_hand { "" } else { "${if kept { "Another app keeps" } else { s.os.pick("macOS refused", "Your desktop refused") }} $caps. Choose another shortcut in Settings" })
 }
 
 /// Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be

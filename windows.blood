@@ -456,9 +456,10 @@ fn poll_windows(mut s: State, visible: bool) needs { Native } {
 }
 
 /// Linux only knows the word by which a program calls itself. Mostly that is the name of the file that starts it, or the
-/// end of that name, as in `org.gnome.Nautilus`.
+/// end of that name, as in `org.gnome.Nautilus`. Where the native side found that file, its path is there instead.
 priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>) {
-    let word = std.text.ascii_lower_str(w.path)
+    let called = std.text.ascii_lower_str(file_name(w.path))
+    let word = std.text.strip_suffix(called, ".desktop") ?? called
     if word.len() == 0u64 { return }
     let ending = ".$word"
     let known: Option<u64> = .None

@@ -31,6 +31,9 @@ made-up data: it opens and runs nothing, never goes online, and leaves your file
 alone. Don't type during the half minute it takes.
 The files ending in `-window.png` show the windows with their glass.
 
+On Linux, `.github/workflows/portable.yml` names what the build needs, and `./scripts/make-linux.sh` takes the place of
+`make-app.sh`. The self-check runs without windows there: put `BLOODCAST_HEADLESS=1` before it.
+
 New behaviour needs a test. Anything that ends a session or destroys data must ask first, with Cancel
 selected.
 

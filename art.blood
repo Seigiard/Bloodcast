@@ -121,6 +121,10 @@ pub fn wanted_art(s: State) -> Vec<ArtSpec> {
         if s.mode.is_grid() && s.art.lacks(art) { out.push(large_art(s.results[i])) }
         out.push(art)
     }
+    if previewing(s) && s.results.get_view(s.sel) is .Some(item) {
+        out.push(large_art(item))
+        out.push(peek_art(item))
+    }
     if s.mode.has_preview() && s.results.get_view(s.sel) is .Some(item) {
         if item.kind is .File { out.push(large_art(item)) }
         if item.kind is .File || (item.kind is .Clipboard && s.clipboard[item.source].image.id != 0u64) { out.push(look_art(s, item)) }
@@ -170,7 +174,8 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, scale: f
     }
     if h.art.len() > MAX_ART { h.drop_all_but(mut sh, wanted) }
     let thumbs: u64 = 0
-    for a in h.art { if a.spec.kind is .Thumb { thumbs += 1u64 } }
+    // One that fills the palette takes as much memory as several others.
+    for a in h.art { if a.spec.kind is .Thumb { thumbs += if a.spec.tall > LOOK_H { 8u64 } else { 1u64 } } }
     if thumbs > MAX_THUMBS { h.drop_thumbs_but(mut sh, wanted) }
     h.more = false
     let made: u64 = 0

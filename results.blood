@@ -214,13 +214,19 @@ priv fn add(mut out: Vec<ResultItem>, move item: ResultItem) {
     out.push(move item)
 }
 
-/// The better of an app's shown name and its file name.
+/// How far what an app is for stands behind what it is called.
+const WORDS_PENALTY: i64 = 300
+
+/// The best of an app's shown name, its file name and what it is for.
 priv fn app_score(f: Search, app: AppEntry) -> i64 {
     if f.q.len() == 0u64 { return 0 }
     let shown = if f.guess { guess_score(f.q, plain(app.name)) } else { score_plain(f.q, plain(app.name)) }
     if app.file.len() == 0u64 || shown >= 1000 { return shown }
     let file = if f.guess { guess_score(f.q, plain(app.file)) } else { score_plain(f.q, plain(app.file)) }
-    if file > shown { file } else { shown }
+    // Whatever is called that comes first. Only whole words and how they begin count here.
+    let what = if app.words.len() == 0u64 || f.guess || f.q.len() < 3u64 { -1i64 } else { text_score(f.q, plain(app.words)) }
+    let best = if file > shown { file } else { shown }
+    if what >= 700 && what - WORDS_PENALTY > best { what - WORDS_PENALTY } else { best }
 }
 
 priv fn add_apps(mut out: Vec<ResultItem>, s: State, f: Search) {

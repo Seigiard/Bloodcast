@@ -225,7 +225,7 @@ pub fn key_hints(s: State) -> Vec<(str, str)> {
         }
         out.push(("⌘K", "Actions"))
         if item.kind is .Clipboard { out.push(("⌘F", pin_label(s, item))) }
-        if item.kind is .File { out.push(("⌘Y", s.os.pick("Quick Look", "Preview"))) }
+        if item.kind is .File { out.push(("⌘Y", if previewing(s) { "Close Preview" } else { s.os.pick("Quick Look", "Preview") })) }
     }
     if s.mode is .All { out.push(("⇥", "Views")) }
     out
@@ -361,7 +361,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
     // The panel scrim over the native glass: dark, translucent, rounded by the window layer.
     // With native controls the scrim is a native layer too, below their glass.
-    let scrim = if s.native_glass { clear } else { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) }
+    // On Linux it is part of the glass, which `native/linux` draws under everything.
+    let linux = s.os is .Linux
+    let scrim = if s.native_glass || linux { clear } else { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) }
     let root_st = v.style(ui.Style { bg: .Some(scrim) })
     let field_st = v.style(ui.Style {
         bg: .Some(clear)
@@ -421,7 +423,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
     // Without native glass the controls fall back to Blood's own lit pill.
     // Control labels go on the overlay layer, above the native glass.
-    let glass_base = if s.native_glass { ui.Style { bg: .Some(clear), overlay: true, blocks_input: false } } else { ui.Style {
+    let glass_base = if s.native_glass { ui.Style { bg: .Some(clear), overlay: true, blocks_input: false } } else if linux { glass_style(GLASS_REGULAR, FLOAT_RADIUS, 0.0) } else { ui.Style {
         overlay: true
         blocks_input: false
         frost: 0.92
@@ -494,6 +496,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.on_key(ui.KeyIn.Escape, ui.Mods {}, .Hide)
                     v.on_key(ui.KeyIn.Tab, ui.Mods {}, .CycleMode(false))
                     v.on_key(ui.KeyIn.Tab, ui.Mods { shift: true }, .CycleMode(true))
+                    // Off a Mac the field would take this one for itself, to redo.
+                    if selected_file(s).len() > 0u64 { v.on_key(ui.KeyIn.Char { ch: 121u32 }, ui.Mods { cmd: true }, .Peek) }
                     // Deleting what is not there steps out of a view.
                     if is_inside(s) && s.query.len() == 0u64 { v.on_key(ui.KeyIn.Backspace, ui.Mods {}, .Back) }
                     // In lines of pictures the arrows go sideways too.
@@ -540,6 +544,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.text("empty_title", fit(mut v, empty_title(s), ui.Font.sized(17.0, ui.FACE_SEMIBOLD), WIN_W - 80.0), empty_title_st)
                     v.text("empty_sub", empty_subtitle(s), empty_sub_st)
                 }
+            } else if previewing(s) {
+                draw_peek(s, s.results[s.sel], mut v, ink, ink_title, ink_soft)
             } else {
                 let split = s.mode.has_preview()
                 let grid = s.mode.is_grid()

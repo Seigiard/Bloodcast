@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "icons.h"
 #include "gpu.h"
 
 // Whether `text` is one character that is ordinary text, and not a picture.

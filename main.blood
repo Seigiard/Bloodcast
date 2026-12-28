@@ -29,6 +29,7 @@ fn on_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 fn turn_ms(s: State, visible: bool) -> u64 {
     if s.summon || s.dirty || (visible && (s.scroll_push || s.art.more)) { return 0u64 }
     if visible && s.plugin_query.pending && !s.menu.open { return TURN_SOON_MS }
+    if s.pane.open && s.pane.art.more { return 0u64 }
     if visible || s.pane.open || (s.prefs.clipboard && !s.paused) { TURN_MS } else { TURN_IDLE_MS }
 }
 
@@ -399,6 +400,8 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
     let reads = true
     let styled = false
     let said = ""
+    // The settings window, where Bloodcast draws that itself.
+    let panes: Vec<SettingsWindow> = []
     let expired_at = state.now
     apply_hotkeys(mut state, mut p.sh)
     if pressed == HOTKEY_ID { state.summon = true } else if pressed > HOTKEY_ID {
@@ -406,6 +409,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         p.press(mut state)
     }
     if state.sandbox { check_first_shortcut(mut check, mut p, mut state) }
+    if state.by_hand && !quiet { tell_refusal(mut state, "This desktop lets no app have shortcuts. Settings says what to do") }
     if !quiet { p.show(mut state) }
     sync_menus(state)
     let used_at = std.sys.Clock.now()
@@ -485,11 +489,13 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             state.dirty = true
         }
         if state.pane.recording && !unregistered {
+            Native.form_record(1u64)
             // The present shortcuts must reach the window like any other key.
             drop_hotkeys(mut state, mut p.sh)
             unregistered = true
         } else if !state.pane.recording && (unregistered || state.pane.try_hotkey.len() > 0u64) {
             if !unregistered { drop_hotkeys(mut state, mut p.sh) }
+            Native.form_record(0u64)
             unregistered = false
             if state.pane.try_hotkey.len() > 0u64 { try_hotkey(mut state, mut p.sh) } else { apply_hotkeys(mut state, mut p.sh) }
         }
@@ -535,6 +541,12 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             stay(mut state)
             p.be_regular(true)
             open_pane(mut state)
+            if state.os is .Linux {
+                if panes.len() == 0u64 {
+                    if open_settings_window(mut state) is .Some(q) { panes.push(q) } else { state.pane.close = true }
+                }
+                for q in mut panes { q.sh.set_visible(true) }
+            }
         }
         if state.pane.want_paste {
             // Last, so that System Settings opens above our own window.
@@ -574,7 +586,8 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         let dirty = state.dirty
         state.dirty = false
         if p.visible { p.frame(mut state, dirty) }
-        if state.pane.open && dirty { Native.form_show(form(state)) }
+        for q in mut panes { q.frame(mut state, dirty) }
+        if state.pane.open && dirty && panes.len() == 0u64 { Native.form_show(form(state)) }
         if p.visible && !state.sandbox && wall_seconds() - state.scanned_at >= RESCAN_S {
             // After the first frame, so that opening never waits for the disk.
             state.scanned_at = wall_seconds()
@@ -589,10 +602,13 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         if p.lost_at > 0u64 && wait > TURN_LOSS_MS { wait = TURN_LOSS_MS }
         if headless { wait = headless_wait(check, wait) }
         if !p.listen(mut state, wait) { break }
+        for q in mut panes { if !q.listen(mut state) { state.pane.close = true } }
         if state.pane.open {
             let _ = poll_pane(mut state)
             poll_import(mut state)
             if state.pane.close {
+                for q in mut panes { q.sh.close() }
+                panes.clear()
                 close_pane(mut state)
                 // Without a window, give the keyboard back.
                 if !p.visible {

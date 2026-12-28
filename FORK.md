@@ -100,15 +100,17 @@ preserve the review series above. Follow the working implementation in these PRs
 
 ## Build and verification
 
-Run `make verify` for local checks without visible test windows. See
+On macOS, run `make verify` for local checks without visible test windows. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for compiler setup and native checks.
 Run `scripts/make-app.sh` for an ad hoc signed build in `dist/Bloodcast.app`.
-Local builds include arm64 and experimental x86_64 by default. Tagged releases currently ship arm64 only.
+The macOS build includes both arm64 and x86_64.
 The fork builds with `--release --opt s`. Compare identical compiler flags
 when attributing size changes to features.
 
-The Portable workflow runs Blood, benchmark comparison tests and four Ruby
-suites on Ubuntu ARM64 when a PR opens, reopens or receives commits.
+The Portable workflow runs on Ubuntu ARM64 and x86_64 when a PR opens,
+reopens or receives commits. Each job tests Blood, the benchmark comparison
+and four portable Ruby suites, packages the Linux app and runs its offscreen
+self-check. The Linux app uses built-in commands only. The plugin host requires macOS.
 Changing draft status leaves that run alone. Check runs the macOS matrix
 independently for ready code PRs, including the transition to ready.
 Returning a PR to draft cancels its macOS run. Both workflows run on pushes

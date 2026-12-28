@@ -1,0 +1,735 @@
+/// Liquid Glass where the system has none: Linux. `native/linux/glass.c` says how each kind of it looks, and the
+/// shaders beside it draw it. On a Mac the glass and the controls are the system's own, and nothing here is used.
+///
+/// The controls have the sizes, colors and movements of macOS. `Pane.touch` is all they remember: what the pointer
+/// holds, and the menu that is open. What is clicked or typed goes through `pane_event`, as it does on a Mac.
+namespace bloodcast
+
+/// What `ui.GlassRim.glow_spread` means to the renderer, as `GlassKind` in `native/linux/glass.h` has it.
+pub const GLASS_REGULAR: f32 = 0.0
+pub const GLASS_CLEAR: f32 = 1.0
+pub const GLASS_LENS: f32 = 2.0
+
+/// A piece of glass on top of everything drawn so far. `lit` is more light on all of it, as under a finger.
+pub fn glass_style(kind: f32, radius: f32, lit: f32) -> ui.Style {
+    ui.Style {
+        overlay: true
+        blocks_input: false
+        radius
+        corners: .Squircle
+        frost: 1.0
+        bg: .Some(ui.Color.clear())
+        glass: .Pill
+        glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: kind, glow: 0.0, prism: 0.0, sheen: lit, corner: 0.0, wash: 0.0 })
+    }
+}
+
+/// The colors of the settings window and of the controls in it.
+pub struct Tones {
+    pub light: bool
+    /// The color that the user chose for the desktop, and words on it.
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    /// The same on the rail of a slider, and for signs and words.
+    pub fill: ui.Color
+    pub lit: ui.Color
+    pub ink: ui.Color
+    pub ink_soft: ui.Color
+    pub ink_quiet: ui.Color
+    pub bad: ui.Color
+    pub page: ui.Color
+    pub card: ui.Color
+    pub line: ui.Color
+    /// The page that is shown, in the sidebar.
+    pub chosen: ui.Color
+    pub button: ui.Color
+    pub button_down: ui.Color
+    /// Under the knob of a switch that is off, and of a slider.
+    pub track: ui.Color
+    /// Under all parts of a segmented control, and under the chosen one.
+    pub parts: ui.Color
+    pub part: ui.Color
+    pub knob: ui.Color
+    pub field: ui.Color
+    pub field_line: ui.Color
+}
+
+/// macOS's own blue, where the desktop does not say.
+pub const ACCENT: u32 = 0x2D7CFCu32
+pub const ACCENT_LIGHT: u32 = 0x0076F6u32
+
+fn grey(n: u32) -> ui.Color { ui.Color.from_rgb(n * 0x010101u32, 1.0) }
+
+/// Whether the settings window is light: as the user chose, or else as the desktop is.
+pub fn pane_light(s: State) -> bool { if s.prefs.appearance == "auto" { s.pane.light } else { s.prefs.appearance == "light" } }
+
+pub fn tones(s: State) -> Tones {
+    let light = pane_light(s)
+    let more = s.more_contrast
+    let accent = if s.pane.accent > 0u32 { s.pane.accent } else if light { ACCENT_LIGHT } else { ACCENT }
+    // White words can't be read on yellow.
+    let bright = (accent >> 16u32 & 255u32) * 3u32 + (accent >> 8u32 & 255u32) * 6u32 + (accent & 255u32) > 1600u32
+    let (accent_ink, behind) = (ui.Color.from_rgb(accent, 1.0), s.pane.behind)
+    let both = Tones {
+        light
+        accent: if behind { grey(if light { 216u32 } else { 61u32 }) } else { accent_ink }
+        fill: if behind { grey(if light { 195u32 } else { 80u32 }) } else { accent_ink }
+        lit: if behind { grey(if light { 125u32 } else { 165u32 }) } else { accent_ink }
+        on_accent: if bright { grey(20u32) } else { grey(255u32) }
+        ink: grey(225u32)
+        ink_soft: grey(if more { 205u32 } else { 165u32 })
+        ink_quiet: grey(if more { 180u32 } else { 120u32 })
+        bad: ui.Color.from_rgb(0xFF6961u32, 1.0)
+        page: grey(30u32)
+        card: grey(38u32)
+        line: grey(if more { 140u32 } else { 62u32 })
+        chosen: grey(75u32)
+        button: grey(if more { 74u32 } else { 57u32 })
+        button_down: grey(80u32)
+        track: grey(if more { 90u32 } else { 58u32 })
+        parts: grey(52u32)
+        part: grey(82u32)
+        knob: grey(255u32)
+        field: grey(36u32)
+        field_line: grey(if more { 150u32 } else { 58u32 })
+    }
+    if !light { return both }
+    Tones {
+        ink: grey(38u32)
+        ink_soft: grey(if more { 70u32 } else { 125u32 })
+        ink_quiet: grey(if more { 90u32 } else { 160u32 })
+        bad: ui.Color.from_rgb(0xD70015u32, 1.0)
+        page: grey(255u32)
+        card: grey(248u32)
+        line: grey(if more { 120u32 } else { 226u32 })
+        chosen: grey(232u32)
+        button: grey(if more { 210u32 } else { 229u32 })
+        button_down: grey(206u32)
+        track: grey(if more { 165u32 } else { 217u32 })
+        parts: grey(234u32)
+        part: grey(207u32)
+        field: grey(255u32)
+        field_line: grey(if more { 120u32 } else { 226u32 })
+        ..both
+    }
+}
+
+/// What the pointer holds.
+pub struct Held {
+    /// The control, as in `pane_event`.
+    pub key: str = ""
+    /// Where its knob is, from 0 to 1.
+    pub at: f32 = 0.0
+    /// It was dragged, so letting go does not count as a click.
+    pub moved: bool = false
+}
+
+/// The open menu of a pop-up button.
+@derive(Eq)
+pub struct Popup {
+    pub key: str = ""
+    pub choices: Vec<(str, str)> = []
+    /// The choice that holds now, and the one that is lit. None does when it is one too many.
+    pub now: u64 = 0
+    pub sel: u64 = 0
+    /// How many choices stand above a line.
+    pub split: u64 = 0
+    /// The first row in sight.
+    pub first: u64 = 0
+    /// Where the button is, and how wide.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    /// The pointer went over the menu since it opened.
+    pub went: bool = false
+}
+
+pub struct Touch {
+    pub held: Held = Held {}
+    pub popup: Popup = Popup {}
+    /// The target whose alias is being typed, and what it is so far.
+    pub alias_of: str = ""
+    pub alias: str = ""
+}
+
+@derive(Eq)
+pub enum TouchMsg {
+    Hold { key: str, at: f32, moved: bool }
+    /// Open the menu of a pop-up button.
+    Unfold(Popup)
+    /// Light a row of the menu, another one, or the next that starts with a letter.
+    Point(u64)
+    Step(i64)
+    Jump(str)
+    /// Scroll the menu by some rows.
+    Roll(i64)
+    TypeAlias { target: str, text: str }
+}
+
+/// Scroll an open menu to its lit row.
+priv fn show_row(mut p: Popup) {
+    let n = popup_rows(p)
+    if p.sel >= p.choices.len() { return }
+    if p.sel < p.first { p.first = p.sel }
+    if p.sel >= p.first + n { p.first = p.sel + 1u64 - n }
+}
+
+/// Follow the pointer. Nothing of this is a change yet.
+pub fn touch(mut t: Touch, move msg: TouchMsg) {
+    match move msg {
+        .Hold { key, at, moved } => t.held = Held { key, at, moved },
+        .Unfold(p) => {
+            t.popup = p
+            show_row(mut t.popup)
+        }
+        .Point(i) => {
+            t.popup.sel = i
+            t.popup.went = true
+        }
+        .Step(by) => {
+            let n = t.popup.choices.len().to_i64()
+            // From no row at all, the way down leads to the first one.
+            let from = if t.popup.sel.to_i64() < n { t.popup.sel.to_i64() } else if by > 0 { -1 } else { n }
+            t.popup.sel = std.num.min<i64>(std.num.max<i64>(from + by, 0), n - 1).to_u64()
+            show_row(mut t.popup)
+        }
+        .Jump(letter) => {
+            let n = t.popup.choices.len()
+            let small = std.text.ascii_lower_str(letter)
+            for i in 1u64..n + 1u64 {
+                let at = (std.num.min<u64>(t.popup.sel, n - 1u64) + i) % n
+                if !std.text.ascii_lower_str(t.popup.choices[at].1).starts_with(small) { continue }
+                t.popup.sel = at
+                show_row(mut t.popup)
+                break
+            }
+        }
+        .Roll(by) => t.popup.first = std.num.min<i64>(std.num.max<i64>(t.popup.first.to_i64() + by, 0), (t.popup.choices.len() - popup_rows(t.popup)).to_i64()).to_u64(),
+        .TypeAlias { target, text } => {
+            t.alias_of = target
+            t.alias = text
+        }
+    }
+}
+
+pub const SWITCH_W: f32 = 44.0
+pub const SWITCH_H: f32 = 20.0
+const KNOB_W: f32 = 26.0
+const KNOB_H: f32 = 16.0
+pub const SLIDER_H: f32 = 24.0
+const SLIDER_KNOB: f32 = 20.0
+pub const BUTTON_H: f32 = 24.0
+/// How much larger a knob is while it is a drop of glass.
+const LENS_GROWS: f32 = 0.5
+const MENU_ROW: f32 = 24.0
+const MENU_EDGE: f32 = 5.0
+/// Where the words of a menu start; the check mark is before them.
+const MENU_TEXT_X: f32 = 25.0
+/// How wide a menu is that hangs below its button.
+const MENU_WIDE: f32 = 230.0
+
+fn control_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
+
+fn clamped(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// Nothing to see, but it takes clicks and is read aloud.
+fn unseen_face() -> ui.Style {
+    let clear = ui.Color.clear()
+    ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
+}
+
+/// A knob at `x`, `w` points wide, which turns into a drop of glass as `lens` goes from 0 to 1.
+priv fn knob(mut v: ui.View<Msg>, t: Tones, x: f32, y: f32, w: f32, lens: f32) {
+    v.col("rail", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: x, top: y } }) }) { mut v =>
+        v.decorative()
+        v.stack("knob", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: KNOB_H } }) { mut v =>
+            if lens < 0.99 {
+                let body = v.style(ui.Style { corners: .Capsule, bg: .Some(t.knob), opacity: 1.0 - lens, scale: 1.0 + LENS_GROWS * lens, shadow_blur: 3.0, shadow_dy: 0.5, shadow_alpha: 0.18 })
+                v.rect("body", ui.Box { w: .Fill, h: .Fill, style: body })
+            }
+            if lens > 0.01 {
+                v.rect("drop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { scale: 1.0 + LENS_GROWS * lens, opacity: lens, ..glass_style(GLASS_LENS, KNOB_H / 2.0, 0.0) }) })
+            }
+        }
+    }
+}
+
+/// A switch. Clicked, its knob travels; held, it is a drop of glass that can be dragged across.
+fn switch_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, on: bool) {
+    let held = s.pane.touch.held.key == key
+    let rest: f32 = if on { 1.0 } else { 0.0 }
+    let goal = if held && s.pane.touch.held.moved { s.pane.touch.held.at } else { rest }
+    v.stack(key, ui.Box { w: .Fixed { pt: SWITCH_W }, h: .Fixed { pt: SWITCH_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let at = v.spring("at", goal, ui.motion.MORPH)
+        let lens = v.spring("lens", if held { 1.0 } else { 0.0 }, ui.motion.SNAP)
+        let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.mix_srgb(t.track, t.accent, clamped(at))), focus_for: owner })
+        v.rect("track", ui.Box { w: .Fill, h: .Fill, style: track })
+        knob(mut v, t, 2.0 + clamped(at) * (SWITCH_W - 4.0 - KNOB_W), 2.0, KNOB_W, lens)
+        let clear = v.style(unseen_face())
+        let flipped = pane_event(s, key, if on { "0" } else { "1" }) ?? .StopRecording
+        v.button_box("action", label, .Fill, .Fill, clear, .Pane(flipped.clone()))
+        v.describe_switch(on)
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+            let to = clamped(rest + e.dx / (SWITCH_W - 4.0 - KNOB_W))
+            let moved = s.pane.touch.held.moved || e.dx > 3.0 || e.dx < -3.0
+            match e.kind {
+                .Start | .Move => .Some(.Pane(.Touch(.Hold { key: key.clone(), at: to, moved })))
+                .End => if !moved || (to > 0.5) != on { .Some(.Pane(flipped.clone())) } else { .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false }))) }
+                .Cancel => .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false })))
+            }
+        })
+    }
+}
+
+/// A slider over the whole numbers from 0 to 100. What it stands for follows while it is dragged, see `slid`.
+fn slider_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, value: i64, w: f32) {
+    let held = s.pane.touch.held.key == key
+    let goal = slid(s, key, value).to_f32() / 100.0
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SLIDER_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let at = clamped(v.spring("at", goal, ui.motion.LEAD))
+        let lens = v.spring("lens", if held { 1.0 } else { 0.0 }, ui.motion.SNAP)
+        let run = w - SLIDER_KNOB
+        v.row("rail_row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(t.track) })
+            v.row("rail", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 }, style: rail }) { mut v =>
+                let full = v.style(ui.Style { corners: .Capsule, bg: .Some(t.fill) })
+                v.rect("full", ui.Box { w: .Fixed { pt: at * run + SLIDER_KNOB / 2.0 }, h: .Fill, style: full })
+            }
+        }
+        // The ring of the keyboard focus goes around the knob, as it does on a Mac.
+        v.col("ring", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: at * run, top: (SLIDER_H - KNOB_H) / 2.0 } }) }) { mut v =>
+            let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.clear()), focus_for: owner })
+            v.rect("shape", ui.Box { w: .Fixed { pt: SLIDER_KNOB }, h: .Fixed { pt: KNOB_H }, style: shape })
+        }
+        knob(mut v, t, at * run, (SLIDER_H - KNOB_H) / 2.0, SLIDER_KNOB, lens)
+        v.button_box("action", label, .Fill, .Fill, v.style(unseen_face()), slide_to(s, key, value + 1))
+        v.describe_u64(0u8, value.to_u64())
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+            let x = clamped((e.x - e.rect.x - SLIDER_KNOB / 2.0) / run)
+            match e.kind {
+                .Start | .Move => .Some(.Pane(.Touch(.Hold { key: key.clone(), at: x, moved: true })))
+                .End => .Some(slide_to(s, key, std.f32.round(x * 100.0).to_i64()))
+                .Cancel => .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false })))
+            }
+        })
+        for k in [(ui.KeyIn.Left, -5i64), (ui.KeyIn.Down, -5), (ui.KeyIn.Right, 5), (ui.KeyIn.Up, 5), (ui.KeyIn.PageDown, -20), (ui.KeyIn.PageUp, 20), (ui.KeyIn.Home, -100), (ui.KeyIn.End, 100)] {
+            v.on_key(k.0, ui.Mods {}, slide_to(s, key, value + k.1))
+        }
+    }
+}
+
+priv fn slide_to(s: State, key: str, n: i64) -> Msg { .Pane(pane_event(s, key, "${if n < 0 { 0 } else if n > 100 { 100 } else { n }}") ?? .StopRecording) }
+
+/// What a slider says now: where it is held, or else `value`.
+pub fn slid(s: State, key: str, value: i64) -> i64 {
+    if s.pane.touch.held.key == key { std.f32.round(s.pane.touch.held.at * 100.0).to_i64() } else { value }
+}
+
+/// How a push button looks.
+@derive(Copy, Eq)
+pub enum Face {
+    Plain
+    /// It does what the shortcut that opens Bloodcast does: the one crimson thing.
+    Brand
+    /// It waits for something.
+    Accent
+    /// It destroys something.
+    Danger
+    /// There is nothing on it yet.
+    Empty
+}
+
+/// A push button as wide as its words need, or `w` points.
+fn push_control(mut v: ui.View<Msg>, t: Tones, key: str, label: str, face: Face, w: f32, move msg: Msg) {
+    let font = ui.Font.aligned(13.0, if face is .Brand | .Accent { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ui.TextAlign.Center)
+    let wide = if w > 0.0 { w } else { std.f32.ceil(v.measure_text(label, font)) + 24.0 }
+    let back = match face {
+        .Brand => ui.Color.from_rgb(INK_BRAND, 1.0)
+        .Accent => t.accent
+        _ => t.button
+    }
+    let ink = match face {
+        .Brand => grey(255u32)
+        .Accent => t.on_accent
+        .Danger => t.bad
+        .Empty => t.ink_soft
+        .Plain => t.ink
+    }
+    let down = if face is .Brand | .Accent { ui.Color.mix_srgb(back, grey(if t.light { 0u32 } else { 255u32 }), 0.18) } else { t.button_down }
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(down), color: .Some(ink), pad: ui.Insets.zero(), focus_for: v.scope_id().child("action") })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+    }
+}
+
+/// A button that shows one of several choices and opens a menu of them.
+fn popup_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, value: str, choices: Vec<(str, str)>, w: f32) {
+    let font = control_font()
+    let now = choices.find_index(|c| c.0 == value) ?? 0u64
+    let word = if now < choices.len() { choices[now].1.clone() } else { "" }
+    let wide = if w > 0.0 { w } else {
+        let most: f32 = 0.0
+        for c in choices { most = std.num.max<f32>(most, std.f32.ceil(v.measure_text(c.1, font))) }
+        most + 45.0
+    }
+    let open = s.pane.touch.popup.key == key
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let face = v.style(ui.Style { radius: 6.0, corners: .Squircle, bg: .Some(if open { t.button_down } else { t.button }), focus_for: owner })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 12.0, right: 8.0 }, style: face }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { font, color: .Some(t.ink) })
+            v.text("word", word, st)
+            v.space()
+            sign(mut v, "ways", .Ways, 11.0, t.ink, 1.4, false)
+        }
+        let clear = v.style(unseen_face())
+        v.button_box("action", "$label, $word", .Fill, .Fill, clear, .Miss)
+        let from = Popup { key: key.clone(), choices: choices.clone(), now, sel: now }
+        opens_menu(mut v, s, from)
+    }
+}
+
+/// A button that opens a menu of things to add. Those before `split` stand above a line.
+fn menu_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, choices: Vec<(str, str)>, split: u64) {
+    let font = ui.Font.aligned(13.0, ui.FACE_REGULAR, ui.TextAlign.Center)
+    let wide = std.f32.ceil(v.measure_text(label, font)) + 24.0
+    let back = if s.pane.touch.popup.key == key { t.button_down } else { t.button }
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(t.button_down), color: .Some(t.ink), pad: ui.Insets.zero(), focus_for: v.scope_id().child("action") })
+        v.button_box("action", label, .Fill, .Fill, st, .Miss)
+        let n = choices.len()
+        if n > 0u64 { opens_menu(mut v, s, Popup { key: key.clone(), choices: choices.clone(), now: n, sel: n, split }) }
+    }
+}
+
+/// Has the button just drawn open `p`. One press can open the menu and choose, as the button keeps the pointer.
+priv fn opens_menu(mut v: ui.View<Msg>, s: State, move p: Popup) {
+    let now = s.pane.touch.popup
+    let open = now.key == p.key
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Down { button, clicks: _ } => if button is .Left { .Send(unfold(p, e.rect)) } else { .Pass }
+            .Move => if open { point_popup(now, e.rect.x + e.x, e.rect.y + e.y) } else { .Pass }
+            .Up { button: _ } => if open && now.went { .Send(let_go(s, e.rect.x + e.x, e.rect.y + e.y)) } else { .Take }
+            .Key { key: k, repeat } => if !repeat && !open && (k is .Space | .Enter | .Down | .Up) { .Send(unfold(p, e.rect)) } else { .Pass }
+            .Text { text } => if open { .Send(.Pane(.Touch(.Jump(text.clone())))) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+priv fn unfold(p: Popup, at: ui.Rect) -> Msg {
+    let hangs = p.now >= p.choices.len()
+    .Pane(.Touch(.Unfold(Popup { x: if hangs { at.x + at.w - MENU_WIDE } else { at.x }, y: at.y, w: if hangs { MENU_WIDE } else { at.w }, ..p.clone() })))
+}
+
+/// How many rows of the menu are in sight.
+fn popup_rows(p: Popup) -> u64 { std.num.min<u64>(p.choices.len(), if p.now < p.choices.len() { 20u64 } else { 12u64 }) }
+
+/// The room above and below the rows. A menu that scrolls has arrows there.
+priv fn popup_edge(p: Popup) -> f32 { if popup_rows(p) < p.choices.len() { 18.0 } else { MENU_EDGE } }
+
+pub fn popup_height(p: Popup) -> f32 { popup_rows(p).to_f32() * MENU_ROW + 2.0 * popup_edge(p) }
+
+/// Where the open menu is: the choice that holds lies over the button, or else the menu hangs below it. All of it is
+/// in the window.
+pub fn popup_place(p: Popup, wide: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+    let holds = p.now < p.choices.len()
+    let x = if holds { p.x + 12.0 - MENU_TEXT_X } else { p.x }
+    let y = if holds { p.y - popup_edge(p) - (p.now.to_f32() - p.first.to_f32()) * MENU_ROW } else { p.y + BUTTON_H + 4.0 }
+    let most_x = win_w - wide - 8.0
+    let most_y = win_h - popup_height(p) - 8.0
+    (if x > most_x { most_x } else if x < 8.0 { 8.0 } else { x }, if y > most_y { most_y } else if y < 8.0 { 8.0 } else { y })
+}
+
+/// How wide the open menu is.
+fn popup_width(p: Popup) -> f32 { if p.now < p.choices.len() { p.w + MENU_TEXT_X - 12.0 } else { p.w } }
+
+/// The row of the open menu under a point of the window.
+pub fn popup_row(p: Popup, x: f32, y: f32) -> Option<u64> {
+    let wide = popup_width(p)
+    let (left, top) = popup_place(p, wide, SETTINGS_W, SETTINGS_H)
+    let down = y - top - popup_edge(p)
+    if x < left || x >= left + wide || down < 0.0 { return .None }
+    let i = (down / MENU_ROW).to_u64()
+    if i < popup_rows(p) { .Some(p.first + i) } else { .None }
+}
+
+priv fn point_popup(p: Popup, x: f32, y: f32) -> ui.Reply<Msg> {
+    match popup_row(p, x, y) {
+        .Some(i) => if i != p.sel || !p.went { .Send(.Pane(.Touch(.Point(i)))) } else { .Take }
+        .None => .Take
+    }
+}
+
+/// Take the lit row of the open menu.
+priv fn take_row(s: State) -> Msg {
+    let p = s.pane.touch.popup
+    if p.sel >= p.choices.len() { return .Pane(.StopRecording) }
+    .Pane(pane_event(s, p.key, p.choices[p.sel].0) ?? .StopRecording)
+}
+
+/// A press that opened the menu ends at a point of the window: on a row it chooses, beside the menu it only closes it.
+priv fn let_go(s: State, x: f32, y: f32) -> Msg { if popup_row(s.pane.touch.popup, x, y) is .Some(_) { take_row(s) } else { .Pane(.StopRecording) } }
+
+/// The open menu of a pop-up button, over everything else.
+fn popup_menu(mut v: ui.View<Msg>, s: State, t: Tones) {
+    let p = s.pane.touch.popup
+    if p.key.len() == 0u64 { return }
+    let wide = popup_width(p)
+    let (x, y) = popup_place(p, wide, SETTINGS_W, SETTINGS_H)
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Pane(.Touch(.Step(-1))))
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Pane(.Touch(.Step(1))))
+    let page = popup_rows(p).to_i64() - 1
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, .Pane(.Touch(.Step(-page))))
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, .Pane(.Touch(.Step(page))))
+    v.key(ui.KeyIn.Home, ui.Mods {}, .Pane(.Touch(.Step(-1000))))
+    v.key(ui.KeyIn.End, ui.Mods {}, .Pane(.Touch(.Step(1000))))
+    v.key(ui.KeyIn.Enter, ui.Mods {}, take_row(s))
+    v.key(ui.KeyIn.Space, ui.Mods {}, take_row(s))
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Pane(.StopRecording))
+    // A click anywhere else only closes it.
+    v.button_box("popup_away", "Close Menu", .Fill, .Fill, v.style(ui.Style { overlay: true, ..unseen_face() }), .Pane(.StopRecording))
+    v.col("popup_place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        let (n, edge) = (popup_rows(p), popup_edge(p))
+        let holds = p.now < p.choices.len()
+        let body = v.style(ui.Style { pad: ui.Insets.xy(MENU_EDGE, 0.0), fade_exit: true, ..glass_style(GLASS_REGULAR, 13.0, 0.0) })
+        v.col("popup", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: popup_height(p) }, gap: 0.0, style: body }) { mut v =>
+            menu_end(mut v, t, "above", edge, .Up, p.first > 0u64, -(n.to_i64() - 1))
+            for i in p.first..p.first + n {
+                let on = i == p.sel
+                let ink = if on { t.on_accent } else { t.ink }
+                let row = v.style(ui.Style { overlay: true, blocks_input: false, radius: 8.0, corners: .Squircle, bg: .Some(if on { t.accent } else { ui.Color.clear() }) })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW }, align: .Center, pad: ui.Insets { left: 6.0 }, style: row }) { mut v =>
+                    v.on_click(.Pane(pane_event(s, p.key, p.choices[i].0) ?? .StopRecording))
+                    if i == p.now { v.describe(ui.SELECTED, "") }
+                    if holds {
+                        if i == p.now { sign(mut v, "check", .Check, 11.0, ink, 1.6, true) } else { v.spacer("check", .Fixed { pt: 11.0 }, .Fixed { pt: 11.0 }) }
+                        v.spacer("gap", .Fixed { pt: MENU_TEXT_X - MENU_EDGE - 17.0 }, .Fixed { pt: 1.0 })
+                    }
+                    let st = v.style(ui.Style { font: control_font(), color: .Some(ink), overlay: true })
+                    v.text("word", fit(mut v, p.choices[i].1, control_font(), wide - 2.0 * MENU_EDGE - 14.0), st)
+                }
+                if i + 1u64 == p.split && i + 1u64 < p.first + n { menu_line(mut v, t) }
+            }
+            menu_end(mut v, t, "below", edge, .Down, p.first + n < p.choices.len(), n.to_i64() - 1)
+        }
+        v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+            match e.kind {
+                .Move => point_popup(p, e.rect.x + e.x, e.rect.y + e.y)
+                .Wheel { dx: _, dy, precise: _ } => .Send(.Pane(.Touch(.Roll(if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { 0 }))))
+                _ => .Pass
+            }
+        })
+    }
+}
+
+/// The room at one end of a menu. When there is more that way, an arrow says so, and a click on it goes there.
+priv fn menu_end(mut v: ui.View<Msg>, t: Tones, key: str, h: f32, what: Sign, more: bool, by: i64) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        if !more { return }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            sign(mut v, "arrow", what, 11.0, t.ink_soft, 1.6, true)
+        }
+        v.button_box("action", if by < 0 { "Scroll Up" } else { "Scroll Down" }, .Fill, .Fill, v.style(ui.Style { overlay: true, ..unseen_face() }), .Pane(.Touch(.Roll(by))))
+    }
+}
+
+/// A line between two rows of a menu. It takes no room, so that all rows are as far apart.
+priv fn menu_line(mut v: ui.View<Msg>, t: Tones) {
+    let ink = if t.light { ui.Color.srgb(0u8, 0u8, 0u8, 0.12) } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.14) }
+    v.stack("split", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink), overlay: true, blocks_input: false }) })
+    }
+}
+
+/// Some choices side by side, of which one holds. Its light glides to the one that is clicked, and is a drop of glass
+/// while it is held.
+fn parts_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, value: str, choices: Vec<(str, str)>) {
+    let font = ui.Font.aligned(13.0, ui.FACE_REGULAR, ui.TextAlign.Center)
+    let most: f32 = 0.0
+    for c in choices { most = std.num.max<f32>(most, std.f32.ceil(v.measure_text(c.1, font))) }
+    let each = most + 24.0
+    let n = choices.len()
+    let now = choices.find_index(|c| c.0 == value) ?? 0u64
+    let held = s.pane.touch.held.key == key
+    let goal = if held { s.pane.touch.held.at } else { now.to_f32() }
+    let back = v.style(ui.Style { radius: 7.0, corners: .Squircle, bg: .Some(t.parts) })
+    v.stack(key, ui.Box { w: .Fixed { pt: each * n.to_f32() }, h: .Fixed { pt: BUTTON_H }, style: back }) { mut v =>
+        let at = v.spring("at", goal, ui.motion.SETTLE)
+        let lens = v.spring("lens", if held { 1.0 } else { 0.0 }, ui.motion.SNAP)
+        v.row("light", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: at * each } }) }) { mut v =>
+            v.decorative()
+            v.stack("part", ui.Box { w: .Fixed { pt: each }, h: .Fill }) { mut v =>
+                let body = v.style(ui.Style { radius: 7.0, corners: .Squircle, bg: .Some(t.part), opacity: 1.0 - lens })
+                v.rect("body", ui.Box { w: .Fill, h: .Fill, style: body })
+                if lens > 0.01 {
+                    v.rect("drop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: lens, scale: 1.0 + 0.12 * lens, ..glass_style(GLASS_LENS, 10.0, 0.0) }) })
+                }
+            }
+        }
+        v.row("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..n {
+                v.stack_ix(i, ui.Box { w: .Fixed { pt: each }, h: .Fill }) { mut v =>
+                    // Nothing divides the chosen part from those beside it.
+                    if i > 0u64 && i != now && i != now + 1u64 {
+                        v.row("between", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                            let line = v.style(ui.Style { bg: .Some(t.part) })
+                            v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: line })
+                        }
+                    }
+                    let owner = v.scope_id().child("action")
+                    let st = v.style(ui.Style { font, radius: 7.0, corners: .Squircle, focus_for: owner, ..unseen_face() })
+                    let word = ui.Style { color: .Some(t.ink), ..v.lookup_style(st) }
+                    let lit = v.style(word)
+                    let msg = pane_event(s, key, choices[i].0) ?? .StopRecording
+                    v.button_box("action", choices[i].1, .Fill, .Fill, lit, .Pane(msg.clone()))
+                    if i == now { v.describe(ui.SELECTED, "") }
+                    v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+                        let x = (e.x - e.rect.x) / each + i.to_f32() - 0.5
+                        let far = (n - 1u64).to_f32()
+                        let to = if x < 0.0 { 0.0 } else if x > far { far } else { x }
+                        match e.kind {
+                            .Start => if i == now { .Some(.Pane(.Touch(.Hold { key: key.clone(), at: now.to_f32(), moved: false }))) } else { .None }
+                            .Move => if held { .Some(.Pane(.Touch(.Hold { key: key.clone(), at: to, moved: true }))) } else { .None }
+                            .End => .Some(.Pane(if held && s.pane.touch.held.moved { pane_event(s, key, choices[std.f32.round(to).to_u64()].0) ?? .StopRecording } else { msg.clone() }))
+                            .Cancel => .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false })))
+                        }
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// A place to type in. With `lens` it is a search field: a capsule with a lens, and a cross once something is in it.
+fn field_control(mut v: ui.View<Msg>, t: Tones, key: str, hint: str, value: str, w: f32, lens: bool, back: ui.Color, line: ui.Color, send: |move str| -> Msg) {
+    let radius: f32 = if lens { BUTTON_H / 2.0 } else { 6.0 }
+    let owner = v.scope_id().child(key).child("field")
+    let st = v.style(ui.Style { radius, corners: .Squircle, bg: .Some(back), border: .Some(line), border_w: 1.0, focus_for: owner })
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: BUTTON_H }, align: .Center, gap: 5.0, pad: ui.Insets { left: 7.0, right: 6.0 }, style: st }) { mut v =>
+        if lens { sign(mut v, "lens", .Lens, 13.0, t.ink_soft, 1.3, false) }
+        let clear = ui.Color.clear()
+        let font = control_font()
+        let words = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), color: .Some(if value.len() == 0u64 { t.ink_soft } else { t.ink }), caret_ink: .Some(t.lit), font })
+        v.field("field", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 18.0 }, font: .Some(font), style: words }, |move text| send(move text))
+        if lens && value.len() > 0u64 {
+            v.stack("clear", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) { mut v =>
+                let round = v.style(ui.Style { corners: .Circle, bg: .Some(t.ink_soft) })
+                v.rect("round", ui.Box { w: .Fill, h: .Fill, style: round })
+                sign(mut v, "cross", .Cross, 14.0, back.with_alpha(1.0), 1.3, false)
+                v.button_box("action", "Clear", .Fill, .Fill, v.style(unseen_face()), send(""))
+            }
+        }
+    }
+}
+
+/// Small drawings, made of lines so that they are sharp at every size and take any color.
+@derive(Copy, Eq)
+pub enum Sign {
+    /// Up and down, at the end of a pop-up button.
+    Ways
+    Check
+    Cross
+    Back
+    Forward
+    Up
+    Down
+    Lens
+    Gear
+    Board
+    Folder
+    Keys
+    Info
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// A path through `at`, given as x and y in turn on a grid of 16.
+priv fn path(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, at: [f32]) {
+    let i: u64 = 0
+    while i + 3u64 < at.len() {
+        c.line(pt(at[i] * k, at[i + 1u64] * k), pt(at[i + 2u64] * k, at[i + 3u64] * k), st)
+        i += 2u64
+    }
+}
+
+/// A rectangle with round corners on the same grid.
+priv fn round_box(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let q = std.f32.PI / 2.0
+    path(mut c, k, st, [x + r, y, x + w - r, y])
+    path(mut c, k, st, [x + r, y + h, x + w - r, y + h])
+    path(mut c, k, st, [x, y + r, x, y + h - r])
+    path(mut c, k, st, [x + w, y + r, x + w, y + h - r])
+    c.arc(pt((x + r) * k, (y + r) * k), r * k, 2.0 * q, 3.0 * q, st)
+    c.arc(pt((x + w - r) * k, (y + r) * k), r * k, 3.0 * q, 4.0 * q, st)
+    c.arc(pt((x + w - r) * k, (y + h - r) * k), r * k, 0.0, q, st)
+    c.arc(pt((x + r) * k, (y + h - r) * k), r * k, q, 2.0 * q, st)
+}
+
+/// `what` in a square of `size` points, in lines `wide` points wide. `over` puts it on glass.
+fn sign(mut v: ui.View<Msg>, key: str, what: Sign, size: f32, ink: ui.Color, wide: f32, over: bool) {
+    v.canvas_static_styled(key, ui.Size { w: size, h: size }, v.style(ui.Style { overlay: over, blocks_input: false }), |mut c| {
+        let line = ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND }
+        let k = size / 16.0
+        let turn = 2.0 * std.f32.PI
+        match what {
+            .Ways => {
+                path(mut c, k, line, [4.0, 6.0, 8.0, 2.0, 12.0, 6.0])
+                path(mut c, k, line, [4.0, 10.0, 8.0, 14.0, 12.0, 10.0])
+            }
+            .Check => path(mut c, k, line, [2.5, 9.0, 6.5, 13.0, 13.5, 3.0])
+            .Cross => {
+                path(mut c, k, line, [5.0, 5.0, 11.0, 11.0])
+                path(mut c, k, line, [11.0, 5.0, 5.0, 11.0])
+            }
+            .Back => path(mut c, k, line, [10.5, 2.0, 4.5, 8.0, 10.5, 14.0])
+            .Forward => path(mut c, k, line, [5.5, 2.0, 11.5, 8.0, 5.5, 14.0])
+            .Up => path(mut c, k, line, [2.0, 10.5, 8.0, 5.0, 14.0, 10.5])
+            .Down => path(mut c, k, line, [2.0, 5.5, 8.0, 11.0, 14.0, 5.5])
+            .Lens => {
+                c.arc(pt(6.6 * k, 6.6 * k), 4.9 * k, 0.0, turn, line)
+                path(mut c, k, line, [10.2, 10.2, 14.4, 14.4])
+            }
+            .Gear => {
+                c.arc(pt(8.0 * k, 8.0 * k), 5.2 * k, 0.0, turn, line)
+                c.arc(pt(8.0 * k, 8.0 * k), 2.1 * k, 0.0, turn, line)
+                for i in 0..8u64 {
+                    let a = turn * (i.to_f32() + 0.5) / 8.0
+                    let (x, y) = (std.f32.cos(a), std.f32.sin(a))
+                    path(mut c, k, line, [8.0 + 5.4 * x, 8.0 + 5.4 * y, 8.0 + 6.9 * x, 8.0 + 6.9 * y])
+                }
+            }
+            .Board => {
+                round_box(mut c, k, line, 2.8, 2.8, 10.4, 12.0, 2.2)
+                round_box(mut c, k, line, 5.6, 1.2, 4.8, 3.2, 1.2)
+            }
+            .Folder => {
+                path(mut c, k, line, [1.4, 11.6, 1.4, 4.2])
+                c.arc(pt(3.0 * k, 4.2 * k), 1.6 * k, turn / 2.0, turn * 0.75, line)
+                path(mut c, k, line, [3.0, 2.6, 5.8, 2.6, 7.4, 4.4, 13.0, 4.4])
+                c.arc(pt(13.0 * k, 6.0 * k), 1.6 * k, turn * 0.75, turn, line)
+                path(mut c, k, line, [14.6, 6.0, 14.6, 11.6])
+                c.arc(pt(13.0 * k, 11.6 * k), 1.6 * k, 0.0, turn / 4.0, line)
+                path(mut c, k, line, [13.0, 13.2, 3.0, 13.2])
+                c.arc(pt(3.0 * k, 11.6 * k), 1.6 * k, turn / 4.0, turn / 2.0, line)
+                path(mut c, k, line, [1.4, 6.6, 14.6, 6.6])
+            }
+            .Keys => {
+                round_box(mut c, k, line, 1.2, 3.4, 13.6, 9.2, 2.0)
+                for x in [4.2f32, 6.7, 9.2, 11.7] { path(mut c, k, line, [x, 6.4, x + 0.1, 6.4]) }
+                path(mut c, k, line, [4.6, 9.6, 11.4, 9.6])
+            }
+            .Info => {
+                c.arc(pt(8.0 * k, 8.0 * k), 6.6 * k, 0.0, turn, line)
+                path(mut c, k, line, [8.0, 7.4, 8.0, 11.2])
+                path(mut c, k, line, [8.0, 4.9, 8.05, 4.9])
+            }
+        }
+    })
+}

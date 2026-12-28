@@ -5,6 +5,9 @@ namespace bloodcast
 
 priv const BINDINGS_FILE: str = "bindings.tsv"
 priv const BINDINGS_HEAD: str = "# Bloodcast aliases and shortcuts, one per line: target<TAB>alias<TAB>shortcut\n# Change them in Settings, Shortcuts, or here and then press Cmd+R.\n"
+
+/// What a new file of them starts with.
+fn bindings_head(os: Os) -> str { os.pick(BINDINGS_HEAD, BINDINGS_HEAD.replace("Cmd+R", "Ctrl+R")) }
 /// Blood's window has room for 32 shortcuts, and one of them opens Bloodcast.
 pub const MAX_SHORTCUTS: u64 = 31
 priv const MAX_ALIAS: u64 = 40
@@ -185,7 +188,7 @@ pub fn load_bindings(s: State, mut problems: Vec<str>) -> Vec<Binding> needs { s
 pub fn save_bindings(edits: Vec<BindingEdit>) -> bool needs { std.sys.Fs, std.sys.Env } {
     let text = match load_exact(BINDINGS_FILE) {
         .Ready(t) => t.clone()
-        .Missing => BINDINGS_HEAD.clone()
+        .Missing => bindings_head(this_os())
         .Unreadable => return false
     }
     let home = home_dir()

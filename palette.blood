@@ -270,6 +270,8 @@ pub struct State {
     pub notice: str = ""
     /// What was said last about the shortcut that opens Bloodcast not working, or `""` when it works.
     pub refusal: str = ""
+    /// The desktop lets no app have shortcuts.
+    pub by_hand: bool = false
     /// Said on screen without the palette, once the action worked.
     pub tell: str = ""
     /// Said about something that ended in the background, wherever the user is by then.
@@ -432,7 +434,7 @@ pub fn load_all(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     s.own_dir = config_dir()
     s.apps = scan_apps(s.os)
     s.system = builtin_system(s.os, if s.os is .Linux { this_desk() } else { Desk {} })
-    s.settings = settings_panes(s.os)
+    s.settings = scan_panes(s.os)
     read_palette_files(mut s)
     let unread: Vec<str> = []
     s.habits = load_habits(mut unread)
@@ -762,6 +764,7 @@ pub fn point_at(mut s: State, x: f32, y: f32, row: Option<u64>) {
 /// The result whose row is at (`x`, `y`) in the window. The strip with the footer's controls holds none, or
 /// missing a button would open what shows through beside it.
 pub fn row_at(s: State, x: f32, y: f32) -> Option<u64> {
+    if previewing(s) { return .None }
     let grid = s.mode.is_grid()
     let g = s.mode.grid()
     let width = if s.mode.has_preview() { NARROW_W } else { WIN_W }

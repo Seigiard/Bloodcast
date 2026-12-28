@@ -1,4 +1,4 @@
-/// The settings window as macOS sees it: opening it, showing what changed, and hearing what the user did.
+/// The settings window as both systems see it: opening it, showing what changed, and hearing what the user did.
 namespace bloodcast
 
 /// Look up what the window shows but Bloodcast does not decide.
@@ -6,6 +6,7 @@ fn refresh_pane(mut s: State) needs { Native } {
     if !s.sandbox { s.pane.rights = Native.paste_rights() }
     s.pane.login = Native.login_item()
     s.pane.denied = Native.clipboard_denied() == 1u64
+    s.pane.no_tray = s.os is .Linux && s.prefs.menu_bar && Native.menu_icon(if s.paused { 2u64 } else { 1u64 }) == 0u64
     s.dirty = true
 }
 
@@ -29,7 +30,7 @@ fn open_pane(mut s: State) needs { Native } {
         settle_bindings(mut s)
     }
     refresh_pane(mut s)
-    Native.form_open(form(s))
+    if !(s.os is .Linux) { Native.form_open(form(s)) }
 }
 
 /// Do what the user did in the window. Returns whether there was anything.
@@ -44,6 +45,9 @@ fn poll_pane(mut s: State) -> bool needs { Native } {
         if parts[0] == "look" {
             // The user may come back from System Settings.
             refresh_pane(mut s)
+        } else if parts[0] == "no_chooser" {
+            pane_note(mut s, "Nothing here can show a file chooser. Install zenity or kdialog", true)
+            s.dirty = true
         } else if pane_event(s, parts[0], value) is .Some(msg) {
             // A recording that ended already has nothing to stop, and must not clear what was said about it.
             if (msg is .StopRecording | .LostKeyboard) && !s.pane.recording { continue }

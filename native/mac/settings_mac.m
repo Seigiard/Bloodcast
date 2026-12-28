@@ -1048,6 +1048,11 @@ void bloodcast_form_choose_export(void) {
     }];
 }
 
+// The settings window above is AppKit's own, so these do nothing here: the drawn one of Linux asks them.
+void bloodcast_form_record(uint64_t on) {}
+uint64_t bloodcast_desktop_colors(void) { return 0; }
+void bloodcast_drag_window(void) {}
+
 // For the self-check. Clicks the control that `form` named, as "switch:switch:files" or "push:clear", or a row
 // of the sidebar as "side:2". Returns 0 when there is none.
 uint64_t bloodcast_form_press(const uint8_t *name, size_t len) {

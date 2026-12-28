@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodcast
+GenericName=Launcher
+Comment=Open apps, find files and paste what you copied, from the keyboard
+Exec=bloodcast
+Icon=bloodcast
+Categories=Utility;
+Keywords=launcher;search;clipboard;snippets;emoji;calculator;
+StartupNotify=false
+Actions=settings;quit;
+# KWin only gives the picture behind the glass, and pastes, to a program that says so here.
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input
+
+[Desktop Action settings]
+Name=Settings
+Exec=bloodcast settings
+
+[Desktop Action quit]
+Name=Quit
+Exec=bloodcast quit

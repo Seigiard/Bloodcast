@@ -14,7 +14,8 @@ pub fn default_settings(os: Os) -> str {
     if !(os is .Linux) { return SETTINGS.clone() }
     let out = SETTINGS.replace("Cmd+", "Ctrl+").replace("of cmd, option, ctrl", "of super, alt, ctrl").replace("option+space", "alt+space")
     out = out.replace(default_skip(.Mac), default_skip(.Linux)).replace("or mac.", "or mac, which is this whole computer.")
-    out.replace("on this Mac", "on this computer").replace("in the menu bar", "in the system tray")
+    out = out.replace("on this Mac", "on this computer").replace("in the menu bar", "in the system tray")
+    "$out#\n# How much of the desktop shows through the glass, from 0 to 100, and whether the settings window is\n# auto, light or dark.\nglass = 25\nappearance = auto\n"
 }
 
 /// Ten years, which is as good as forever and keeps the arithmetic safe.
@@ -42,6 +43,10 @@ pub struct Prefs {
     pub web: str = "google"
     /// The number of a tone in `TONES`.
     pub skin_tone: u64 = 0
+    /// On Linux, where the desktop has no such setting: how much shows through the glass, up to 100, and whether the
+    /// settings window is light or dark.
+    pub glass: i64 = 25
+    pub appearance: str = "auto"
 }
 
 /// Names separated by commas.
@@ -62,6 +67,8 @@ pub const ENGINES: [(str, str, str); 5] = [
     ("ecosia", "Ecosia", "https://www.ecosia.org/search?q=")
     ("kagi", "Kagi", "https://kagi.com/search?q=")
 ]
+
+pub const APPEARANCES: [(str, str); 3] = [("auto", "Automatic"), ("light", "Light"), ("dark", "Dark")]
 
 /// The places files are looked for in.
 pub fn places(os: Os) -> Vec<(str, str)> {
@@ -382,6 +389,15 @@ pub fn parse_prefs(text: str, mut problems: Vec<str>) -> Prefs {
     let web = std.text.ascii_lower_str(setting(text, "web"))
     if web.len() > 0u64 {
         if ENGINES.find_index(|x| x.0 == web) is .Some(_) { p.web = web } else { problems.push("settings.txt: web should be google, duckduckgo, bing, ecosia or kagi") }
+    }
+    let glass = setting(text, "glass")
+    if glass.len() > 0u64 {
+        let n = std.num.parse_i64(glass) ?? -1
+        if n >= 0 && n <= 100 { p.glass = n } else { problems.push("settings.txt: glass should be a whole number from 0 to 100") }
+    }
+    let appearance = std.text.ascii_lower_str(setting(text, "appearance"))
+    if appearance.len() > 0u64 {
+        if APPEARANCES.find_index(|x| x.0 == appearance) is .Some(_) { p.appearance = appearance } else { problems.push("settings.txt: appearance should be auto, light or dark") }
     }
     p
 }

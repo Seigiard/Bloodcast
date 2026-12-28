@@ -195,4 +195,24 @@ static bool act(uint64_t id, enum act what) {
     return ok;
 }
 
+// The app and the title of the window in use, each to be freed. False when that is ours, or when there is none.
+bool bloodcast_kwin_front(char **app, char **title) {
+    char script[300];
+    snprintf(script, sizeof script, "const w = six ? workspace.activeWindow : workspace.activeClient;\nsay(w && w.pid !== %d && (w.normalWindow || w.dialog) ? line(w.desktopFileName || w.resourceClass) + '\\t' + line(w.caption) : '');\n", (int)getpid());
+    char *told = run(script), *tab = told ? strchr(told, '\t') : NULL;
+    if (tab) {
+        *tab = 0;
+        *app = strdup(told);
+        *title = strdup(tab + 1);
+    }
+    free(told);
+    return tab;
+}
+
+void bloodcast_kwin_raise_own(void) {
+    char script[200];
+    snprintf(script, sizeof script, "const w = all.find(w => w.pid === %d && w.normalWindow);\nif (w) { if (six) workspace.activeWindow = w; else workspace.activeClient = w; }\nsay('');\n", (int)getpid());
+    free(run(script));
+}
+
 const struct desktop bloodcast_on_kwin = {1 | 2 | 8 | 16 | 32, look, move, act};

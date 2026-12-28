@@ -95,7 +95,7 @@ void bloodcast_windows_ask(void) {
     struct box rooms[MAX_ROOMS];
     size_t n = 0;
     look(rooms, &n);
-    size_t cap = g_count * (sizeof(struct window) + 32) + 2, len = 0;
+    size_t cap = g_count * (sizeof(struct window) + 32 + 4096) + 2, len = 0;
     free(g_listed);
     g_listed = malloc(cap);
     if (!g_listed) return;
@@ -106,8 +106,8 @@ void bloodcast_windows_ask(void) {
         if (place_of(w) != place) continue;
         for (char *c = w->title; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
         for (char *c = w->app; *c; c++) if ((unsigned char)*c < 32) *c = ' ';
-        // Its app goes where the Mac has a path. The shared code finds the app by it.
-        len += (size_t)snprintf(g_listed + len, cap - len, "%llu\t%d\t%s\t%s\t%s\n", (unsigned long long)w->id, w->small, w->app, w->app, w->title);
+        // Without a desktop file, the shared code looks for the app by what the window calls itself.
+        len += (size_t)snprintf(g_listed + len, cap - len, "%llu\t%d\t%s\t%s\t%s\n", (unsigned long long)w->id, w->small, bloodcast_app_of(w->app) ?: w->app, w->app, w->title);
     }
     g_listed[len] = 0;
     forget();
