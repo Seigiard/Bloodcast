@@ -1,5 +1,6 @@
 // The text in screenshots, which Tesseract reads when it is installed. Without it they are found by name and day.
 #include "files.h"
+#include "clipboard.h"
 #include "desktop.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -7,6 +8,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -151,16 +153,14 @@ static char *said_by(char *const *argv, unsigned since) {
     return NULL;
 }
 
-// The user's languages among those that Tesseract knows here, as "deu+eng". NULL when it is not installed.
-static char *languages(unsigned since) {
+// The user's languages as Tesseract calls them, such as "deu+eng", but only those on `list`, one per line, if there is one.
+static char *spoken(const char *list) {
     static const char names[][8] = {
         "afafr", "amamh", "arara", "azaze", "bebel", "bgbul", "bnben", "bsbos", "cacat", "csces", "cycym", "dadan", "dedeu", "elell", "eneng", "eoepo", "esspa", "etest", "eueus", "fafas",
         "fifin", "frfra", "gagle", "glglg", "guguj", "heheb", "hihin", "hrhrv", "huhun", "hyhye", "idind", "isisl", "itita", "jajpn", "kakat", "kkkaz", "kmkhm", "knkan", "kokor", "kykir",
         "lolao", "ltlit", "lvlav", "mkmkd", "mlmal", "mnmon", "mrmar", "msmsa", "mymya", "nbnor", "nenep", "nlnld", "nnnor", "nonor", "papan", "plpol", "ptpor", "roron", "rurus", "sisin",
         "skslk", "slslv", "sqsqi", "srsrp", "svswe", "swswa", "tatam", "tetel", "ththa", "trtur", "ukukr", "ururd", "uzuzb", "vivie",
     };
-    char *list = said_by((char *[]){ "tesseract", "--list-langs", NULL }, since);
-    if (!list) return NULL;
     Text all = {};
     char *said = bloodcast_format("%s:%s:%s:%s:en", getenv("LANGUAGE") ?: "", getenv("LC_ALL") ?: "", getenv("LC_MESSAGES") ?: "", getenv("LANG") ?: ""), *rest = said;
     int count = 0;
@@ -170,14 +170,21 @@ static char *languages(unsigned since) {
         for (size_t i = 0; i < sizeof names / sizeof *names && !code && strlen(one) >= 2; i++) if (!strncmp(one, names[i], 2) && !(one[2] >= 'a' && one[2] <= 'z')) code = names[i] + 2;
         if (!code) continue;
         char *line = bloodcast_format("\n%s\n", code);
-        if (strstr(list, line) && !(all.data && strstr(all.data, code))) {
+        if ((!list || strstr(list, line)) && !(all.data && strstr(all.data, code))) {
             if (count++) bloodcast_add(&all, "+");
             bloodcast_add(&all, code);
         }
         free(line);
     }
-    free(said), free(list);
+    free(said);
     return all.data;
+}
+
+// The same among those that are installed. NULL when Tesseract is not.
+static char *languages(unsigned since) {
+    char *list = said_by((char *[]){ "tesseract", "--list-langs", NULL }, since), *out = list ? spoken(list) : NULL;
+    free(list);
+    return out;
 }
 
 typedef struct { char **paths; unsigned since; } Task;
@@ -247,6 +254,37 @@ void bloodcast_read_texts(char **paths) {
     }
     for (char **path = paths; *path; path++) free(*path);
     free(paths), free(task);
+}
+
+// Reads the text in the picture at `path`, or with none in the copied picture `id`, for `bloodcast_run_read`. Returns the
+// number of the run, or 0 when the picture is gone.
+uint64_t bloodcast_read_picture(uint64_t id, const uint8_t *path, size_t len) {
+    int in = -1;
+    if (len) {
+        char *name = bloodcast_text_of(path, len);
+        in = open(name, O_RDONLY | O_CLOEXEC);
+        free(name);
+    } else {
+        // What was copied never reaches the disk.
+        size_t size;
+        const uint8_t *bytes = bloodcast_picture(id, &size);
+        in = bytes ? memfd_create("picture", MFD_CLOEXEC) : -1;
+        for (size_t done = 0; in >= 0 && done < size;) {
+            ssize_t n = write(in, bytes + done, size - done);
+            if (n > 0) done += (size_t)n;
+            else if (errno != EINTR) close(in), in = -1;
+        }
+        if (in >= 0) lseek(in, 0, SEEK_SET);
+    }
+    if (in < 0) return 0;
+    char *with = spoken(NULL);
+    uint64_t run = bloodcast_spawn_kept((char *[]){ "sh", "-c",
+        "known=\" $(tesseract --list-langs </dev/null 2>/dev/null | tr '\\n' ' ') \"; with=; IFS=+\n"
+        "for l in $1; do case $known in *\" $l \"*) with=${with:+$with+}$l;; esac; done\n"
+        "exec tesseract stdin stdout -l \"${with:-eng}\"", "sh", with ?: "eng", NULL }, in);
+    close(in);
+    free(with);
+    return run;
 }
 
 // How many screenshots are still to be read.

@@ -170,10 +170,14 @@ static int by_distance(const void *a, const void *b) { return ((const Folder *)a
 // Making one smaller looks better than making one larger.
 static int distance(const Folder *f, int px) { return px < f->least ? f->least - px : px > f->most ? 100000 + px - f->most : 0; }
 
+static bool no_drawings;
+void bloodcast_theme_without_drawings(bool on) { no_drawings = on; }
+
 static char *file_in(const char *folder, const char *name) {
     static const char *const endings[] = { "svg", "png", "svgz", "xpm" };
     char path[1024];
     for (int i = 0; i < 4; i++) {
+        if (no_drawings && i % 2 == 0) continue;
         int n = snprintf(path, sizeof path, "%s/%s.%s", folder, name, endings[i]);
         if (n > 0 && n < (int)sizeof path && access(path, R_OK) == 0) return strdup(path);
     }

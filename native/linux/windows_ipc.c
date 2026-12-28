@@ -188,14 +188,14 @@ static void walk(const char *node, struct walk *k) {
     k->full |= number(get(node, "fullscreen_mode")) != 0 && strcmp(type, "workspace") && strcmp(type, "output");
     const char *about = get(node, "window_properties"), *wayland = get(node, "app_id");
     if ((wayland || get(node, "window")) && !first(get(node, "nodes"))) {
-        struct window w = {.id = (uint64_t)number(get(node, "id")), .at = sway_box(node), .full = k->full, .small = k->small, .away = k->away};
+        struct window w = {.id = (uint64_t)number(get(node, "id")), .at = sway_box(node), .full = k->full, .small = k->small, .away = k->away, .pid = (int)number(get(node, "pid"))};
         text(wayland ? wayland : get(about, "class"), w.app, sizeof w.app);
         text(get(node, "name"), w.title, sizeof w.title);
         if (w.id == k->want) {
             k->found = true;
             k->out[0] = w;
             for (const char *m = first(get(node, "marks")); m; m = after(m)) k->ours |= !strncmp(m, "\"_bloodcast", 11);
-        } else if (!k->want && k->count < k->most && number(get(node, "pid")) != getpid()) k->out[k->count++] = w;
+        } else if (!k->want && k->count < k->most && w.pid != getpid()) k->out[k->count++] = w;
     }
     const char *parts[] = {get(node, "floating_nodes"), get(node, "nodes")};
     for (const char *f = first(get(node, "focus")); f && !k->found; f = after(f)) {
@@ -345,6 +345,7 @@ static bool hypr_window(const char *c, int64_t border, struct window *w) {
     // One is maximized with the gaps left. Older versions say true for both.
     const char *full = get(c, "fullscreen");
     w->full = full && (*full == 't' || number(full) > 1);
+    w->pid = (int)number(get(c, "pid"));
     text(get(c, "class"), w->app, sizeof w->app);
     text(get(c, "title"), w->title, sizeof w->title);
     return w->id != 0;
@@ -373,7 +374,7 @@ static size_t hypr_look(struct window *windows, size_t most, struct box *rooms, 
     int64_t border = hypr_border();
     for (const char *c = all ? first(all) : NULL; c && count < most; c = after(c)) {
         struct window w;
-        if (!hypr_window(c, border, &w) || number(get(c, "pid")) == getpid()) continue;
+        if (!hypr_window(c, border, &w) || w.pid == getpid()) continue;
         int64_t space = number(get(get(c, "workspace"), "id")), since = number(get(c, "focusHistoryID"));
         w.away = true;
         for (size_t i = 0; i < n * 2; i++) w.away &= !space || shown[i] != space;

@@ -26,14 +26,62 @@ static FILE *open_fact(const char *pid, const char *what) {
     return fopen(path, "re");
 }
 
+// --- Ports
+
+typedef struct { unsigned long long inode; unsigned port; } Door;
+typedef struct { Door *all; size_t n; } Doors;
+
+// Adds the sockets of `file` that wait for others and are the user's own.
+static void find_doors(Doors *doors, const char *file) {
+    FILE *f = fopen(file, "re");
+    char line[512];
+    // The first line names the columns. A state of 0A is one that listens.
+    if (f && fgets(line, sizeof line, f)) while (fgets(line, sizeof line, f)) {
+        unsigned port, state, uid;
+        unsigned long long inode;
+        if (sscanf(line, " %*d: %*[0-9A-Fa-f]:%x %*[0-9A-Fa-f]:%*x %x %*x:%*x %*x:%*x %*x %u %*u %llu", &port, &state, &uid, &inode) != 4 || state != 10 || uid != getuid()) continue;
+        doors->all = realloc(doors->all, (doors->n + 1) * sizeof *doors->all);
+        if (!doors->all) abort();
+        doors->all[doors->n++] = (Door){ inode, port };
+    }
+    if (f) fclose(f);
+}
+
+// Adds a tab and the ports that process `pid` holds, with commas in between, to `out`, or nothing.
+static void add_ports_of(Text *out, const char *pid, const Doors *doors) {
+    char path[300], link[64];
+    snprintf(path, sizeof path, "/proc/%s/fd", pid);
+    DIR *fds = doors->n ? opendir(path) : NULL;
+    if (!fds) return;
+    const char *before = "\t";
+    for (struct dirent *d; (d = readdir(fds));) {
+        unsigned long long inode;
+        ssize_t n = readlinkat(dirfd(fds), d->d_name, link, sizeof link - 1);
+        if (n <= 0) continue;
+        link[n] = 0;
+        if (sscanf(link, "socket:[%llu]", &inode) != 1) continue;
+        for (size_t i = 0; i < doors->n; i++) {
+            if (doors->all[i].inode != inode) continue;
+            char *port = bloodcast_format("%s%u", before, doors->all[i].port);
+            bloodcast_add(out, port);
+            free(port);
+            before = ",";
+        }
+    }
+    closedir(fds);
+}
+
 // Writes them one per line: its number, its parent's, nanoseconds on a processor, bytes of memory that it does not share,
-// and the file it runs. Bloodcast itself is left out, with what helps it.
+// the file it runs, and the ports where it waits for others, if any. Bloodcast itself is left out, with what helps it.
 uint64_t bloodcast_processes(uint8_t *out, size_t cap) {
     Text all = {};
     char own[4096];
     if (!file_of(getpid(), own, sizeof own)) own[0] = 0;
     DIR *proc = opendir("/proc");
     if (!proc) return 0;
+    Doors doors = {};
+    find_doors(&doors, "/proc/self/net/tcp");
+    find_doors(&doors, "/proc/self/net/tcp6");
     uint64_t tick = 1000000000ull / (uint64_t)sysconf(_SC_CLK_TCK), page = (uint64_t)sysconf(_SC_PAGESIZE);
     for (struct dirent *d; (d = readdir(proc));) {
         long long pid = strtoll(d->d_name, NULL, 10);
@@ -50,11 +98,14 @@ uint64_t bloodcast_processes(uint8_t *out, size_t cap) {
         if (stat) fclose(stat);
         if (statm) fclose(statm);
         if (!ok) continue;
-        char *row = bloodcast_format("%lld\t%lld\t%llu\t%llu\t%s\n", pid, parent, (user + system) * tick, (there > shared ? there - shared : 0) * page, path);
+        char *row = bloodcast_format("%lld\t%lld\t%llu\t%llu\t%s", pid, parent, (user + system) * tick, (there > shared ? there - shared : 0) * page, path);
         bloodcast_add(&all, row);
         free(row);
+        add_ports_of(&all, d->d_name, &doors);
+        bloodcast_add(&all, "\n");
     }
     closedir(proc);
+    free(doors.all);
     uint64_t n = bloodcast_put_text(all.data ?: "", out, cap);
     free(all.data);
     return n;

@@ -1,0 +1,89 @@
+namespace bloodcast
+
+/// A computer that has what the examples need.
+priv fn well_equipped(os: Os) -> State {
+    let s = State { os, home: "/Users/me", now: 1782640800, folders: [AppEntry { name: "Downloads", path: "/Users/me/Downloads" }], system: builtin_system(os, Desk { tools: TOOLS.clone() }) }
+    s.windows.powers = ~0u64
+    s.apps = [AppEntry { name: "Finder", path: "/Finder.app" }, AppEntry { name: "Safari", path: "/Safari.app" }]
+    s.running = ["/Finder.app", "/Safari.app"]
+    s.news.own = "0.2.0"
+    s.ssh = SshBook { all: [SshHost { name: "web" }], read: true }
+    s
+}
+
+test "every example is understood" {
+    for os in [Os.Mac, .Linux] {
+        let s = well_equipped(os)
+        update(mut s, .SetMode(.Examples))
+        let rows = s.results.clone()
+        let not_understood = ""
+        assert rows.len() > 25u64 && rows.any(|r| r.title == "quit safari")
+        for r in rows {
+            let .Look { text, .. } = r.action else { continue }
+            // These wait for an answer from outside.
+            if among(text, "define serendipity|battery|~/|find report|latest downloads|new password") { continue }
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(text.clone()))
+            let first = s.results[0]
+            if first.section == "Look elsewhere" || first.section == "Did you mean" { not_understood = "$not_understood|$text" }
+        }
+        assert not_understood == ""
+    }
+}
+
+test "examples can be looked through, and one is tried" {
+    let s = well_equipped(.Mac)
+    update(mut s, .SetQuery("?"))
+    assert s.results[0].title == "What You Can Type" && s.results[1].title == "Bloodcast Guide"
+    update(mut s, .SetQuery("help"))
+    assert s.results[0].title == "What You Can Type"
+    update(mut s, .ActivateSelected)
+    assert s.mode is .Examples && s.query == "" && s.results[0].section == "Answers" && primary_label(s, s.results[0]) == "Try"
+    assert s.results[s.results.len() - 2u64].title == "What’s New in 0.2.0" && s.results[s.results.len() - 1u64].title == "Bloodcast Guide"
+    update(mut s, .SetQuery("remind"))
+    assert s.results[0].title == "remind me at 5pm to call mom" && s.results[0].section == "Results" && s.results.len() == 3u64
+    update(mut s, .SetQuery("time"))
+    let .Some(at) = s.results.find_index(|r| r.title == "timer 10m") else { assert false }
+    update(mut s, .Activate(at))
+    assert s.mode is .All && s.query == "timer 10m" && s.results[0].kind is .Timer
+    // Esc goes back to where it was, also after a change.
+    update(mut s, .SetQuery("timer 12m"))
+    update(mut s, .Hide)
+    assert s.mode is .Examples && s.query == "time" && s.results[s.sel].title == "timer 10m" && !s.want_hide
+    update(mut s, .Hide)
+    update(mut s, .Hide)
+    assert s.mode is .All && s.query == "" && !s.want_hide
+    update(mut s, .Hide)
+    assert s.want_hide
+}
+
+test "an example that was cleared away does not come back" {
+    let s = well_equipped(.Mac)
+    update(mut s, .SetMode(.Examples))
+    update(mut s, .ActivateSelected)
+    assert s.tried is .Some(_)
+    update(mut s, .SetQuery(""))
+    update(mut s, .Hide)
+    assert s.mode is .All && s.want_hide
+}
+
+test "examples leave out what this computer cannot do" {
+    let s = State { os: .Linux }
+    s.windows.powers = 0u64
+    update(mut s, .SetMode(.Examples))
+    let titles = [r.title.clone() for r in s.results]
+    assert !titles.contains("left half") && !titles.contains("latest downloads") && !titles.any(|t| t.starts_with("quit ") || t.starts_with("What’s"))
+    assert titles.contains("10 km to mi")
+    assert titles.contains("Bloodcast Guide")
+    update(mut s, .SetQuery("xqzw"))
+    assert s.results.len() == 1u64 && s.results[0].title == "Bloodcast Guide"
+}
+
+test "whoever is new sees them among the suggestions" {
+    let s = well_equipped(.Mac)
+    rebuild(mut s)
+    assert in_section(s, "Suggestions").ends_with("Emoji & Symbols|What You Can Type")
+    note_use(mut s.habits, "view:examples", s.now - 100 * 86400)
+    rebuild(mut s)
+    assert !in_section(s, "Suggestions").contains("What You Can Type")
+}

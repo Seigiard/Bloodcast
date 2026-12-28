@@ -92,6 +92,7 @@ struct BloodcastGpu {
     bool             in_layer;          // something was drawn on `layer` that `scene` lacks
     Softened         soft;
     bool             under_stale, drew;
+    bool             hurries; // it was told not to wait for the screen
     Image           *images;
     uint32_t         image_count, image_cap;
 };
@@ -156,7 +157,7 @@ static bool picture(Picture *p, int w, int h, GLint format) {
     drop(p);
     if (w < 1 || h < 1) return false;
     p->tex = texture(GL_LINEAR);
-    p_glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    p_glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, format == GL_BGRA_EXT ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     p_glGenFramebuffers(1, &p->fbo);
     p_glBindFramebuffer(GL_FRAMEBUFFER, p->fbo);
     p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p->tex, 0);
@@ -558,6 +559,10 @@ static void color_rings(const BloodcastGpu *g, QuadInst *quads, uint64_t count) 
     }
 }
 
+// Mesa makes a program of its own for each place within the first 2 KB that a draw reads from, and without a graphics card
+// that takes a twentieth of a second. So nothing lies there.
+#define LEAD 2048
+
 static void draw(Shared *s, Pass layout, size_t at, uint32_t count) {
     const Layout *l = &LAYOUTS[layout];
     (void)s;
@@ -699,7 +704,8 @@ static void draw_under(BloodcastGpu *g) {
     q.border = (H4){1.0f, GLASS_REGULAR, 0.0f, 1.0f};
     for (int i = 0; i < 3; i++) q.fill[i] = (_Float16)(linear((uint8_t)lroundf(fminf(fmaxf(l->scrim[i], 0.0f), 1.0f) * 255.0f)) * a);
     q.fill.w = (_Float16)a;
-    p_glBufferData(GL_ARRAY_BUFFER, sizeof q, &q, GL_STREAM_DRAW);
+    const struct { uint8_t lead[LEAD]; QuadInst q; } sent = {.q = q};
+    p_glBufferData(GL_ARRAY_BUFFER, sizeof sent, &sent, GL_STREAM_DRAW);
     const BehindPicture *b = l->backdrop ? bloodcast_behind_picture(g->behind) : NULL;
     Softened soft = {0};
     int level = 0;
@@ -731,7 +737,7 @@ static void draw_under(BloodcastGpu *g) {
             p_glUniform4f(p->at, b->x, b->y, b->scale, b->scale);
             p_glUniform4f(p->part, (float)g->desktop_w, (float)g->desktop_h, 1.0f / (float)(1 << level), 0.0f);
         }
-        draw(g->s, P_QUAD, 0, 1);
+        draw(g->s, P_QUAD, LEAD, 1);
     }
     drop_soft(&soft);
 }
@@ -779,6 +785,9 @@ static bool draw_scene(BloodcastGpu *g, const BloodcastFrame *f) {
         if (s->glyph_count) forget_glyphs(s); // the table is full, not the atlas
     }
     stream.len = 0;
+    void *lead = more(&stream, LEAD);
+    if (!lead) return false;
+    memset(lead, 0, LEAD);
     if (!sort(&stream, &quads, f->quads, f->quad_count, sizeof *f->quads, quad_key) || !sort(&stream, &tris, f->tris, f->tri_count, sizeof *f->tris, tri_key)
         || !sort(&stream, &images, f->images, f->image_count, sizeof *f->images, image_key) || !sort(&stream, &strokes, f->strokes, f->stroke_count, sizeof *f->strokes, stroke_key)) return false;
     color_rings(g, (QuadInst *)(stream.bytes + quads.at), f->quad_count);
@@ -788,7 +797,7 @@ static bool draw_scene(BloodcastGpu *g, const BloodcastFrame *f) {
         if (!to) return false;
         memcpy(to, letters.bytes, letters.len);
     }
-    p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(stream.len ? stream.len : 1), stream.bytes, GL_STREAM_DRAW);
+    p_glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)stream.len, stream.bytes, GL_STREAM_DRAW);
     upload_clips(s, f);
 
     copy(&g->under, &g->scene, (Box){0.0f, 0.0f, (float)g->scene.w, (float)g->scene.h});
@@ -834,9 +843,20 @@ static void draw_window(BloodcastGpu *g, GLuint fbo, bool flip) {
     fill(p, (Box){0.0f, 0.0f, (float)w, (float)h});
 }
 
+// Without the window: Mesa takes a buffer for that as soon as it is current, and keeps it when the window gets another
+// size or scale before the frame is there.
 static bool current(BloodcastGpu *g) {
     Gl *gl = g->s->gl;
-    return p_eglMakeCurrent(gl->display, g->surface, g->surface, gl->context);
+    return p_eglMakeCurrent(gl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, gl->context);
+}
+
+static bool onto_window(BloodcastGpu *g) {
+    Gl *gl = g->s->gl;
+    if (!p_eglMakeCurrent(gl->display, g->surface, g->surface, gl->context)) return false;
+    if (!g->hurries) p_eglSwapInterval(gl->display, 0);
+    g->hurries = true;
+    draw_window(g, 0, true);
+    return p_eglSwapBuffers(gl->display, g->surface);
 }
 
 uint64_t bloodcast_gpu_present(BloodcastGpu *g, const BloodcastFrame *f) {
@@ -845,10 +865,7 @@ uint64_t bloodcast_gpu_present(BloodcastGpu *g, const BloodcastFrame *f) {
     clock_gettime(CLOCK_MONOTONIC, &from);
     if (!draw_scene(g, f)) return 0;
     g->drew = true;
-    if (g->surface != EGL_NO_SURFACE) {
-        draw_window(g, 0, true);
-        if (!p_eglSwapBuffers(g->s->gl->display, g->surface)) return 0;
-    }
+    if (g->surface != EGL_NO_SURFACE && !onto_window(g)) return 0;
     clock_gettime(CLOCK_MONOTONIC, &to);
     uint64_t us = (uint64_t)((to.tv_sec - from.tv_sec) * 1000000 + (to.tv_nsec - from.tv_nsec) / 1000);
     return us ? us : 1;
@@ -987,13 +1004,63 @@ BloodcastGpu *bloodcast_gpu_create(const BloodcastSurface *on, const char **why)
         if (!window) { *why = "no libwayland-egl"; goto failed; }
         g->surface = bloodcast_gl_surface(g->s->gl, platform == ON_X11 ? (void *)xid : window, on->visual, on->alpha);
         if (g->surface == EGL_NO_SURFACE || !current(g)) { *why = "no surface to draw on"; goto failed; }
-        p_eglSwapInterval(g->s->gl->display, 0);
     }
     *why = NULL;
     return g;
 failed:
     bloodcast_gpu_destroy(g);
     return NULL;
+}
+
+static void take_behind(BloodcastGpu *g);
+
+void bloodcast_gpu_prepare(BloodcastGpuKind kind, void *display) {
+    const char *why;
+    GlPlatform platform = kind == BLOODCAST_GPU_X11 ? ON_X11 : ON_WAYLAND;
+    void *native = platform == ON_X11 ? bloodcast_x11_display() : display;
+    Shared *s = native ? share(platform, native, &why) : NULL;
+    if (!s) return;
+    // What is drawn without a window goes through the windows' driver too.
+    g_shared[ON_NOTHING] = s;
+    BloodcastSurface on = {.kind = BLOODCAST_GPU_OFFSCREEN, .w_pt = 240.0f, .h_pt = 160.0f, .scale = 1.0f, .margin_pt = 40.0f, .alpha = true};
+    BloodcastGpu *g = bloodcast_gpu_create(&on, &why);
+    static uint8_t white[100 * 100 * 4];
+    memset(white, 255, sizeof white);
+    // Sizes that are a power of two are a case of their own.
+    uint32_t images[] = {g ? bloodcast_gpu_image(g, 0, white, 40 * 40 * 4, 40, 40) : 0, g ? bloodcast_gpu_image(g, 0, white, 64 * 64 * 4, 64, 64) : 0};
+    if (images[0] && images[1]) {
+        const H4 round = {8.0f, 8.0f, 8.0f, 8.0f}, ink = {0.5f, 0.5f, 0.5f, 0.5f};
+        const F4 box = {20.0f, 20.0f, 60.0f, 24.0f}, whole = {0.0f, 0.0f, 1.0f, 1.0f};
+        const uint32_t over = FLAG_SQUIRCLE | FLAG_OVERLAY;
+        const QuadInst quads[] = {
+            {.rect = box, .kind = QUAD_RECT, .flags = FLAG_SQUIRCLE, .radii = round, .fill = ink},
+            {.rect = box, .kind = QUAD_GLASS_PILL, .flags = over, .radii = round, .border = {1.0f, GLASS_REGULAR, 0.0f, 1.0f}},
+            {.rect = box, .kind = QUAD_GLASS, .flags = over, .radii = round, .border = {1.0f, GLASS_RIM, 0.0f, 1.0f}},
+        };
+        const TriInst tri = {.a = {20.0f, 60.0f}, .b = {40.0f, 60.0f}, .c = {20.0f, 80.0f}, .ink_a = ink, .ink_b = ink, .ink_c = ink, .meta = {NO_CLIP}};
+        const StrokeInst stroke = {.ctrl = {20.0f, 60.0f, 40.0f, 60.0f}, .end_w = {60.0f, 80.0f, 2.0f}, .ink = ink, .meta = {NO_CLIP}};
+        const ImageInst pictures[] = {{.rect = box, .uv = whole, .tint = ink, .image = images[0]}, {.rect = box, .uv = whole, .tint = ink, .image = images[1]}};
+        const TextRun run = {.rect = {20.0f, 100.0f, 200.0f, 20.0f}, .byte_len = 9, .size_milli = 13 * 16, .rgba = {255, 255, 255, 255}};
+        const BloodcastFrame f = {quads, 3, &tri, 1, &run, 1, (const uint8_t *)"Bloodcast", 9, &stroke, 1, pictures, 2, NULL, 0};
+        BloodcastLook look = {.panel_radius = 20.0f, .scrim = {0.0f, 0.0f, 0.0f, 0.5f}, .fade_pt = 40.0f, .backdrop = true};
+        bloodcast_gpu_look(g, &look);
+        bloodcast_behind_pretend(g->behind, white, 100, 100, 0.0f, 0.0f, 0.4f);
+        take_behind(g);
+        // As the screen's own pictures come.
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+        p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+        bloodcast_gpu_present(g, &f);
+        look.backdrop = false;
+        bloodcast_gpu_look(g, &look);
+        // And in the order of a window's colors.
+        if (bloodcast_gpu_present(g, &f) && picture(&g->shot, 320, 240, GL_BGRA_EXT)) {
+            draw_window(g, g->shot.fbo, true);
+            p_glFinish();
+            drop(&g->shot);
+        }
+    }
+    bloodcast_gpu_destroy(g);
+    let_go(s);
 }
 
 static void drop_pictures(BloodcastGpu *g) {

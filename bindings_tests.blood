@@ -452,3 +452,28 @@ test "the resting process waits for feedback left by a hidden command" {
     s.transform = TextSession { stage: .Working, text: "" }
     assert !may_rest(s)
 }
+
+test "a result shows its alias, and its shortcut when that works" {
+    let s = bound()
+    s.decorators.binding_alias = true
+    s.decorators.binding_shortcut = true
+    s.os = .Mac
+    s.bindings = [Binding { target: DISCORD, alias: "dc", shortcut: "shift+cmd+d" }]
+    update(mut s, .SetQuery("discord"))
+    let item = s.results[0].clone()
+    assert item.key == DISCORD && alias_shown(s, item) == "dc"
+    assert std.text.join(keys_shown(s, item), " ") == "⇧ ⌘ D"
+    assert spoken(s).starts_with("Discord, ") && spoken(s).contains(", alias dc, shortcut Shift Command D, 1 of ")
+    s.os = .Linux
+    assert std.text.join(keys_shown(s, item), " ") == "Shift Super D"
+    for i in 0..3u64 {
+        s.bindings[0].refused = i == 0u64
+        s.bindings[0].kept = i == 1u64
+        s.by_hand = i == 2u64
+        assert keys_shown(s, item).len() == 0u64 && alias_shown(s, item) == "dc"
+    }
+    s.by_hand = false
+    // An answer or a copy can have neither.
+    item.key = ""
+    assert alias_shown(s, item) == "" && keys_shown(s, item).len() == 0u64
+}

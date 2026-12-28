@@ -1,0 +1,321 @@
+/// The folders that the code editors on this computer worked in last, read from their own files when the view opens and
+/// forgotten when it closes. VS Code and what is made from it keep a folder for each of them, and what is made by
+/// JetBrains, as is Android Studio, a list.
+namespace bloodcast
+
+/// Those of one editor that are looked at, the newest first, and those of all of them that are shown.
+priv const MOST_KEPT: u64 = 4000
+priv const MOST_READ: u64 = 150
+priv const MOST_PROJECTS: u64 = 200
+priv const MOST_LIST: u64 = 4194304
+
+/// Where the editor keeps its files, what its app is called, what its links begin with, and its name in a sentence.
+priv const CODE_EDITORS: str = """
+Code|Visual Studio Code|vscode|VS Code
+Code - Insiders|Visual Studio Code - Insiders|vscode-insiders|VS Code Insiders
+Code - OSS|Code - OSS|code-oss|Code - OSS
+VSCodium|VSCodium|vscodium|VSCodium
+Cursor|Cursor|cursor|Cursor
+Windsurf|Windsurf|windsurf|Windsurf
+Antigravity|Antigravity|antigravity|Antigravity
+Kiro|Kiro|kiro|Kiro
+Trae|Trae|trae|Trae
+Positron|Positron|positron|Positron
+"""
+/// The same for those from Flathub, which have a folder of their own.
+priv const CODE_FLATPAKS: str = """
+.var/app/com.visualstudio.code/config/Code|Visual Studio Code|vscode|VS Code
+.var/app/com.vscodium.codium/config/VSCodium|VSCodium|vscodium|VSCodium
+"""
+
+/// How a folder of settings begins, before the version, and what the apps are called.
+priv const JETBRAINS: str = """
+IntelliJIdea|IntelliJ IDEA
+IdeaIC|IntelliJ IDEA Community
+PyCharm|PyCharm
+PyCharmCE|PyCharm Community
+WebStorm|WebStorm
+PhpStorm|PhpStorm
+GoLand|GoLand
+CLion|CLion
+RubyMine|RubyMine
+Rider|Rider
+RustRover|RustRover
+DataGrip|DataGrip
+DataSpell|DataSpell
+AndroidStudio|Android Studio
+"""
+
+@derive(Eq)
+pub struct Project {
+    pub name: str
+    /// Where it is, as shown: `~/code/app`, or `server · /srv/app`.
+    pub place: str
+    /// The folder, or the file that says what belongs to it.
+    pub path: str
+    /// The computer it is on, when that is another one, and the link that opens it there.
+    pub host: str = ""
+    pub link: str = ""
+    pub editor: str
+    /// The path of the editor.
+    pub app: str
+    /// When it was last open, in seconds.
+    pub at: i64 = 0
+}
+
+pub struct Projects {
+    /// Empty until its view opens.
+    pub all: Vec<Project> = []
+    pub read: bool = false
+}
+
+/// The app with this name. The ones of JetBrains can have more behind it, such as `PyCharm Professional Edition`.
+priv fn editor_app(apps: Vec<AppEntry>, name: str, longer: bool) -> Option<str> {
+    if apps.find_index(|a| eq_ci(a.name, name)) is .Some(i) { return .Some(apps[i].path.clone()) }
+    if !longer { return .None }
+    let small = name.ends_with(" Community")
+    let first = std.text.strip_suffix(name, " Community") ?? name
+    let second: Option<str> = .None
+    for a in apps {
+        if !a.name.starts_with(first) { continue }
+        let rest = a.name[first.len()..]
+        if rest.len() > 0u64 && !rest.starts_with(" ") { continue }
+        if (rest.starts_with(" CE") || rest.starts_with(" Community")) == small { return .Some(a.path.clone()) }
+        if second is .None { second = .Some(a.path.clone()) }
+    }
+    second
+}
+
+/// Whether there is an app whose projects can be listed.
+pub fn has_editor(apps: Vec<AppEntry>) -> bool {
+    for line in CODE_EDITORS.lines() {
+        let parts = line.split("|")
+        if parts.len() == 4u64 { if editor_app(apps, parts[1], false) is .Some(_) { return true } }
+    }
+    for line in JETBRAINS.lines() {
+        let parts = line.split("|")
+        if parts.len() == 2u64 { if editor_app(apps, parts[1], true) is .Some(_) { return true } }
+    }
+    false
+}
+
+/// What a project is called: its folder, or the file without what every such file ends with.
+priv fn project_name(path: str) -> str {
+    let last = std.path.file_name_view(path) ?? path
+    for end in [".code-workspace", ".sln", ".slnx", ".slnf"] { if last.len() > end.len() && last.ends_with(end) { return last[0u64..last.len() - end.len()].clone() } }
+    last.clone()
+}
+
+/// The project behind an address such as `file:///home/me/app`, or `vscode-remote://ssh-remote%2Bserver/srv/app` for one
+/// on another computer. Those in containers can only be opened from the editor.
+pub fn project_at(uri: str, home: str, scheme: str) -> Option<Project> {
+    let project = Project { name: "", place: "", path: "", editor: "", app: "" }
+    if uri.starts_with("file://") {
+        std.enc.push_percent_decode_lossy(mut project.path, uri[7u64..])
+        // Several folders that nobody has given a name yet.
+        if project.path.ends_with("/workspace.json") { return .None }
+    } else if uri.starts_with("vscode-remote://") {
+        let rest = uri[16u64..]
+        let slash = rest.find("/") ?? rest.len()
+        let whole = ""
+        std.enc.push_percent_decode_lossy(mut whole, rest[0u64..slash])
+        project.host = std.text.strip_prefix(whole, "ssh-remote+") ?? ""
+        // It begins with 7b22 when it is written in a way that only the editor reads.
+        if project.host.len() == 0u64 || project.host.starts_with("-") || project.host.starts_with("7b22") { return .None }
+        std.enc.push_percent_decode_lossy(mut project.path, rest[slash..])
+        project.link = "$scheme://vscode-remote/$whole${rest[slash..]}"
+    } else { return .None }
+    let path = std.text.strip_suffix(project.path, "/") ?? project.path
+    if !path.starts_with("/") || path.contains("\n") || path.contains("\0") { return .None }
+    project.name = one_line(project_name(path), 200u64)
+    project.path = path.clone()
+    project.place = if project.host.len() > 0u64 { "${project.host} · $path" } else { in_home(path, home) }
+    .Some(project)
+}
+
+/// The address in a file such as `{"folder": "file:///home/me/app"}`.
+pub fn workspace_uri(text: str) -> str {
+    let found = ""
+    let read = try {
+        let docs = std.json.Cursor.new(text)
+        if docs.next_doc()? is .Some(top) { if top.kind()? is .Object {
+            for key in ["folder", "workspace", "configuration"] {
+                if top.get_field(key)? is .Some(v) { if v.kind()? is .Str { found = v.as_str()? } }
+            }
+        } }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if read { found } else { "" }
+}
+
+/// What a list of JetBrains names, in no order, with the time each was last open.
+pub fn listed_projects(text: str, home: str) -> Vec<Project> {
+    let out: Vec<Project> = []
+    let parts = text.split("<entry key=\"")
+    for i in 1..parts.len() {
+        let end = parts[i].find("\"") ?? 0u64
+        let path = parts[i][0u64..end].clone().replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        if path.starts_with("$$USER_HOME$$") { path = "$home${path[11u64..]}" }
+        if !path.starts_with("/") || path.contains("\n") || parts[i].contains("hidden=\"true\"") { continue }
+        let at: i64 = 0
+        for name in ["projectOpenTimestamp", "activationTimestamp"] {
+            let mark = "name=\"$name\" value=\""
+            let start = parts[i].find(mark) ?? parts[i].len()
+            if start == parts[i].len() { continue }
+            let number = parts[i][start + mark.len()..]
+            let ms = std.num.parse_i64(number[0u64..number.find("\"") ?? 0u64]) ?? 0
+            if ms / 1000 > at { at = ms / 1000 }
+        }
+        out.push(Project { name: one_line(project_name(path), 200u64), place: in_home(path, home), path, editor: "", app: "", at })
+    }
+    out
+}
+
+/// Newest first, and each once: whoever has two editors sees it with the one that had it last.
+pub fn newest_projects(move all: Vec<Project>) -> Vec<Project> {
+    all.sort_by { a, b => b.at.cmp(a.at) }
+    let known: Map<str, bool> = Map.new()
+    let out: Vec<Project> = []
+    for p in all {
+        if known.lookup_str(p.place) is .Some(_) { continue }
+        known.insert(p.place.clone(), true)
+        out.push(p.clone())
+    }
+    out
+}
+
+pub fn small_file(path: str, most: u64) -> str needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return "" }
+    if stat.kind is .File && stat.len <= most { std.sys.Fs.read_text(path) ?? "" } else { "" }
+}
+
+/// What one editor kept in `store`. `parts` is its line in the list above.
+priv fn read_code(mut out: Vec<Project>, store: str, home: str, parts: Vec<str>, app: str) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(store) ?? []
+    if entries.len() > MOST_KEPT { entries.truncate(MOST_KEPT) }
+    let kept: Vec<(i64, str)> = []
+    for e in entries {
+        // It is written to whenever the project is open.
+        let .Ok(stat) = try std.sys.Fs.stat("$store/${e.name}/state.vscdb") else { continue }
+        kept.push((stat.modified.ns / 1000000000, e.name.clone()))
+    }
+    kept.sort_by { a, b => b.0.cmp(a.0) }
+    kept.truncate(MOST_READ)
+    for k in kept {
+        let .Some(p) = project_at(workspace_uri(small_file("$store/${k.1}/workspace.json", 65536u64)), home, parts[2]) else { continue }
+        out.push(Project { at: k.0, editor: parts[3].clone(), app: app.clone(), ..p })
+    }
+}
+
+/// What the editors made by JetBrains, whose settings are in `folder`, list.
+fn read_jetbrains(mut out: Vec<Project>, folder: str, home: str, apps: Vec<AppEntry>) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+    for e in entries {
+        for line in JETBRAINS.lines() {
+            let parts = line.split("|")
+            if parts.len() != 2u64 || !e.name.starts_with(parts[0]) { continue }
+            let version = e.name[parts[0].len()..]
+            if version.len() == 0u64 || version.byte(0u64) < 48u8 || version.byte(0u64) > 57u8 { continue }
+            let .Some(app) = editor_app(apps, parts[1], true) else { continue }
+            for file in ["recentProjects.xml", "recentSolutions.xml"] {
+                for p in listed_projects(small_file("$folder/${e.name}/options/$file", MOST_LIST), home) { out.push(Project { editor: std.text.strip_suffix(parts[1], " Community") ?? parts[1].clone(), app: app.clone(), ..p.clone() }) }
+            }
+        }
+    }
+}
+
+/// Read what the editors among `apps` worked in, newest first.
+pub fn read_projects(os: Os, home: str, apps: Vec<AppEntry>) -> Vec<Project> needs { std.sys.Fs, std.sys.Env } {
+    let all: Vec<Project> = []
+    if home.len() == 0u64 { return all }
+    let base = home_path(home, os.pick("Library/Application Support", ".config"))
+    for (from, list) in [(base.clone(), CODE_EDITORS.clone()), (home.clone(), os.pick("", CODE_FLATPAKS))] {
+        for line in list.lines() {
+            let parts = line.split("|")
+            if parts.len() != 4u64 { continue }
+            if editor_app(apps, parts[1], false) is .Some(app) { read_code(mut all, "$from/${parts[0]}/User/workspaceStorage", home, parts, app) }
+        }
+    }
+    let bases: Vec<str> = [base.clone()]
+    if os is .Linux {
+        // Those from Flathub have a folder of their own here as well.
+        let own: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(home, ".var/app")) ?? []
+        for e in own { if e.name.starts_with("com.jetbrains.") || e.name.starts_with("com.google.AndroidStudio") { bases.push("$home/.var/app/${e.name}/config") } }
+    }
+    for from in bases { for maker in ["JetBrains", "Google"] { read_jetbrains(mut all, "$from/$maker", home, apps) } }
+    let out: Vec<Project> = []
+    for p in newest_projects(move all) {
+        if out.len() == MOST_PROJECTS { break }
+        // It may have been moved or deleted since.
+        if p.host.len() == 0u64 { if !(std.sys.Fs.exists(p.path) ?? true) { continue } }
+        out.push(p.clone())
+    }
+    out
+}
+
+/// Read them when their view opens.
+fn poll_projects(mut s: State, visible: bool) needs { std.sys.Fs, std.sys.Env } {
+    if !visible || !(s.mode is .Projects) || s.projects.read { return }
+    take_projects(mut s, if s.sandbox { made_up_projects(s.now) } else { read_projects(s.os, s.home, s.apps) })
+}
+
+pub fn take_projects(mut s: State, move all: Vec<Project>) {
+    s.projects = Projects { all, read: true }
+    s.dirty = true
+    if s.mode is .Projects { rebuild_around(mut s) }
+}
+
+/// Whether the view is open and nothing was read yet.
+pub fn projects_pending(s: State) -> bool { s.mode is .Projects && !s.projects.read }
+
+/// What Return does with one: a folder opens in its editor, and a link leads to the same.
+priv fn open_project(p: Project) -> Action { if p.link.len() > 0u64 { .Open(p.link.clone()) } else { .OpenWith { path: p.path.clone(), app: p.app.clone() } } }
+
+pub fn add_project_rows(mut out: Vec<ResultItem>, s: State, f: Search) {
+    let all = s.projects.all
+    for i in 0..all.len() {
+        let p = all[i]
+        let .Some(score) = rank(f, fit_score(f, p.name, "${p.place} ${p.editor}"), 0, "") else { continue }
+        add(mut out, ResultItem {
+            kind: .Project, title: p.name.clone(), note: p.place.clone(), payload: p.app.clone(), action: open_project(p), score, source: i
+            section: if f.q.len() > 0u64 { "Results" } else { day_name(s.now, p.at, s.utc_offset) }
+        })
+    }
+}
+
+pub fn project_of(s: State, item: ResultItem) -> Option<Project> { if item.kind is .Project { s.projects.all.get_cloned(item.source) } else { .None } }
+
+/// Opens a shell in the folder at `path`, which may be on another computer.
+pub fn shell_in(path: str, host: str) -> Action {
+    let go = "cd ${shell_quoted(path)}"
+    .RunInTerminal(if host.len() == 0u64 { go } else { "ssh -t ${shell_quoted(host)} ${shell_quoted("$go && exec \"$$SHELL\" -l")}" })
+}
+
+/// What else there is to do with a project, for its menu.
+pub fn project_actions(s: State, p: Project) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    // A file that lists what belongs to it is no folder, but lies in one.
+    let folder = if project_name(p.path) == (std.path.file_name_view(p.path) ?? "") { p.path.clone() } else { std.path.parent(p.path) ?? "/" }
+    if p.host.len() == 0u64 {
+        out.push(MenuItem { label: "Open With…", act: .OpenWith(p.path.clone()) })
+        out.push(MenuItem { label: "Look Inside", act: .LookInside(folder.clone()) })
+    }
+    out.push(MenuItem { label: "Open in Terminal", act: .Run(shell_in(folder, p.host)) })
+    if p.host.len() == 0u64 { out.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(p.path.clone())), hint: "⌘↩" }) }
+    out.push(MenuItem { label: "Copy Path", act: .Run(.Copy(p.path.clone())), hint: if p.host.len() > 0u64 { "⌘↩" } else { "" }, apart: true })
+    out
+}
+
+pub fn made_up_projects(now: i64) -> Vec<Project> {
+    let out: Vec<Project> = []
+    for (name, place, editor, ago) in [
+        ("bread-timer", "~/Code/bread-timer", "VS Code", 600i64)
+        ("night-sky", "~/Code/night-sky", "VS Code", 5400)
+        ("website", "server · /srv/website", "VS Code", 90000)
+        ("garden-planner", "~/Code/garden-planner", "IntelliJ IDEA", 400000)
+    ] {
+        let host = if place.starts_with("server") { "server" } else { "" }
+        out.push(Project { name: name.clone(), place: place.clone(), path: if host.len() > 0u64 { "/srv/website" } else { "/Users/me/Code/$name" }, host: host.clone(), link: if host.len() > 0u64 { "vscode://vscode-remote/ssh-remote+server/srv/website" } else { "" }, editor: editor.clone(), app: "/Applications/$editor.app", at: now - ago })
+    }
+    out
+}

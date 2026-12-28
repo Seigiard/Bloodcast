@@ -21,23 +21,8 @@ struct RowSlots {
 fn row_slots(s: State, item: ResultItem) -> RowSlots {
     let slots = RowSlots {}
     if item.kind is .MenuItem { slots.menu_keys = menu_item_keys(s, item) }
-    let alias = s.decorators.binding_alias
-    let shortcut = s.decorators.binding_shortcut && !s.by_hand
-    if item.key.len() > 0u64 && (alias || shortcut) {
-        // An alias and the first usable shortcut may come from separate bindings.
-        for b in s.bindings {
-            if b.target != item.key { continue }
-            if alias && b.alias.len() > 0u64 {
-                slots.alias = b.alias.clone()
-                alias = false
-            }
-            if shortcut && !b.refused && !b.kept && b.shortcut.len() > 0u64 {
-                slots.shortcut = s.os.caps(b.shortcut)
-                shortcut = false
-            }
-            if !alias && !shortcut { break }
-        }
-    }
+    if s.decorators.binding_alias { slots.alias = alias_shown(s, item) }
+    if s.decorators.binding_shortcut { slots.shortcut = keys_shown(s, item) }
     // Live data survives a search rebuild. Copy it before fitting it to the row.
     if item.key.len() > 0u64 && s.accessories.find_index(|r| r.key == item.key) is .Some(at) {
         slots.status = s.accessories[at].items.clone()

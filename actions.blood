@@ -4,7 +4,7 @@ namespace bloodcast
 
 /// Hide after an action that worked; otherwise stay open and say why.
 fn finish(mut s: State, ok: bool, problem: str) {
-    if ok { s.want_hide = true } else { present_feedback(mut s, .Failure(problem.clone()), true) }
+    if ok { s.want_hide = true } else { present_feedback(mut s, .Failure(problem.clone()), true); not_used(mut s) }
     s.dirty = true
 }
 
@@ -28,8 +28,17 @@ priv fn name_of(s: State, what: str) -> str {
     if s.apps.find_index(|a| a.path == what) is .Some(i) { s.apps[i].name.clone() } else { open_name(what) }
 }
 
+/// What the desktop says of an app that it lets nobody ask to quit.
+priv const MUST_END: u64 = 4294967296
+
+/// Go on after the app at `path` was asked to quit by `asked` of its windows or processes.
+priv fn was_quit(mut s: State, path: str, anew: bool, asked: u64) {
+    let name = name_of(s, path)
+    if asked == MUST_END { ask_to_end(mut s, path, name, anew) } else { finish(mut s, asked > 0u64, "${head_of(name, 60u64)} is not running any more") }
+}
+
 /// What to say when a file is gone. A long name would push the reason off the end of the line.
-pub fn gone(path: str) -> str { "${head_of(open_name(path), 60u64)} is not there any more" }
+pub fn gone(path: str) -> str { if path.contains("\n") { "One of these files is not there any more" } else { "${head_of(open_name(path), 60u64)} is not there any more" } }
 
 fn open_thing(mut s: State, what: str, as_text: bool) needs { Native } {
     let name = name_of(s, what)
@@ -146,10 +155,29 @@ fn save_snippet(mut s: State, name: str, text: str) needs { Native, std.sys.Fs, 
     s.dirty = true
 }
 
+/// Begin a script called `name` and open it to be written.
+fn make_script(mut s: State, name: str) needs { Native, std.sys.Fs, std.sys.Env } {
+    let base = script_file_of(name)
+    let file = base.clone()
+    let n: u64 = 2
+    while n < 100u64 && (std.sys.Fs.exists(own_path("scripts/$file")) ?? false) {
+        file = "${base[0u64..base.len() - 3u64]}-$n.sh"
+        n += 1u64
+    }
+    let made = try std.sys.Fs.make_dir_all(own_path("scripts"))
+    s.dirty = true
+    if made is .Err || !make_file("scripts/$file", new_script(name)) {
+        complain(mut s, "Could not make it in ${own_folder(s)}/scripts")
+        return
+    }
+    let problems: Vec<str> = []
+    s.scripts = load_scripts(mut problems)
+    s.edited = true
+    open_thing(mut s, own_path("scripts/$file"), true)
+}
+
 /// Keep `link` as a line of the user's commands and show it.
-fn save_link(mut s: State, name: str, link: str) needs { std.sys.Fs, std.sys.Env } {
-    let to = own_address(link)
-    let made = CommandEntry { name: name.clone(), kind: to.kind, value: to.value }
+fn save_command(mut s: State, move made: CommandEntry) needs { std.sys.Fs, std.sys.Env } {
     let saved = match load_own("commands.tsv") {
         .Ready(text) => write_own("commands.tsv", with_command(text, made))
         .Missing => write_own("commands.tsv", with_command("", made))
@@ -162,8 +190,8 @@ fn save_link(mut s: State, name: str, link: str) needs { std.sys.Fs, std.sys.Env
     }
     let problems: Vec<str> = []
     s.commands = load_commands(mut problems)
-    show_command(mut s, name)
-    say(mut s, "Saved as “$name”")
+    show_command(mut s, made.name)
+    say(mut s, "Saved as “${made.name}”")
 }
 
 /// Whether `path` is one of the user's own files, or their folder.
@@ -174,8 +202,22 @@ fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Acti
         // Views are opened, and questions asked, by `update` itself.
         .None | .Go(_) | .Look { .. } | .Ask(_) | .Answer(_) => {}
         .Fill(t) => fill_and_use(mut s, mut sh, visible, t),
+        .MakeScript(name) => make_script(mut s, name),
         .SaveSnippet { name, text } => save_snippet(mut s, name, text),
-        .SaveLink { name, link } => save_link(mut s, name, link),
+        .SaveNote { text, to, stay } => save_note(mut s, text, to, stay),
+        .File { deal, from, to } => do_filing(mut s, deal, from, to),
+        .TickNote { file, line } => {
+            let kept = match load_own("notes/$file") {
+                .Ready(text) => if ticked(text, line) is .Some(now) { write_own("notes/$file", now) } else { false }
+                _ => false
+            }
+            if !kept { complain(mut s, "Could not change $file in ${own_folder(s)}/notes") }
+        }
+        .SaveLink { name, link } => {
+            let to = own_address(link)
+            save_command(mut s, CommandEntry { name, kind: to.kind, value: to.value })
+        }
+        .SaveCommand { name, line } => save_command(mut s, CommandEntry { name, kind: "shell", value: line, words: "show" }),
         .Copy(text) => {
             put_on_clipboard(mut s, mut sh, text)
             if s.want_hide {
@@ -192,17 +234,36 @@ fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Acti
             was_copied(mut s, Native.picture_copy(id) == 1u64, "The image is not there any more")
             s.want_paste = s.want_hide
         }
-        .CopyFile(path) => was_copied(mut s, Native.file_copy(path) == 1u64, gone(path)),
+        .CopyFile(path) => {
+            let ok = Native.file_copy(path) == 1u64
+            was_copied(mut s, ok, gone(path))
+            if ok && s.want_hide {
+                s.now = wall_seconds()
+                remember_files(mut s, path)
+            }
+        }
         .PasteFile(path) => {
             was_copied(mut s, Native.file_copy(path) == 1u64, gone(path))
             s.want_paste = s.want_hide
+        }
+        .CopyWords { id, path } => {
+            if Native.texts_state() == 2u64 { return finish(mut s, false, "Install Tesseract to read the text in images") }
+            let run = Native.read_picture(id, path)
+            finish(mut s, run > 0u64, if path.len() > 0u64 { gone(path) } else { "The image is not there any more" })
+            if run > 0u64 {
+                started(mut s, run, "", .Reading)
+                Native.tell("Reading the text…")
+            }
         }
         .OpenWith { path, app } => finish(mut s, Native.open_with(path, app) == 1u64, gone(path)),
         .Trash(path) => {
             if Native.trash(path) == 1u64 {
                 s.look.found.retain(|f| f.path != path)
+                left_folder(mut s, path)
                 let gone: Vec<str> = [n.file.clone() for n in s.snippets if snippet_file(s, n) == path]
                 s.snippets.retain(|n| !gone.contains(n.file))
+                let dropped: Vec<str> = [n.file.clone() for n in s.notes.all if note_path(s, n) == path]
+                s.notes.all.retain(|n| !dropped.contains(n.file))
                 rebuild(mut s)
                 say(mut s, "Moved to the Trash")
             } else {
@@ -217,7 +278,11 @@ fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Acti
             s.pane.want_paste = true
         }
         .Open(what) => {
-            if is_own(s, what) { s.edited = true }
+            if is_own(s, what) {
+                s.edited = true
+                // It is made with the first note.
+                if what == "${s.own_dir}/notes" { if (try std.sys.Fs.make_dir_all(what)) is .Err { return complain(mut s, "Could not make it in ${own_folder(s)}") } }
+            }
             open_thing(mut s, what, false)
         }
         .Edit(path) => {
@@ -250,17 +315,28 @@ fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Acti
         }
         .RunShell(cmd) => {
             // Copied is what it says, and not what it complains of.
-            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied => 1u64, .Shown => 2u64 }, cmd.command)
-            if run > 0u64 { started(mut s, run, cmd.name, match cmd.printed { .Shown => Doing.Showing, .Copied => .Copying, .Dropped => if cmd.users { .Users } else { .BuiltIn } }) }
+            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied | .Told => 1u64, .Shown => 2u64 }, cmd.command)
+            if run > 0u64 { started(mut s, run, cmd.name, match cmd.printed { .Shown => Doing.Showing, .Copied => .Copying, .Told => .Telling, .Dropped => if runs_shortcut(cmd) { .Shortcut } else if cmd.users { .Users } else { .BuiltIn } }) }
             if run > 0u64 && cmd.printed is .Shown {
                 show_printed(mut s, cmd, run)
+                s.showing.since = std.sys.Clock.now()
                 s.summon = true
                 s.dirty = true
             } else { finish(mut s, run > 0u64, "Could not run the command") }
         }
+        .RunInTerminal(line) => {
+            let run = Native.run_in_terminal(line)
+            if run > 0u64 { started(mut s, run, "The terminal", .Opening) }
+            finish(mut s, run > 0u64, "Found no terminal to run it in")
+        }
+        .ShowRun(run) => if show_again(mut s, run) { read_printed(mut s) },
+        .StopRun { run, force } => if Native.run_stop(run, if force { 1u64 } else { 0u64 }) == 1u64 { note_stop(mut s, run) },
         .Reveal(path) => finish(mut s, Native.reveal(path) == 1u64, gone(path)),
         .Stop { pid, path, force } => stop_process(mut s, pid, path, force),
-        .QuitApp(path) => finish(mut s, Native.quit_app(path) > 0u64, "${head_of(name_of(s, path), 60u64)} is not running any more"),
+        .QuitApp(path) => was_quit(mut s, path, false, Native.quit_app(path)),
+        .HideApp(path) => finish(mut s, Native.hide_app(path) > 0u64, "${head_of(name_of(s, path), 60u64)} has nothing to hide"),
+        .RestartApp(path) => was_quit(mut s, path, true, Native.restart_app(path)),
+        .EndApp { path, anew } => was_quit(mut s, path, anew, Native.end_app(if anew { 1u64 } else { 0u64 }, path)),
         .LockScreen => finish(mut s, Native.lock_screen() == 1u64, s.os.pick("macOS did not lock the screen", "The screen did not lock. Your desktop may need a screen locker")),
         .Arrange(spot) => arrange(mut s, spot),
         .Raise(id) => finish(mut s, Native.window_raise(id) == 1u64, "That window is not there any more"),
@@ -295,28 +371,89 @@ fn poll_menus(mut s: State) needs { Native } {
     }
 }
 
-/// Take what commands printed that ended since the last turn.
+/// The end of what `run` has printed, and how much there is of it in all.
+fn printed_by(run: u64) -> (str, u64) needs { Native } {
+    let size = Native.run_size(run)
+    let some = if size > MOST_PRINTED { MOST_PRINTED } else { size }
+    let bytes = Vec.filled<u8>(some, 0u8)
+    let n = Native.run_read(run, size - some, mut bytes)
+    (std.text.from_utf8_lossy(bytes.view_of()[0u64..n]), size)
+}
+
+/// Show what the command on screen has printed by now, and all of it once it has ended.
+fn read_printed(mut s: State) needs { Native } {
+    let run = s.showing.run
+    let (text, size) = printed_by(run)
+    take_text(mut s, text, size, if s.showing.over { .Some(s.showing.code) } else { .None })
+    if s.showing.over { Native.run_drop(run) }
+}
+
+/// How long a command may take before what it has printed so far is shown.
+const QUICK_NS: u64 = 300000000
+
+/// Take what commands print since the last turn, and see which have ended.
 fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
+    // Looking at how much it is keeps what prints without end from filling the disk.
+    for r in s.runs { if r.doing is .Showing | .Copying | .Telling { let _ = Native.run_size(r.run) } }
+    if s.jobs.len() > 0u64 { for run in forget_jobs(mut s, wall_seconds()) { Native.run_drop(run) } }
     loop {
         let over = Native.run_over()
         if over == 0u64 { break }
-        let bytes = Vec.filled<u8>(MOST_PRINTED, 0u8)
-        let n = Native.run_text(over / 256u64, mut bytes)
-        let copy = take_printed(mut s, over / 256u64, over % 256u64, std.text.from_utf8_lossy(bytes.view_of()[0u64..n]), visible)
-        if copy.len() > 0u64 {
-            if sh.clipboard_write(copy) {
-                s.clip_stamp = Native.clipboard_stamp()
-                s.now = wall_seconds()
-                remember_copy(mut s, copy)
-            } else {
-                s.told = ""
-                complain(mut s, "Could not copy it. Try again")
+        let run = over / 256u64
+        if s.listing == run {
+            take_shortcuts(mut s, printed_by(run).0, over % 256u64 != 0u64)
+            Native.run_drop(run)
+            continue
+        }
+        let before = s.notice.clone()
+        s.notice = ""
+        if s.showing.run == run {
+            s.showing.over = true
+            s.showing.code = over % 256u64
+            read_printed(mut s)
+        } else if s.filed.any(|f| f.run == run) {
+            filing_ended(mut s, run, over % 256u64, printed_by(run).0)
+            Native.run_drop(run)
+        } else if is_copying(s, run) {
+            let copy = take_copied(mut s, visible, run, over % 256u64, printed_by(run).0)
+            Native.run_drop(run)
+            if copy.len() > 0u64 {
+                if sh.clipboard_write(copy) {
+                    s.clip_stamp = Native.clipboard_stamp()
+                    s.now = wall_seconds()
+                    remember_copy(mut s, copy)
+                } else {
+                    s.told = ""
+                    complain(mut s, "Could not copy it. Try again")
+                }
             }
+        } else {
+            s.now = wall_seconds()
+            if !ended_alone(mut s, visible, run, over % 256u64) { Native.run_drop(run) }
         }
         if s.told.len() > 0u64 { if visible { say(mut s, s.told.clone()) } else { Native.tell(s.told) } }
         s.told = ""
+        // What went wrong is told at once, and once more when Bloodcast is opened: nobody may have looked.
+        if visible { s.notice = "" } else if s.notice.len() > 0u64 { Native.tell(s.notice) } else { s.notice = before }
         s.dirty = true
     }
+    // One that is done in a moment is shown from its start. Any other is followed.
+    let live = is_showing(s) && !s.showing.over && std.sys.Clock.now() - s.showing.since >= QUICK_NS
+    if live && Native.run_size(s.showing.run) != s.showing.size { read_printed(mut s) }
+}
+
+/// Ask macOS for the shortcuts of the Shortcuts app. The answer comes to `poll_printed`.
+fn list_shortcuts(mut s: State, now: i64) needs { Native } {
+    s.listing = Native.run(0u64, 1u64, LIST_SHORTCUTS)
+    s.listing_since = now
+    s.shortcuts_at = now
+}
+
+/// Keep the list of them fresh.
+fn poll_shortcuts(mut s: State, now: i64) needs { Native } {
+    // While it is under way Bloodcast cannot rest.
+    if s.listing > 0u64 && now - s.listing_since >= LIST_MAY_TAKE { let _ = Native.run_stop(s.listing, 1u64) }
+    if wants_shortcuts(s, now) { list_shortcuts(mut s, now) }
 }
 
 /// Report what went wrong in the background since the last turn.
@@ -348,7 +485,9 @@ fn poll_clipboard(mut s: State) -> bool needs { Native, std.sys.Clock } {
         return false
     }
     let bytes = Vec.filled<u8>(MAX_CLIP, 0u8)
-    let n = Native.clipboard_text(stamp, mut bytes)
+    // A copied file has its name as a text too.
+    let files = Native.clipboard_files(stamp, mut bytes)
+    let n = if files == 0 { Native.clipboard_text(stamp, mut bytes) } else { files }
     // It changed, or was marked, while being read.
     if n < 0 { return true }
     s.clip_stamp = stamp
@@ -357,9 +496,9 @@ fn poll_clipboard(mut s: State) -> bool needs { Native, std.sys.Clock } {
     if text.len() > 0u64 {
         s.now = wall_seconds()
         // When an app is closed, a Linux desktop goes on offering what was copied there. That is no copy from the next app.
-        let again = !(s.os is .Mac) && s.clipboard.len() > 0u64 && s.clipboard[0].text == text
+        let again = !(s.os is .Mac) && s.clipboard.len() > 0u64 && s.clipboard[0].files == (files > 0) && s.clipboard[0].text == text
         let source = if again { "" } else { s.clip_from.clone() }
-        update(mut s, .ClipboardCaptured { text, from: source })
+        if files > 0 { update(mut s, .FilesCaptured { paths: text, from: source }) } else { update(mut s, .ClipboardCaptured { text, from: source }) }
         s.dirty = true
     } else if s.prefs.images {
         let about = Vec.filled<u8>(256u64, 0u8)

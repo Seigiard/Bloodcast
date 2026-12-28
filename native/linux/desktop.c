@@ -335,6 +335,35 @@ static void add_from(Apps *a, const char *path, const char *group, const char *k
     free(text);
 }
 
+static bool is_editor(const char *path) {
+    char *text = bloodcast_read_file(path, NULL), *kinds = text ? bloodcast_entry(text, "Desktop Entry", "Categories", false) : NULL, *terminal = text ? bloodcast_entry(text, "Desktop Entry", "Terminal", false) : NULL;
+    bool is = kinds && strstr(kinds, "TextEditor") && !(terminal && !strcmp(terminal, "true"));
+    free(kinds);
+    free(terminal);
+    free(text);
+    return is;
+}
+
+// Word processors open plain text too, but an editor is what it is for. So those come first when nobody chose.
+static void add_for_text(Apps *a) {
+    char *found[32];
+    Apps all = { found, 0, 32, {}, a->not_count };
+    memcpy(all.not, a->not, sizeof all.not);
+    for (const char *const *dir = bloodcast_data_dirs(); *dir; dir++) {
+        char *path = bloodcast_format("%s/applications/mimeinfo.cache", *dir);
+        add_from(&all, path, "MIME Cache", "text/plain");
+        free(path);
+    }
+    for (int rest = 0; rest < 2; rest++) for (size_t i = 0; i < all.n; i++) {
+        if (!found[i] || (!rest && !is_editor(found[i]))) continue;
+        bool there = a->n >= a->most;
+        for (size_t k = 0; k < a->n; k++) there |= !strcmp(a->out[k], found[i]);
+        if (there) free(found[i]);
+        else a->out[a->n++] = found[i];
+        found[i] = NULL;
+    }
+}
+
 static void add_kind(Apps *a, const char *kind) {
     // The lists of the desktop at hand come before those for all.
     char *lists[64];
@@ -355,6 +384,7 @@ static void add_kind(Apps *a, const char *kind) {
         lists[n++] = bloodcast_format("%s/applications/mimeapps.list", *dir);
         lists[n++] = bloodcast_format("%s/applications/defaults.list", *dir);
     }
+    size_t before = a->n;
     for (size_t i = 0; i < n; i++) add_from(a, lists[i], "Default Applications", kind);
     for (size_t i = 0; i < n; i++) {
         add_from(a, lists[i], "Added Associations", kind);
@@ -363,6 +393,7 @@ static void add_kind(Apps *a, const char *kind) {
         free(gone);
         free(text);
     }
+    if (a->n == before && !strcmp(kind, "text/plain")) add_for_text(a);
     for (const char *const *dir = bloodcast_data_dirs(); *dir; dir++) {
         char *path = bloodcast_format("%s/applications/mimeinfo.cache", *dir);
         add_from(a, path, "MIME Cache", kind);

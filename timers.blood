@@ -1,5 +1,5 @@
-/// Timers: what starts one, the rows of those that run, and what happens at the end. They live in memory only
-/// and end when Bloodcast quits.
+/// Timers: what starts one, the rows of those that run, and what happens at the end. `timers.txt` keeps them while
+/// Bloodcast doesn't run.
 namespace bloodcast
 
 @derive(Eq)
@@ -8,13 +8,13 @@ pub struct Timer {
     pub id: i64 = 0
     /// What it is for, or `""`.
     pub name: str = ""
-    /// How long it was set for, in seconds.
+    /// How long it was set for, in seconds, or 0 for an alarm, which was set for the time that `ends` tells.
     pub secs: i64
     /// When it is up, in seconds since 1970.
     pub ends: i64 = 0
 }
 
-/// Longer ones are for a calendar, which does not forget them when Bloodcast quits.
+/// Longer ones are alarms, which tell their day.
 priv const LONGEST_TIMER: i64 = 86400
 priv const LONGEST_NAME: u64 = 60
 /// A timer that is up for longer, in seconds, was up while the computer slept.
@@ -182,6 +182,87 @@ pub fn asked_timers(query: str) -> Vec<Timer> {
     none
 }
 
+/// The alarms that `query` asks for: `alarm 7am`, `remind me to call on friday at 5pm`, `5pm reminder`. There are two when
+/// it can be in the morning and in the evening. A reminder does with a day alone.
+pub fn asked_alarms(query: str, m: Moment) -> Vec<Timer> {
+    let none: Vec<Timer> = []
+    if query.len() > MAX_ASKED { return none }
+    let words = timer_words_in(query)
+    let n = words.len()
+    if n == 0u64 { return none }
+    let reminds = n > 2u64 && among(words[0], "remind") && among(words[1], "me")
+    let lead: u64 = if reminds { 2u64 } else if n > 1u64 && among(words[0], "set|start|new|create|add") { 1u64 } else { 0u64 }
+    if !reminds && lead + 1u64 < n && among(words[lead], "a|an|the|my") { lead += 1 }
+    if !reminds && !among(words[lead], ALARM_WORDS) {
+        // 5pm alarm for tea
+        for i in lead + 1u64..n { if among(words[i], ALARM_WORDS) { return alarms(moments_meant(joined_words(words, lead, i), m, Enough {}), name_in(words, i + 1u64, n)) } }
+        return none
+    }
+    let from = if reminds { lead } else { lead + 1u64 }
+    if from >= n {
+        if !among(words[lead], "alarm") { return none }
+        let early: Vec<Timer> = []
+        for clock in ["7am", "8am", "9am"] { for t in alarms(times_meant(clock, m, false), "") { early.push(t.clone()) } }
+        return early
+    }
+    // The time first
+    let said = among(words[from], if reminds { "at|by|for|on" } else { "at|by|for|on|to|until|till|til" })
+    let start = if said { from + 1u64 } else { from }
+    let to = n
+    while to > start {
+        let text = joined_words(words, start, to)
+        if text.len() > 1u64 && ends_time(text) { text = text[0u64..text.len() - 1u64].clone() }
+        let got = moments_meant(text, m, Enough { hour: said || (!reminds && among(words[lead], "alarm")), day: reminds })
+        if got.len() > 0u64 { return if to < n && goes_past(words, to, all_digits(words[to - 1u64])) { none } else { alarms(got, name_in(words, to, n)) } }
+        to -= 1
+    }
+    // The time last
+    for i in from + 1u64..n {
+        if is_of_day(words[i - 1u64]) || among(words[i - 1u64], "at|by|before|after|until|till|and|or|from|to|past|half|quarter") { continue }
+        let at = i + 1u64 < n && among(words[i], "at|by")
+        // Gifts for christmas are not bought on that day.
+        let alone = reminds && !among(words[i - 1u64], "for|about|of|the|with|than|since|like|to|that|this|next|last|every|each|a")
+        let got = moments_meant(joined_words(words, i, n), m, Enough { hour: at, day: alone })
+        if got.len() > 0u64 { return alarms(got, name_in(words, from, i)) }
+    }
+    none
+}
+
+priv const ALARM_WORDS: str = "alarm|timer|reminder|countdown"
+
+/// Whether `word` is a part of a day that was not read, such as the Friday in `5pm on friday`.
+priv fn is_of_day(word: str) -> bool {
+    let r = read(word)
+    r.any("on|next|tomorrow|today|tonight") || r.one_of(WEEKDAYS) is .Some(_) || r.one_of(MONTHS) is .Some(_)
+}
+
+/// Whether what comes after a time makes it another one, or none: `5 to 6`, `5 minutes`. After an hour without am or pm
+/// it takes a word that ends it.
+priv fn goes_past(words: Vec<str>, to: u64, bare: bool) -> bool {
+    let next = words[to].clone()
+    if is_of_day(next) || among(next, "and|or|before|after|past|ago|until|till|-|am|pm|a.m.|p.m.") || is_digit(next.byte(0u64)) { return true }
+    if among(next, "to") && to + 1u64 < words.len() { return is_digit(words[to + 1u64].byte(0u64)) }
+    bare && !among(next, "for|to|called|named|about|that|:")
+}
+
+priv fn alarms(at: Vec<i64>, name: str) -> Vec<Timer> { [Timer { secs: 0, ends: t, name: name.clone() } for t in at] }
+
+/// For how long to be reminded of what has no time yet, in minutes.
+priv const REMINDED: Vec<i64> = [10, 30, 60]
+
+/// `remind me to call Ada`, as long as no time is said.
+priv fn open_reminder(query: str) -> Vec<Timer> {
+    let words = timer_words_in(query)
+    let n = words.len()
+    if n < 2u64 || query.len() > MAX_ASKED || !among(words[0], "remind") || !among(words[1], "me") { return [] }
+    if n == 2u64 || (n == 3u64 && among(words[2], "to|about|that|in|at|on|of")) { return [Timer { secs: m * 60 } for m in REMINDED] }
+    if n == 3u64 || !among(words[2], "to|about|that") { return [] }
+    let to = n
+    // At what is still to come.
+    while to > 4u64 && among(words[to - 1u64], "at|by|on|in|for") { to -= 1 }
+    [Timer { secs: m * 60, name: name_in(words, 2u64, to) } for m in REMINDED]
+}
+
 priv fn offered() -> Vec<Timer> { [Timer { secs: m * 60 } for m in OFFERED] }
 
 priv fn one_timer(t: Option<Timer>) -> Vec<Timer> {
@@ -205,7 +286,45 @@ priv fn timer_words(secs: i64) -> str {
     "${out}Timer"
 }
 
-pub fn timer_title(t: Timer) -> str { if t.name.len() > 0u64 { t.name.clone() } else { timer_words(t.secs) } }
+/// The day of `at` where it is not today: `Tomorrow`, `Friday`, or with its date.
+priv fn told_day(s: State, at: i64) -> str {
+    let m = moment_of(s)
+    let day = day_at(at, m)
+    match day - local_day(m) {
+        -1 => "Yesterday"
+        0 => ""
+        1 => "Tomorrow"
+        ahead if ahead > 1 && ahead < 7 => weekday_name(day)
+        _ => day_text(day, m)
+    }
+}
+
+/// The same with the time, in the middle of a sentence: `at 5:00 PM`, `tomorrow at 9:00 AM`, `on Friday at 3:00 PM`.
+priv fn when_up(s: State, at: i64) -> str {
+    let day = told_day(s, at)
+    let lead = match day {
+        "" => ""
+        "Tomorrow" => "tomorrow "
+        "Yesterday" => "yesterday "
+        _ => "on $day "
+    }
+    "${lead}at ${time_of_day(s, at)}"
+}
+
+pub fn timer_title(s: State, t: Timer) -> str { if t.name.len() > 0u64 { t.name.clone() } else if t.secs == 0 { "Alarm for ${time_of_day(s, t.ends)}" } else { timer_words(t.secs) } }
+
+/// What starts `t`.
+priv fn start_row(s: State, t: Timer, score: i64) -> ResultItem {
+    let alarm = t.secs == 0
+    let note = t.name.clone()
+    if alarm {
+        // Before the name, which can be long.
+        let day = told_day(s, t.ends)
+        if day.len() == 0u64 { day = "In ${length_text(std.num.max<i64>((t.ends - s.now + 59) / 60, 1) * 60)}" }
+        note = if note.len() > 0u64 { "$day · $note" } else { day }
+    }
+    ResultItem { kind: .Timer, title: if alarm { "Set Alarm for ${time_of_day(s, t.ends)}" } else { "Start ${timer_words(t.secs)}" }, note, payload: if alarm { "alarm" } else { "timer" }, action: .StartTimer(t.clone()), score, section: "Results" }
+}
 
 /// `9:05` or `1:09:05`, until `t` is up.
 pub fn time_left(t: Timer, now: i64) -> str {
@@ -216,20 +335,35 @@ pub fn time_left(t: Timer, now: i64) -> str {
     if left < 3600 { "$mins:$tail left" } else { "${left / 3600}:${if mins < 10 { "0" } else { "" }}$mins:$tail left" }
 }
 
+/// The same for the row of `t`, which tells the day when it is more than one away.
+priv fn left_text(s: State, t: Timer) -> str {
+    if t.ends - s.now < 86400 { return time_left(t, s.now) }
+    let m = moment_of(s)
+    let day = told_day(s, t.ends)
+    "${if day.contains(",") { short_day(day_at(t.ends, m), m) } else { day }}, ${time_of_day(s, t.ends)}"
+}
+
 /// The same for VoiceOver, which would start anew with every second.
 pub fn spoken_left(s: State, item: ResultItem) -> str {
     let .StopTimer(id) = item.action else { return item.note.clone() }
-    for t in s.timers { if t.id == id { return if t.ends - s.now < 60 { "less than a minute left" } else { "${length_text((t.ends - s.now) / 60 * 60)} left" } } }
+    for t in s.timers { if t.id == id { return if t.ends - s.now >= 86400 { left_text(s, t) } else if t.ends - s.now < 60 { "less than a minute left" } else { "${length_text((t.ends - s.now) / 60 * 60)} left" } } }
     ""
 }
 
-priv fn running_row(t: Timer, now: i64, score: i64, section: str) -> ResultItem {
-    ResultItem { kind: .Timer, title: timer_title(t), note: time_left(t, now), payload: "timer", action: .StopTimer(t.id), confirm: true, score, section: section.clone() }
+priv fn running_row(s: State, t: Timer, score: i64, section: str) -> ResultItem {
+    ResultItem { kind: .Timer, title: timer_title(s, t), note: left_text(s, t), payload: if t.secs == 0 { "alarm" } else { "timer" }, action: .StopTimer(t.id), confirm: true, score, section: section.clone() }
 }
 
 /// The timers that run, the next one to be up first, above everything else in the list of an empty search.
 pub fn add_running(mut out: Vec<ResultItem>, s: State) {
-    for t in s.timers { out.push(running_row(t, s.now, RUNNING_SCORE - t.ends, "Timers")) }
+    for t in s.timers { out.push(running_row(s, t, RUNNING_SCORE - t.ends, "Timers")) }
+    if s.watch is .None { return }
+    // It is among the favorites or the system actions otherwise.
+    for r in mut out {
+        if !is_watch(r) { continue }
+        r.section = "Timers"
+        r.score = RUNNING_SCORE
+    }
 }
 
 /// Above favorites, also with the time that a timer is up taken off.
@@ -240,29 +374,33 @@ priv const RUNNING_SCORE: i64 = 1000000000000
 priv fn sought_timer(typed: str) -> str {
     let words = timer_words_in(typed)
     let from: u64 = if among(words[0u64], if words.len() > 1u64 { "stop|cancel|end" } else { "stop" }) { 1u64 } else { 0u64 }
-    std.text.join([words[i].clone() for i in from..words.len() if !among(words[i], "timer|timers|the|my|all")], " ")
+    std.text.join([words[i].clone() for i in from..words.len() if !among(words[i], "timer|timers|alarm|alarms|the|my|all")], " ")
 }
 
 /// An app whose name begins with it comes first.
 priv const STOP_SCORE: i64 = 830
 
 /// What `typed` finds of the timers that run, and what it starts. Returns whether it asks for timers.
-pub fn add_timers(mut out: Vec<ResultItem>, s: State, f: Search, typed: str, sure: i64) -> bool {
+pub fn add_timers(mut out: Vec<ResultItem>, s: State, f: Search, typed: str, sure: i64, m: Moment) -> bool {
     let asked = asked_timers(typed)
+    if asked.len() == 0u64 { asked = asked_alarms(typed, m) }
+    if asked.len() == 0u64 { asked = open_reminder(typed) }
     let sought = if s.timers.len() > 0u64 { plain(sought_timer(typed)) } else { "" }
     // Return on `timer` goes to those that run, and on `new timer` it starts one.
-    let all = if asked.len() > 1u64 { if eq_ci(typed, "timer") { sure + 100 } else { sure - 100 } } else if sought.len() > 0u64 { 0 } else if eq_ci(typed, "stop") { STOP_SCORE } else { sure }
+    let all = if asked.len() > 1u64 { if among(typed, "timer|alarm") { sure + 100 } else { sure - 100 } } else if sought.len() > 0u64 { 0 } else if eq_ci(typed, "stop") { STOP_SCORE } else { sure }
     for t in s.timers {
-        let as_typed = best_score(f.q, timer_title(t), "Timer")
-        let as_sought = best_score(sought, timer_title(t), "")
+        let as_typed = best_score(f.q, timer_title(s, t), if t.secs == 0 { "Alarm" } else { "Timer" })
+        let as_sought = best_score(sought, timer_title(s, t), "")
         let fit = if all > 0 { all } else if as_sought > as_typed { as_sought } else { as_typed }
-        if fit > 0 { out.push(running_row(t, s.now, fit, "Results")) }
+        if fit > 0 { out.push(running_row(s, t, fit, "Results")) }
     }
-    for i in 0..asked.len() {
-        let t = asked[i].clone()
-        out.push(ResultItem { kind: .Timer, title: "Start ${timer_words(t.secs)}", note: t.name.clone(), payload: "timer", action: .StartTimer(t), score: sure - i.to_i64(), section: "Results" })
+    // An app for alarms comes before the hours that `alarm` offers.
+    let first = if eq_ci(typed, "alarm") { OFFER_SCORE } else { sure }
+    for i in 0..asked.len() { out.push(start_row(s, asked[i], first - i.to_i64())) }
+    if asked.len() == 0u64 {
+        if lone_span(typed) is .Some(secs) { out.push(start_row(s, Timer { secs }, OFFER_SCORE)) }
+        if lone_clock(read(typed), m) is .Some(ends) { out.push(start_row(s, Timer { secs: 0, ends }, OFFER_SCORE)) }
     }
-    if asked.len() == 0u64 { if lone_span(typed) is .Some(secs) { out.push(ResultItem { kind: .Timer, title: "Start ${timer_words(secs)}", payload: "timer", action: .StartTimer(Timer { secs }), score: OFFER_SCORE, section: "Results" }) } }
     asked.len() > 0u64
 }
 
@@ -273,7 +411,7 @@ priv const OFFER_SCORE: i64 = 320
 priv fn lone_span(typed: str) -> Option<i64> {
     let words = timer_words_in(typed)
     let n = words.len()
-    if n == 0u64 || !is_digit(words[0].byte(0u64)) || typed.contains(":") || ends_with_ci(words[n - 1u64], "s") && plain_number(words[n - 1u64][0u64..words[n - 1u64].len() - 1u64]) is .Some(_) { return .None }
+    if n == 0u64 || !(is_digit(words[0].byte(0u64)) || (n > 1u64 && among(words[0], "half"))) || typed.contains(":") || ends_with_ci(words[n - 1u64], "s") && plain_number(words[n - 1u64][0u64..words[n - 1u64].len() - 1u64]) is .Some(_) { return .None }
     let secs = timer_span(words, 0u64, n, false)?
     if secs >= 60 && secs < LONGEST_TIMER { .Some(secs) } else { .None }
 }
@@ -283,9 +421,10 @@ pub fn set_timer(mut s: State, asked: Timer, now: i64) {
     let t = asked.clone()
     t.id = 1
     for other in s.timers { if other.id >= t.id { t.id = other.id + 1 } }
-    t.ends = now + t.secs
+    if t.secs > 0 { t.ends = now + t.secs }
     s.timers.push(move t)
     s.timers.sort_by { a, b => a.ends.cmp(b.ends) }
+    s.timers_dirty = true
 }
 
 /// Give timer `id` that many more seconds, or with 0 all of its time again.
@@ -294,42 +433,52 @@ pub fn more_time(mut s: State, id: i64, secs: i64) {
     s.timers[at].ends = if secs > 0 { s.timers[at].ends + secs } else { s.now + s.timers[at].secs }
     let ends = s.timers[at].ends
     s.timers.sort_by { a, b => a.ends.cmp(b.ends) }
+    s.timers_dirty = true
     rebuild(mut s)
-    say(mut s, "Up at ${time_of_day(s, ends)}")
+    say(mut s, "Up ${when_up(s, ends)}")
 }
 
 /// Take out and return the timers that are up.
 pub fn timers_up(mut s: State, now: i64) -> Vec<Timer> {
     let up: Vec<Timer> = [t.clone() for t in s.timers if t.ends <= now]
-    if up.len() > 0u64 { s.timers.retain(|t| t.ends > now) }
+    if up.len() > 0u64 {
+        s.timers.retain(|t| t.ends > now)
+        s.timers_dirty = true
+    }
     up
 }
 
 /// Move the time left on by to `now`. Nothing else in the list changes.
 pub fn tick(mut s: State, now: i64) {
-    if s.timers.len() == 0u64 || s.now == now { return }
+    let runs = if s.watch is .Some(w) { w.since > 0 } else { false }
+    if (s.timers.len() == 0u64 && !runs) || s.now == now { return }
     s.now = now
+    let watch = if runs { watch_note(s) } else { "" }
+    let left: Vec<(i64, str)> = [(t.id, left_text(s, t)) for t in s.timers]
     for r in mut s.results {
+        if runs && is_watch(r) {
+            r.note = watch.clone()
+            s.dirty = true
+        }
         let .StopTimer(id) = r.action else { continue }
-        for t in s.timers { if t.id == id { r.note = time_left(t, now) } }
+        for t in left { if t.0 == id { r.note = t.1.clone() } }
         s.dirty = true
     }
 }
 
-/// What is said when `up` have ended.
+/// What is said when `up` have ended, and `now` is the time of `s` or a little later.
 pub fn up_line(s: State, up: Vec<Timer>, now: i64) -> str {
-    let names = std.text.join([timer_title(t) for t in up], ", ")
-    if now - up[0u64].ends > LATE { "Time was up at ${time_of_day(s, up[0u64].ends)}: $names" } else { "Time is up: $names" }
+    let names = std.text.join([timer_title(s, t) for t in up], ", ")
+    if now - up[0u64].ends > LATE { "Time was up ${when_up(s, up[0u64].ends)}: $names" } else { "Time is up: $names" }
 }
 
 fn start_timer(mut s: State, asked: Timer) needs { Native, std.sys.Clock } {
     let now = wall_seconds()
     set_timer(mut s, asked, now)
-    Native.keep_time(1u64)
     s.want_hide = true
     s.dirty = true
     learn_style(mut s)
-    Native.tell("${if asked.name.len() > 0u64 { asked.name.clone() } else { "Timer" }} at ${time_of_day(s, now + asked.secs)}")
+    Native.tell("${if asked.name.len() > 0u64 { asked.name.clone() } else if asked.secs == 0 { "Alarm" } else { "Timer" }} ${when_up(s, if asked.secs == 0 { asked.ends } else { now + asked.secs })}")
 }
 
 fn stop_timer(mut s: State, id: i64) needs { Native } {
@@ -337,9 +486,9 @@ fn stop_timer(mut s: State, id: i64) needs { Native } {
         finish(mut s, false, "That timer is up already")
         return
     }
-    let title = timer_title(s.timers[at])
+    let title = timer_title(s, s.timers[at])
     s.timers.retain(|t| t.id != id)
-    if s.timers.len() == 0u64 { Native.keep_time(0u64) }
+    s.timers_dirty = true
     finish(mut s, true, "")
     Native.tell("Stopped $title")
 }
@@ -347,15 +496,19 @@ fn stop_timer(mut s: State, id: i64) needs { Native } {
 /// Ring for the timers that are up, and move on the time of the others while the palette is open. Returns whether
 /// it rang.
 fn poll_timers(mut s: State, now: i64, visible: bool) -> bool needs { Native } {
-    if s.timers.len() == 0u64 { return false }
-    if s.sandbox { return false }
+    if !s.sandbox && visible && s.timers.len() == 0u64 { tick(mut s, now) }
+    if s.sandbox || (s.timers.len() == 0u64 && !s.time_kept) { return false }
     let up = timers_up(mut s, now)
+    // One that is days away lets the computer sleep until then.
+    let keeps = s.timers.any(|t| t.secs > 0 || t.ends - now <= 86400)
+    if keeps != s.time_kept { Native.keep_time(if keeps { 1u64 } else { 0u64 }) }
+    s.time_kept = keeps
+    s.nearly_up = s.timers.len() > 0u64 && s.timers[0u64].ends - now < 3
     if up.len() > 0u64 {
+        s.now = now
         learn_style(mut s)
         Native.ring(up_line(s, up, now))
-        if s.timers.len() == 0u64 { Native.keep_time(0u64) }
         if visible {
-            s.now = now
             rebuild_around(mut s)
             say(mut s, up_line(s, up, now))
             s.dirty = true
@@ -373,14 +526,49 @@ pub fn timers_text(all: Vec<Timer>) -> str { std.text.join(["${t.ends} ${t.secs}
 pub fn read_timers(text: str, mut out: Vec<Timer>) -> bool {
     if text.len() == 0u64 { return true }
     for line in text.split("\r") {
-        let words = line.split(" ")
-        if words.len() < 3u64 { return false }
-        let ends = plain_long(words[0])
-        let secs = plain_long(words[1])
-        if ends <= 0 || secs <= 0 { return false }
-        out.push(Timer { id: out.len().to_i64() + 1, ends, secs, name: line[words[0].len() + words[1].len() + 2u64..].clone() })
+        let .Some(t) = read_timer(line, out.len().to_i64() + 1) else { return false }
+        out.push(t.clone())
     }
     true
+}
+
+priv fn read_timer(line: str, id: i64) -> Option<Timer> {
+    let words = line.split(" ")
+    if words.len() < 3u64 { return .None }
+    let ends = plain_long(words[0])
+    let secs = plain_long(words[1])
+    if ends <= 0 || secs < 0 || (secs == 0 && words[1] != "0") { return .None }
+    .Some(Timer { id, ends, secs, name: line[words[0].len() + words[1].len() + 2u64..].clone() })
+}
+
+/// The timers that ran when Bloodcast quit, in the order in which they are up. A line that was damaged is left out.
+fn load_timers(mut problems: Vec<str>) -> Vec<Timer> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Timer> = []
+    for line in read_own("timers.txt", mut problems).lines() {
+        // The end of all time is no time to count with.
+        if read_timer(line.trim_start(), out.len().to_i64() + 1) is .Some(t) { if t.ends < 100000000000 && t.secs <= LONGEST_TIMER && !line.contains("\t") && !line.contains("\r") { out.push(t.clone()) } }
+    }
+    out.sort_by { a, b => a.ends.cmp(b.ends) }
+    out
+}
+
+/// The stopwatch as it was when Bloodcast quit. Its line stands before the timers.
+fn load_watch() -> Option<Watch> needs { std.sys.Fs, std.sys.Env } {
+    let ignored: Vec<str> = []
+    for line in read_own("timers.txt", mut ignored).lines() {
+        if line.starts_with(KEPT_WATCH) { return read_watch(line[KEPT_WATCH.len()..].clone()) ?? Option.None }
+    }
+    .None
+}
+
+/// What begins its line. Bloodcast before 0.2 takes that for a damaged timer, and leaves it out.
+priv const KEPT_WATCH: str = "stopwatch "
+
+/// Write the timers that run and the stopwatch, if they changed. Returns false when that failed.
+fn save_timers(mut s: State) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !s.timers_dirty { return true }
+    s.timers_dirty = false
+    s.sandbox || write_own("timers.txt", "${if s.watch is .Some(_) { "$KEPT_WATCH${kept_watch(s.watch)}\n" } else { "" }}${timers_text(s.timers).replace("\r", "\n")}\n")
 }
 
 priv fn plain_long(text: str) -> i64 { try { std.text.parse_i64(text)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } }

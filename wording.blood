@@ -1,0 +1,87 @@
+/// Texts that are turned into others while they are typed: `uppercase hello`, `base64 hello`, `hello world in snake case`,
+/// `length of hello`, and some text to fill a page with.
+namespace bloodcast
+
+/// What asks for a way to write something: before the text, and after it behind `in`, `to` or `as`.
+priv const WAYS: Vec<(Recast, str, str)> = [
+    (.FromBase64, "decode base64|base64 decode|decode from base64|from base64", "")
+    (.Base64, "encode base64|base64 encode|base64", "base64")
+    (.UrlDecoded, "url decode|urldecode|decode url", "")
+    (.UrlEncoded, "url encode|urlencode|encode url|percent encode", "url encoding")
+    (.Upper, "uppercase|upper case|all caps", "uppercase|upper case|capitals|all caps|caps")
+    (.Lower, "lowercase|lower case", "lowercase|lower case")
+    (.Title, "title case|titlecase", "title case")
+    (.Sentence, "sentence case", "sentence case")
+    (.Camel, "camel case|camelcase", "camel case|camelcase")
+    (.Snake, "snake case|snake_case", "snake case|snake_case")
+    (.Kebab, "kebab case|kebab-case|slugify|slug", "kebab case|kebab-case")
+]
+
+/// `typed` without its first `skip` words and its last `drop` ones, and with the spaces in between as they are.
+priv fn inner_text(typed: str, skip: u64, drop: u64) -> str {
+    let from: u64 = 0
+    for _ in 0..skip {
+        while from < typed.len() && typed.byte(from) == 32u8 { from += 1 }
+        while from < typed.len() && typed.byte(from) != 32u8 { from += 1 }
+    }
+    let to = typed.len()
+    for _ in 0..drop {
+        while to > from && typed.byte(to - 1u64) == 32u8 { to -= 1 }
+        while to > from && typed.byte(to - 1u64) != 32u8 { to -= 1 }
+    }
+    typed[from..to].trim()
+}
+
+/// The way that `typed` asks for, and the text that it is for.
+priv fn asked_way(typed: str) -> Option<(Recast, str)> {
+    let words = said_words(typed)
+    let n = words.len()
+    if n < 2u64 { return .None }
+    for w in WAYS {
+        let lead = led_by(words, 0u64, w.1)
+        if lead > 0u64 && lead < n {
+            return .Some((w.0, inner_text(typed, lead, 0u64)))
+        }
+        for tail in w.2.split("|") {
+            let long = tail.split(" ").len()
+            if tail.len() > 0u64 && n > long + 1u64 && among(words[n - long - 1u64], "in|to|as") && led_by(words, n - long, tail) > 0u64 { return .Some((w.0, inner_text(typed, 0u64, long + 1u64))) }
+        }
+    }
+    .None
+}
+
+/// Longer texts are turned from the clipboard history, with Paste As.
+priv const MAX_TURNED: u64 = 4096
+
+/// The answer to a question about a text.
+pub fn text_answer(typed: str) -> Option<Answer> {
+    if typed.len() > MAX_TURNED { return .None }
+    if asked_way(typed) is .Some((way, text)) { return way.of(text).map { move t => Answer { text: t, note: way.label() } } }
+    let words = said_words(typed)
+    let lead = led_by(words, 0u64, "length of|how long is the word|count characters in|character count of|characters in|word count of|count words in")
+    if lead > 0u64 && lead < words.len() {
+        let text = inner_text(typed, lead, 0u64)
+        let signs = std.text.grapheme_count(text).to_i64()
+        return .Some(Answer { text: counted(signs, "character"), note: counted(said_words(text).len().to_i64(), "word"), copy: "$signs" })
+    }
+    filler(words)
+}
+
+/// What printers have filled pages with since the 1960s.
+priv const FILLER: [str; 3] = [
+    "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum."
+    "Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi architecto beatae vitae dicta sunt explicabo. Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt."
+    "At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident, similique sunt in culpa qui officia deserunt mollitia animi, id est laborum et dolorum fuga."
+]
+
+/// `lorem ipsum`, or `lorem ipsum 3` for that many paragraphs.
+priv fn filler(words: Vec<str>) -> Option<Answer> {
+    let n = words.len()
+    if n == 0u64 || !among(words[0], "lorem") { return .None }
+    let from: u64 = if n > 1u64 && among(words[1], "ipsum") { 2u64 } else { 1u64 }
+    let end = if n > from + 1u64 && among(words[n - 1u64], "paragraph|paragraphs") { n - 1u64 } else { n }
+    let many: i64 = if end == from { 1 } else if end == from + 1u64 { plain_number(words[from])? } else { return .None }
+    if many < 1 || many > 50 { return .None }
+    let all: Vec<str> = [FILLER[i.to_u64() % 3u64].clone() for i in 0..many]
+    .Some(Answer { text: "Lorem ipsum dolor sit amet…", note: counted(many, "paragraph"), copy: std.text.join(all, "\n\n") })
+}

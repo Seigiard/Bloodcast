@@ -339,7 +339,7 @@ pub fn add_copies(mut out: Vec<str>, history: Vec<Clip>, most: u64) {
     let now = if out.len() > 0u64 { out[0u64].clone() } else { "" }
     for c in history {
         if out.len() > most { return }
-        if c.image.id == 0u64 && c.text != now { out.push(c.text.clone()) }
+        if c.is_words() && c.text != now { out.push(c.text.clone()) }
     }
 }
 

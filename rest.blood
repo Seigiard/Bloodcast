@@ -6,12 +6,15 @@ namespace bloodcast
 /// How long the palette and Settings must have been away, in nanoseconds.
 const REST_AFTER_NS: u64 = 60000000000
 
-/// What the next start needs to go on, as text: a line of facts with what was filled in last after it, then a
-/// line for each copy with the bytes of its two texts after it.
+/// What the next start needs to go on, as text: a line of facts with what was filled in last and the commands
+/// typed, the shortcuts of the Shortcuts app and the searches after it, then a line for each copy with the bytes of its two texts after it.
 pub fn pack(s: State) -> str {
-    let out = "${s.clip_stamp}\t${if s.paused { "1" } else { "0" }}\t${s.news.ask_at}\t${s.news.latest}\t${s.fill_stamp}\t${s.fill_from.len()}\t${moved_text(s.windows.moved)}\t${s.awake}\t${timers_text(s.timers)}\t${timers_text(s.rung)}\t${s.clip_passed}\t${if s.can_paste { "1" } else { "0" }}\n${s.fill_from}"
+    let lines = std.text.join(s.lines, "\n")
+    let told = shortcuts_text(s.shortcuts)
+    let past = std.text.join(s.past, "\n")
+    let out = "${s.clip_stamp}\t${if s.paused { "1" } else { "0" }}\t${s.news.ask_at}\t${s.news.latest}\t${s.fill_stamp}\t${s.fill_from.len()}\t${moved_text(s.windows.moved)}\t${s.awake}\t${timers_text(s.timers)}\t${timers_text(s.rung)}\t${s.clip_passed}\t${if s.can_paste { "1" } else { "0" }}\t${lines.len()}\t${s.shortcuts_at}\t${told.len()}\t${kept_watch(s.watch)}\t${past.len()}\n${s.fill_from}$lines$told$past"
     for c in s.clipboard {
-        out.push("${c.at}\t${c.stamp}\t${c.from.len()}\t${c.text.len()}\t${c.image.id}\t${c.image.w}\t${c.image.h}\t${c.image.bytes}\t${c.pin}\n")
+        out.push("${c.at}\t${c.stamp}\t${c.from.len()}\t${c.text.len()}\t${c.image.id}\t${c.image.w}\t${c.image.h}\t${c.image.bytes}\t${c.pin}\t${if c.files { 1u64 } else { 0u64 }}\n")
         out.push(c.from)
         out.push(c.text)
     }
@@ -39,9 +42,11 @@ pub fn unpack(mut s: State, text: str) -> bool {
     let .Some(head) = cut_line(text, 0u64) else { return false }
     // With four it comes from a Bloodcast that filled nothing in, with six from one that moved no windows, with seven
     // from one that kept nothing awake, with eight from one without timers, with nine from one
-    // that forgot those that were up, with ten from one that took what an app left behind for a copy from the next, and
-    // with eleven from one that asked whether it may paste before it showed the palette. Each was replaced while it ran.
-    if head.0.len() < 4u64 || head.0.len() == 5u64 || head.0.len() > 12u64 { return false }
+    // that forgot those that were up, with ten from one that took what an app left behind for a copy from the next, with
+    // eleven from one that asked whether it may paste before it showed the palette, with twelve from one that ran no
+    // typed commands, with thirteen from one that knew no shortcuts
+    // and had no stopwatch, and with sixteen from one that forgot the searches. Each was replaced while it ran.
+    if head.0.len() < 4u64 || head.0.len() == 5u64 || head.0.len() == 14u64 || head.0.len() == 15u64 || head.0.len() > 17u64 { return false }
     let moved: Vec<Moved> = []
     if head.0.len() > 6u64 && !read_moved(head.0[6], mut moved) { return false }
     let awake: i64 = 0
@@ -71,11 +76,40 @@ pub fn unpack(mut s: State, text: str) -> bool {
         fill_from = text[at..at + size.to_u64()].clone()
         at += size.to_u64()
     }
+    let lines: Vec<str> = []
+    if head.0.len() > 12u64 {
+        let .Some(size) = number(head.0[12]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        let said = text[at..at + size.to_u64()].clone()
+        for line in said.split("\n") { if line.len() > 0u64 { lines.push(line.clone()) } }
+        at += size.to_u64()
+    }
+    let shortcuts: Vec<AppleShortcut> = []
+    let told_at: i64 = 0
+    let watch: Option<Watch> = .None
+    if head.0.len() > 15u64 {
+        let .Some(when) = number(head.0[13]) else { return false }
+        let .Some(size) = number(head.0[14]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        let .Some(kept) = read_watch(head.0[15]) else { return false }
+        watch = kept
+        told_at = when
+        shortcuts = read_shortcuts(text[at..at + size.to_u64()].clone())
+        at += size.to_u64()
+    }
+    let past: Vec<str> = []
+    if head.0.len() > 16u64 {
+        let .Some(size) = number(head.0[16]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        let said = text[at..at + size.to_u64()].clone()
+        for line in said.split("\n") { if line.len() > 0u64 { past.push(line.clone()) } }
+        at += size.to_u64()
+    }
     let clips: Vec<Clip> = []
     while at < text.len() {
         let .Some(line) = cut_line(text, at) else { return false }
-        // Without the last one it comes from a Bloodcast that had no pins, and was replaced while it ran.
-        if line.0.len() != 8u64 && line.0.len() != 9u64 { return false }
+        // Without the last ones it comes from a Bloodcast that had no pins or no files, and was replaced while it ran.
+        if line.0.len() < 8u64 || line.0.len() > 10u64 { return false }
         let .Some(when) = number(line.0[0]) else { return false }
         let .Some(mark) = number(line.0[1]) else { return false }
         let .Some(from) = number(line.0[2]) else { return false }
@@ -91,10 +125,15 @@ pub fn unpack(mut s: State, text: str) -> bool {
         let middle = line.1 + from.to_u64()
         let end = middle + size.to_u64()
         if !text.is_char_boundary(middle) || !text.is_char_boundary(end) { return false }
-        clips.push(Clip { text: text[middle..end].clone(), at: when, from: text[line.1..middle].clone(), stamp: mark, image: Picture { id: numbers[0], w: numbers[1], h: numbers[2], bytes: numbers[3] }, pin: if numbers.len() > 4u64 { numbers[4] } else { 0u64 } })
+        clips.push(Clip { text: text[middle..end].clone(), at: when, from: text[line.1..middle].clone(), stamp: mark, image: Picture { id: numbers[0], w: numbers[1], h: numbers[2], bytes: numbers[3] }, pin: if numbers.len() > 4u64 { numbers[4] } else { 0u64 }, files: numbers.len() > 5u64 && numbers[5] == 1u64 })
         at = end
     }
     s.clipboard = move clips
+    s.lines = move lines
+    s.past = move past
+    s.shortcuts = move shortcuts
+    s.shortcuts_at = told_at
+    s.watch = watch
     s.clip_stamp = stamp
     s.clip_passed = passed
     s.fill_stamp = fill_stamp
@@ -114,7 +153,7 @@ pub fn unpack(mut s: State, text: str) -> bool {
 pub fn may_rest(s: State) -> bool {
     !s.sandbox && !s.pane.open && !s.pane.show && s.action is .None && s.notices.len() == 0u64 && s.transform.stage is .Idle && s.notice.len() == 0u64 && !s.news.asking && !s.rates.asking
         && !s.toggle && !s.summon && !s.want_hide && !s.want_quit && !s.need_reload && s.changed.len() == 0u64
-        && s.binding_edits.len() == 0u64 && !s.habits_dirty
+        && s.binding_edits.len() == 0u64 && !s.habits_dirty && !s.timers_dirty && s.jobs.len() == 0u64 && s.listing == 0u64 && s.filed.len() == 0u64
 }
 
 /// Whether something was asked for that needs the palette, Settings or the main loop.
@@ -188,6 +227,7 @@ fn rest(mut s: State) -> u32 needs { ui.WindowHost, Native, std.sys.Clock, std.s
         Native.turn()
         pressed = Native.pressed_key().to_u32()
         if Native.reopened() == 1u64 { s.summon = true }
+        poll_wanted(mut s)
         poll_menus(mut s)
         if pressed != 0u32 && act_resting(mut s, pressed) {
             pressed = 0
@@ -198,6 +238,7 @@ fn rest(mut s: State) -> u32 needs { ui.WindowHost, Native, std.sys.Clock, std.s
         poll_awake(mut s, wall_seconds())
         // The sound took memory, like the shortcuts below.
         if poll_timers(mut s, wall_seconds(), false) { acted_at = wall_seconds() }
+        let _ = save_timers(mut s)
         poll_news(mut s, wall_seconds())
         poll_rates(mut s, wall_seconds())
         if s.news.asking || s.rates.asking {

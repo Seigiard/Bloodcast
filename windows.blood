@@ -125,11 +125,30 @@ priv const LEAST_H: i64 = 200
 /// What else people call them, besides what all of them are found by.
 pub const WINDOW_WORDS: str = "Maximize|Fill Screen, Full Size, Zoom
 Almost Maximize|Nearly Full
-Center|Middle
+Center|Middle, Center Window
+Left Half|Left Side, Move Left, Split Screen Left, Half Screen
+Right Half|Right Side, Move Right, Split Screen Right, Half Screen
+Top Half|Upper Half, Move Up
+Bottom Half|Lower Half, Move Down
+Center Half|Middle Half
+Top Left Quarter|Top Left Corner, Upper Left
+Top Right Quarter|Top Right Corner, Upper Right
+Bottom Left Quarter|Bottom Left Corner, Lower Left
+Bottom Right Quarter|Bottom Right Corner, Lower Right
+First Third|Left Third
+Center Third|Middle Third
+Last Third|Right Third
+First Two Thirds|Left Two Thirds
+Center Two Thirds|Middle Two Thirds
+Last Two Thirds|Right Two Thirds
+First Fourth|First Quarter, Left Fourth
+Second Fourth|Second Quarter
+Third Fourth|Third Quarter
+Last Fourth|Last Quarter, Right Fourth
 Restore|Undo, Previous Size
 Make Larger|Bigger Grow Enlarge
 Make Smaller|Shrink Reduce
-Next Display|Move to Next Screen Monitor
+Next Display|Move to Next Screen Monitor, Other Screen Monitor Display
 Previous Display|Move to Previous Screen Monitor
 Toggle Full Screen|Fullscreen, Exit Full Screen
 Minimize|Dock, Hide Window"

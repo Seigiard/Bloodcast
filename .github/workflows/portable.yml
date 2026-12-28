@@ -6,13 +6,15 @@ on:
   pull_request:
   # For a branch that has no pull request.
   workflow_dispatch:
+  # A release takes what this packs.
+  workflow_call:
 
 # Pull requests run a stranger's code. This token can only read what is public anyway.
 permissions:
   contents: read
 
 concurrency:
-  group: portable-${{ github.ref }}
+  group: portable-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +36,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang-18 clang-19 llvm-18 pkg-config wayland-protocols libwayland-bin \
             libdbus-1-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libwayland-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-xfixes0-dev \
             libxcb-xinput-dev libxcb-xkb-dev libxcb-xtest0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxext-dev libegl-dev libgles-dev \
-            libegl1 libgles2 libgl1-mesa-dri libfontconfig1 libgdk-pixbuf-2.0-0 librsvg2-2 fonts-noto-color-emoji xvfb
+            libegl1 libgles2 libgl1-mesa-dri libfontconfig1 libgdk-pixbuf-2.0-0 librsvg2-2 fonts-noto-color-emoji xvfb rpm
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           echo "BLOOD_CC=$PWD/scripts/cc-linux.sh" >> "$GITHUB_ENV"
           ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"

@@ -25,7 +25,7 @@ pub struct CommandEntry {
     pub name: str
     pub kind: str
     pub value: str
-    /// The words after the kind: `confirm`, and for a shell line `show` or `copy`.
+    /// The words after the kind: `confirm`, and for a shell line `show`, `copy` or `tell`.
     pub words: str = ""
 }
 
@@ -66,7 +66,7 @@ priv const MAX_SNIPPET: u64 = 1000000
 /// In a quicklink URL, stands for the typed text.
 pub const QUERY_MARK: str = "{query}"
 
-priv const COMMANDS: str = "# Bloodcast commands (one per line: name<TAB>kind<TAB>value)\n# kind: url opens in the default browser, shell runs through zsh, app opens a path.\n# Write shell show to see what it prints, shell copy to copy that, and confirm after any kind to be asked first.\n# {query} asks what to put there. The first five urls with it are also offered for whatever you type.\n# Between the parts goes a tab, not spaces.\nSearch Google\turl\thttps://www.google.com/search?q={query}\nGitHub\turl\thttps://github.com\nHacker News\turl\thttps://news.ycombinator.com\nOpen config folder\tshell\topen ~/.bloodcast\n"
+priv const COMMANDS: str = "# Bloodcast commands (one per line: name<TAB>kind<TAB>value)\n# kind: url opens in the default browser, shell runs through zsh, app opens a path.\n# Write shell show to see what it prints, shell copy to copy that,\n# shell tell for its last line only, and confirm after any kind to be asked first.\n# {query} asks what to put there. The first five urls with it are also offered for whatever you type.\n# Between the parts goes a tab, not spaces.\nSearch Google\turl\thttps://www.google.com/search?q={query}\nGitHub\turl\thttps://github.com\nHacker News\turl\thttps://news.ycombinator.com\nOpen config folder\tshell\topen ~/.bloodcast\n"
 
 priv const WELCOME: str = "Welcome to Bloodcast\n\nSnippets are plain files in ~/.bloodcast/snippets. Type part of a file name in Bloodcast, then press Return to paste or copy its text.\n\nCommands live in ~/.bloodcast/commands.tsv.\n"
 
@@ -98,6 +98,12 @@ pub fn home_dir() -> str needs { std.sys.Env } {
 
 /// The folder with the user's own files, or `""` when HOME is unset.
 pub fn config_dir() -> str needs { std.sys.Env } { this_os().own_dir(home_dir(), std.sys.Env.var("XDG_CONFIG_HOME") ?? "") }
+
+/// Where `path` in the home folder is. What apps keep in `.config` on Linux goes along when that is somewhere else.
+pub fn home_path(home: str, path: str) -> str needs { std.sys.Env } {
+    let moved = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if (path == ".config" || path.starts_with(".config/")) && moved.starts_with("/") { "$moved${path[7u64..]}" } else { std.path.join(home, path) }
+}
 
 /// Single-line preview of `text`, at most 56 characters and a mark where it goes on.
 pub fn preview_of(text: str) -> str { one_line(text, 56u64) }
@@ -206,8 +212,10 @@ Lock Screen|Screen Lock, Mac Computer
 Sleep|Suspend Standby, Mac Computer
 Sleep Displays|Turn Off Screen Monitor
 Start Screen Saver|Screensaver
-Toggle Dark Mode|Light Mode Appearance Theme
+Toggle Dark Mode|Light Mode, Night Mode, Appearance Theme
 Toggle Wi-Fi|Turn Off Wireless WLAN
+Toggle Bluetooth|Turn Off Wireless Headphones
+Toggle Hidden Files|Show Hide Invisible Dot Files, Finder
 Show Desktop|Hide Windows
 Eject All Disks|Unmount Drives USB
 Open Trash|Bin, Recycle Bin
@@ -256,7 +264,7 @@ pub fn parse_commands(text: str, mut skipped: Vec<u64>) -> Vec<CommandEntry> {
         for w in std.text.ascii_lower_str(word).split(" ") { if w.trim().len() > 0u64 { words.push(w.trim()) } }
         let kind = if words.len() > 0u64 { words[0].clone() } else { "" }
         let known = kind == "url" || kind == "shell" || kind == "app"
-        for i in 1..words.len() { if words[i] != "confirm" && !(kind == "shell" && (words[i] == "show" || words[i] == "copy")) { known = false } }
+        for i in 1..words.len() { if words[i] != "confirm" && !(kind == "shell" && (words[i] == "show" || words[i] == "copy" || words[i] == "tell")) { known = false } }
         if value.len() > 0u64 && known {
             // A shell command may have tabs of its own. A link or a path has none: what follows is a note.
             let whole = if kind == "shell" { value.clone() } else { first_part(value).trim() }
@@ -465,12 +473,19 @@ pub fn builtin_commands() -> Vec<CommandEntry> {
         CommandEntry { name: "Open Windows", kind: "windows", value: "windows" }
         CommandEntry { name: "Menu Items", kind: "menus", value: "command" }
         CommandEntry { name: "Bookmarks", kind: "bookmarks", value: "bookmark" }
+        CommandEntry { name: "Recent Projects", kind: "projects", value: "code" }
         CommandEntry { name: "Running Processes", kind: "processes", value: "activity" }
+        CommandEntry { name: "Quick Notes", kind: "notes", value: "note" }
+        CommandEntry { name: "Latest Downloads", kind: "downloads", value: "import" }
+        CommandEntry { name: "Run a Command", kind: "command", value: "terminal" }
+        CommandEntry { name: "New Note", kind: "new-note", value: "note" }
         CommandEntry { name: "New Snippet", kind: "new-snippet", value: "file-text" }
         CommandEntry { name: "New Link", kind: "new-link", value: "link" }
+        CommandEntry { name: "New Script", kind: "new-script", value: "terminal" }
         CommandEntry { name: "Bloodcast Settings", kind: "settings", value: "sliders" }
         CommandEntry { name: "Import from Raycast", kind: "import", value: "import" }
         CommandEntry { name: "Shortcuts & Aliases", kind: "shortcuts", value: "keyboard" }
+        CommandEntry { name: "What You Can Type", kind: "examples", value: "idea" }
         CommandEntry { name: "Bloodcast Guide", kind: "guide", value: "book" }
         CommandEntry { name: "About Bloodcast", kind: "about", value: "info" }
         CommandEntry { name: "Reload Commands and Snippets", kind: "reload", value: "refresh" }

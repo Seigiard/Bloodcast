@@ -252,7 +252,8 @@ pub fn asked_money(query: str) -> Option<Exchange> {
     // usd to eur
     r.at = 0
     if r.money_code() is .Some(from) {
-        if from.1 && r.any("to|in|into") { if r.money_code() is .Some(to) { if to.1 && r.done() { return exchange(1.0, from.0, to.0) } } }
+        let _ = r.any("to|in|into")
+        if from.1 { if r.money_code() is .Some(to) { if to.1 && r.done() { return exchange(1.0, from.0, to.0) } } }
     }
     counted_money(unasked(query))
 }
@@ -585,7 +586,7 @@ pub const MONEY_KEY: str = "money:"
 pub fn money_choices(s: State, typed: str, score: i64) -> Vec<ResultItem> {
     if !s.prefs.currency || s.rates.each.len() == 0u64 { return [] }
     let .Some((amount, from, said)) = half_asked(typed) else { return [] }
-    let m = Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }
+    let m = moment_of(s)
     let fit: Vec<(bool, f64, ResultItem)> = []
     for line in MONEY_NAMES.lines() {
         let names = line.split("|")
@@ -605,11 +606,43 @@ pub fn money_choices(s: State, typed: str, score: i64) -> Vec<ResultItem> {
     out
 }
 
+/// `$20` alone in the currencies that the user converts to most, or else in those that most people do.
+pub fn lone_money(s: State, typed: str, score: i64) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    if !s.prefs.currency || s.rates.each.len() == 0u64 || !has_digit(typed) { return out }
+    let r = read(typed)
+    let start = r.at
+    let code = r.money_code()
+    let n = r.count()
+    // Euro 2024 is a cup.
+    if code is .None || r.tokens[0u64].text.len() > 3u64 {
+        r.at = start
+        n = r.count()
+        code = r.money_code()
+    }
+    let .Some(amount) = n else { return out }
+    let .Some((from, sure)) = code else { return out }
+    if !sure || !r.done() { return out }
+    let common: Vec<(f64, str)> = []
+    for line in MONEY_NAMES.lines() {
+        let to = line.split("|")[0].clone()
+        if to.len() > 0u64 && to != from { common.push((heat_of(s.habits, "$MONEY_KEY$to", s.now), to)) }
+    }
+    common.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    for c in common {
+        if out.len() == 3u64 { break }
+        let .Some(x) = exchange(amount, from, c.1) else { continue }
+        let .Some(a) = exchanged(x, s.rates, moment_of(s)) else { continue }
+        out.push(ResultItem { kind: .Calculator, title: a.text.clone(), note: a.note.clone(), payload: "equals", action: .Copy(a.copy.clone()), score: score - out.len().to_i64(), key: "$MONEY_KEY${c.1}", section: "Results" })
+    }
+    out
+}
+
 /// What Settings says about it.
 pub fn rates_line(s: State) -> str {
     let mac = s.os.pick("Mac", "computer")
     if !s.prefs.currency { return "Gets rates from Frankfurter once a day. What you type stays on this $mac" }
-    let m = Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }
+    let m = moment_of(s)
     let from = if s.rates.each.len() > 0u64 { "Rates from Frankfurter, ${date_text(s.rates.day(), m)}" } else { "" }
     if s.rates.asking && from.len() == 0u64 { return "Getting the rates…" }
     if s.rates.failed > 0 { return if from.len() > 0u64 { "$from. No newer ones came yet" } else { "Could not reach Frankfurter. Trying again later" } }
@@ -620,7 +653,7 @@ pub fn rates_line(s: State) -> str {
 pub fn money_row(s: State, typed: str, score: i64) -> Option<ResultItem> {
     let .Some(x) = asked_money(typed) else { return .None }
     if s.prefs.currency && s.rates.each.len() > 0u64 {
-        let .Some(a) = exchanged(x, s.rates, Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }) else { return .None }
+        let .Some(a) = exchanged(x, s.rates, moment_of(s)) else { return .None }
         return .Some(ResultItem { kind: .Calculator, title: a.text.clone(), note: a.note.clone(), payload: "equals", action: .Copy(a.copy.clone()), score, key: "$MONEY_KEY${x.to}", section: "Answer" })
     }
     let (title, note) = if !s.prefs.currency { ("Turn On Currency Conversion…", "Gets rates from Frankfurter once a day") } else if s.rates.failed > 0 { ("No Exchange Rates Yet", "Could not get them. Trying again later") } else { ("No Exchange Rates Yet", "Getting them now") }

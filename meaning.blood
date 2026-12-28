@@ -1,0 +1,225 @@
+/// `define serendipity` tells what a word means, from the dictionaries of macOS or from WordNet on Linux. Both are on this
+/// computer, and nothing is asked online.
+namespace bloodcast
+
+/// What asks for it, before the word.
+priv const MEANING_ASKS: str = "what is the meaning of|what is the definition of|what does|the meaning of|definition of|definition|define|meaning of"
+/// The most of them in all and for one part of speech.
+priv const MOST_MEANINGS: u64 = 9
+priv const MOST_OF_PART: u64 = 5
+priv const MEANING_LINES: u64 = 3
+pub const MEANING_LINE_H: f32 = 18.0
+/// How wide a line of one can get, before the key at its end.
+priv const MEANING_W: f32 = 600.0
+/// What a dictionary of English calls the kinds of words.
+priv const SPEECH_PARTS: str = "noun|verb|adjective|adverb|pronoun|preposition|conjunction|exclamation|determiner|interjection|abbreviation|prefix|suffix|contraction|article|plural noun|proper noun|modal verb|auxiliary verb|combining form|cardinal number|ordinal number|predeterminer|symbol"
+/// What comes after the meanings.
+priv const AFTERWARDS: [str; 5] = [" PHRASES ", " PHRASAL VERBS ", " DERIVATIVES ", " ORIGIN ", " USAGE "]
+
+@derive(Eq)
+pub struct Meaning {
+    /// The part of speech, or `""`.
+    pub part: str
+    /// The word it is about, which can be another form of the one that was asked for, with how it is said.
+    pub word: str
+    pub text: str
+}
+
+pub struct Lookup {
+    pub word: str = ""
+    pub wanted: bool = false
+    pub found: Vec<Meaning> = []
+    /// Nothing on this computer can tell, as WordNet is not installed.
+    pub nobody: bool = false
+}
+
+/// The word that `typed` asks the meaning of, or `""`.
+pub fn asked_meaning(typed: str) -> str {
+    let words = said_words(typed)
+    let n = words.len()
+    // "what does ad hoc mean", "ad hoc meaning"
+    let end = if n > 1u64 && among(words[n - 1u64], "mean|means|meaning|definition") { n - 1u64 } else { n }
+    let from = led_by(words, 0u64, MEANING_ASKS)
+    if (from == 0u64 && (end == n || n > 3u64)) || from >= end || end - from > 4u64 { return "" }
+    if from == 0u64 && among(words[0], "the|a|an|no|its|my|this|that|what|real|hidden") { return "" }
+    // "what does it" goes on in many ways.
+    if from == 2u64 && eq_ci(words[0], "what") && end == n { return "" }
+    joined_words(words, from, end)
+}
+
+/// What WordNet or a dictionary of macOS said.
+pub fn meanings(said: str, asked: str) -> Vec<Meaning> {
+    if !said.contains("\t") { return printed_meanings(said, asked) }
+    let out: Vec<Meaning> = []
+    for line in said.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 3u64 && parts[2].trim().len() > 0u64 { out.push(Meaning { part: parts[0].clone(), word: parts[1].clone(), text: parts[2].trim() }) }
+    }
+    out
+}
+
+/// A meaning without its examples and without what a dictionary says about its grammar.
+priv fn bare_meaning(words: Vec<str>) -> str {
+    let text = std.text.join(words, " ").trim()
+    text = text[0u64..text.find(": ") ?? text.len()].clone()
+    while text.starts_with("[") {
+        let close = text.find("] ") ?? text.len()
+        if close == text.len() { break }
+        text = text[close + 2u64..].trim()
+    }
+    while text.ends_with(".") || text.ends_with(":") || text.ends_with(";") { text = text[0u64..text.len() - 1u64].trim() }
+    text
+}
+
+/// The place after what stands in parentheses at `i` when that only lists the forms of `asked`, as in
+/// `(runs, running | ˈrəniNG |; past ran | ran |)`, or `(runs) (, running | ˈrəniNG |)` on macOS 26. Otherwise `i`.
+priv fn past_forms(all: Vec<str>, i: u64, asked: str) -> u64 {
+    if i >= all.len() || !all[i].starts_with("(") { return i }
+    let depth: i64 = 0
+    let end = i
+    for at in i..all.len() {
+        depth += all[at].split("(").len().to_i64() - all[at].split(")").len().to_i64()
+        end = at + 1u64
+        if depth <= 0 { break }
+    }
+    if depth > 0 { return i }
+    let first = all[i].replace("(", "").replace(")", "").replace(",", "").replace(";", "")
+    let start = asked[0u64..asked.floor_char_boundary(2u64)].clone()
+    let sounds = for at in i..end { if all[at].contains("|") { break true } } else { false }
+    let grammar = first.len() == 0u64 || among(first, "plural|past|present|comparative|superlative|also") || find_ci(start, first, 0u64) == .Some(0u64)
+    let before = end < all.len() && (all[end].starts_with("[") || (all[end].len() < 3u64 && plain_long(all[end]) > 0))
+    if sounds || grammar || before { past_forms(all, end, asked) } else { i }
+}
+
+/// Read an entry the way macOS hands it over, all in one line: `ephem·er·al | əˈfem(ə)rəl | adjective lasting for a very
+/// short time: fashions are ephemeral. • (chiefly of plants) having a very short life cycle. noun an ephemeral plant.`
+priv fn printed_meanings(said: str, asked: str) -> Vec<Meaning> {
+    let out: Vec<Meaning> = []
+    let text = std.text.join([w.clone() for w in said.replace("\n", " ").split(" ") if w.len() > 0u64], " ")
+    if text.len() == 0u64 { return out }
+    let word = asked.clone()
+    let bars = text.split("|")
+    if bars.len() > 2u64 && bars[0].len() < 100u64 && bars[1].len() < 200u64 {
+        let head = bars[0].trim().replace("·", "")
+        // Words that are written alike are numbered.
+        while head.len() > 1u64 && !eq_ci(head, asked) && head.byte(head.len() - 1u64) >= 48u8 && head.byte(head.len() - 1u64) <= 57u8 { head = head[0u64..head.len() - 1u64].clone() }
+        word = "$head  ${bars[1].trim()}"
+        text = " ${std.text.join([bars[i].clone() for i in 2..bars.len()], "|").trim()} "
+    }
+    for mark in AFTERWARDS { text = text[0u64..text.find(mark) ?? text.len()].clone() }
+    let all = said_words(text)
+    let part = ""
+    let now: Vec<str> = []
+    let number: i64 = 0
+    // Only what stands at the start of a sentence can be the kind of word, or the number of a meaning.
+    let fresh = true
+    let i: u64 = 0
+    while i < all.len() {
+        let kind = if fresh { led_by(all, i, SPEECH_PARTS) } else { 0u64 }
+        let count = plain_long(all[i])
+        let numbered = fresh && all[i].len() < 3u64 && count > 0 && (count == number + 1 || count == 1)
+        if kind > 0u64 || numbered || all[i] == "•" {
+            let had = bare_meaning(now)
+            if had.len() > 0u64 { out.push(Meaning { part: part.clone(), word: word.clone(), text: had }) }
+            now.clear()
+            if kind > 0u64 {
+                part = joined_words(all, i, i + kind)
+                number = 0
+                i += kind
+            } else {
+                if numbered { number = count }
+                i += 1u64
+            }
+            i = past_forms(all, i, asked)
+            fresh = true
+            continue
+        }
+        let w = all[i]
+        now.push(w.clone())
+        fresh = w.ends_with(".") || w.ends_with("!") || w.ends_with("?") || (now.len() == 1u64 && w.ends_with("]"))
+        i += 1u64
+    }
+    let had = bare_meaning(now)
+    if had.len() > 0u64 { out.push(Meaning { part, word, text: had }) }
+    out
+}
+
+/// Note that the meaning of what is typed is wanted, or forget the one before.
+pub fn want_meaning(mut s: State, typed: str) {
+    let word = asked_meaning(typed)
+    if word != s.meaning.word { s.meaning = Lookup { wanted: word.len() > 0u64, word } }
+}
+
+pub fn add_meanings(mut out: Vec<ResultItem>, s: State, score: i64) {
+    if s.meaning.nobody { out.push(ResultItem { kind: .Command, title: "Install the package wordnet to look words up", payload: "book", action: .Open(GUIDE_URL), score, section: "Results" }) }
+    let n: u64 = 0
+    let of_part: u64 = 0
+    for i in 0..s.meaning.found.len() {
+        let m = s.meaning.found[i]
+        of_part = if i > 0u64 && s.meaning.found[i - 1u64].part == m.part { of_part + 1u64 } else { 0u64 }
+        if of_part >= MOST_OF_PART || n >= MOST_MEANINGS { continue }
+        // The only one needs no number.
+        let more = s.meaning.found.get_view(i + 1u64)
+        let lone = of_part == 0u64 && !(if more is .Some(x) { x.part == m.part } else { false })
+        out.push(ResultItem { kind: .Meaning, title: m.text.clone(), payload: "book", action: .Copy(m.text.clone()), score: score - n.to_i64(), source: if lone { 0 } else { of_part + 1u64 }, section: if m.part.len() > 0u64 { "${m.word}  ·  ${m.part}" } else { m.word.clone() } })
+        n += 1u64
+    }
+}
+
+/// About how wide a letter is in the list. What it draws is measured, but how tall a row gets has to be known before.
+priv fn letter_w(c: u32) -> f32 {
+    if c >= 0x2E80u32 { return 13.0 }
+    if c >= 128u32 { return 7.8 }
+    let sign = ""
+    std.text.push_scalar(mut sign, c)
+    if "ijl.,;:'|!()[]Itfr".contains(sign) { 4.3 } else if "mwMW@%".contains(sign) { 11.0 } else if c < 97u32 { 8.8 } else { 7.4 }
+}
+
+/// A meaning as it stands in the list, on three lines at most.
+pub fn meaning_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let wide: f32 = 0.0
+    for w in text.split(" ") {
+        let more: f32 = 4.3
+        for c in w.chars() { more += letter_w(c) }
+        if wide + more > MEANING_W && line.len() > 0u64 {
+            if out.len() + 1u64 == MEANING_LINES {
+                line.push("…")
+                break
+            }
+            out.push(line.clone())
+            line = ""
+            wide = 0.0
+        }
+        if line.len() > 0u64 { line.push(" ") }
+        line.push(w)
+        wide += more
+    }
+    out.push(line)
+    out
+}
+
+pub fn meaning_height(text: str) -> f32 { 14.0 + MEANING_LINE_H * meaning_lines(text).len().to_f32() + ROW_GAP }
+
+/// What the system says about `word`, or `None` when it has not answered yet.
+fn printed_entry(word: str) -> Option<str> needs { Native } {
+    let bytes = Vec.filled<u8>(32768u64, 0u8)
+    let n = Native.meaning(word, mut bytes)
+    if n > bytes.len() { .None } else { .Some(std.text.from_utf8_slice(bytes.view_of()[0u64..n]) ?? "") }
+}
+
+/// Look it up once it is wanted. macOS takes a moment for that and wakes the loop when it is done. The self-check gets the
+/// same on every computer.
+fn poll_meaning(mut s: State) needs { Native } {
+    if !s.meaning.wanted { return }
+    let said = "adjective\tephemeral\tlasting a very short time\nadjective\tephemeral\t(of a plant or an animal) living only for as long as it takes to grow, to bloom and to leave seeds behind, which in some deserts is no more than a few weeks after the only rain of the year\nnoun\tephemeral\tanything short-lived"
+    if !s.sandbox { if printed_entry(s.meaning.word) is .Some(entry) { said = entry } else { return } }
+    s.meaning.wanted = false
+    s.meaning.found = meanings(said, s.meaning.word)
+    // As `bloodcast_meaning` in native/linux/meaning.c says it.
+    s.meaning.nobody = said == "\t"
+    if s.meaning.found.len() == 0u64 && !s.meaning.nobody { return }
+    rebuild_around(mut s)
+    s.dirty = true
+}

@@ -9,6 +9,8 @@ priv const CHANGE_WORDS: str = "turn on|turn off|turn|switch on|switch off|toggl
 /// They say nothing about what to look for: `new file`, `close window`, `kill all`.
 priv const VAGUE_WORDS: str = "new|open|close|all|the|a|my|this|next|last|other|show|hide"
 priv const QUIT_WORDS: str = "force quit|force close|quit|close|exit|kill"
+priv const HIDE_WORDS: str = "hide|minimize|minimise"
+priv const RESTART_WORDS: str = "quit and reopen|restart|relaunch|reopen"
 
 /// The words that ask for a view, before what to look for there or, but for the last ones, behind it.
 priv const PLACES: Vec<(Mode, str, str)> = [
@@ -18,9 +20,12 @@ priv const PLACES: Vec<(Mode, str, str)> = [
     (.Screenshots, "screenshots|screenshot", "")
     (.Snippets, "snippets|snippet", "")
     (.Bookmarks, "bookmarks|bookmark", "")
+    (.Projects, "projects|project|repository|repo", "")
+    (.Notes, "quick notes|notes", "find note|find a note|search notes")
     (.Windows, "windows|window", "")
     (.Menus, "menu items|menu item|menu", "")
     (.Processes, "processes|process", "force quit|force close|kill")
+    (.Examples, "help with|help|examples|example", "")
 ]
 
 priv fn said_words(typed: str) -> Vec<str> { [w.clone() for w in typed.split(" ") if w.len() > 0u64] }
@@ -67,6 +72,35 @@ pub fn add_volume(mut out: Vec<ResultItem>, typed: str) {
     if !out.any(|r| r.action is .Carry(.Volume(_))) { out.push(ResultItem { kind: .System, title: "Set Volume to $level%", payload: "volume", action: .Carry(.Volume(level)), score: MEANT }) }
 }
 
+priv const AWAKE_WORDS: str = "keep awake|keep me awake|keep it awake|keep my mac awake|keep the mac awake|keep the computer awake|keep my computer awake|stay awake|caffeinate|caffeine|coffee|prevent sleep|no sleep"
+
+/// `keep awake for 45 min`, `caffeinate until 6pm`: for as long as `typed` says, up to a day.
+pub fn add_awake(mut out: Vec<ResultItem>, s: State, typed: str) {
+    let words = said_words(typed)
+    let n = words.len()
+    let lead = led_by(words, 0u64, AWAKE_WORDS)
+    if lead == 0u64 || lead >= n { return }
+    let until = among(words[lead], "until|till|til")
+    if lead + 1u64 == n && ["until", "till", "for"].any(|w| find_ci(words[lead], w, 0u64) == .Some(0u64)) {
+        // Its time is still to come.
+        if !out.any(|r| r.action == Action.Carry(.KeepAwake(0u64))) { out.push(ResultItem { kind: .System, title: "Keep Awake", payload: "cup", action: .Carry(.KeepAwake(0u64)), score: MEANT }) }
+        return
+    }
+    let from = if n > lead + 1u64 && (until || among(words[lead], "for")) { lead + 1u64 } else { lead }
+    let rest = timer_words_in(joined_words(words, from, n))
+    let secs = if until { 0 } else { timer_span(rest, 0u64, rest.len(), false) ?? 0 }
+    let title = "Keep Awake for ${with_capitals(length_text(secs / 60 * 60), true)}"
+    if secs < 60 {
+        let at = times_meant(joined_words(rest, 0u64, rest.len()), moment_of(s), until)
+        if at.len() == 0u64 || at[0u64] - s.now > 86400 { return }
+        secs = at[0u64] - s.now + 59
+        title = "Keep Awake Until ${time_of_day(s, at[0u64])}"
+    }
+    let minutes = (secs / 60).to_u64()
+    if out.any(|r| r.action == Action.Carry(.KeepAwake(minutes)) && !until) { return }
+    out.push(ResultItem { kind: .System, title, payload: "cup", action: .Carry(.KeepAwake(minutes)), score: MEANT })
+}
+
 /// The app that runs and is called `name`, or begins like that.
 priv fn app_that_runs(s: State, name: str) -> Option<AppEntry> {
     let best = MEANT - 1
@@ -80,6 +114,9 @@ priv fn app_that_runs(s: State, name: str) -> Option<AppEntry> {
     }
     found
 }
+
+/// Whether the windows of an app can be taken off the screen.
+pub fn can_hide(s: State) -> bool { s.os is .Mac || s.windows.powers & CAN_MINIMIZE != 0u64 }
 
 priv fn has_view(s: State, mode: Mode) -> bool {
     match mode {
@@ -103,6 +140,10 @@ pub fn add_asked(mut out: Vec<ResultItem>, s: State, typed: str) {
     if to - from < n && to > from {
         if app_that_runs(s, joined_words(words, from, to)) is .Some(a) { out.push(ResultItem { kind: .System, title: "Quit ${a.name}", payload: "quit", action: .QuitApp(a.path.clone()), score: MEANT }) }
     }
+    let hides = if can_hide(s) { led_by(words, 0u64, HIDE_WORDS) } else { 0u64 }
+    if hides > 0u64 && hides < n { if app_that_runs(s, joined_words(words, hides, n)) is .Some(a) { out.push(ResultItem { kind: .System, title: "Hide ${a.name}", payload: "eye-off", action: .HideApp(a.path.clone()), score: MEANT }) } }
+    let again = led_by(words, 0u64, RESTART_WORDS)
+    if again > 0u64 && again < n { if app_that_runs(s, joined_words(words, again, n)) is .Some(a) { out.push(ResultItem { kind: .System, title: "Restart ${a.name}", payload: "refresh", action: .RestartApp(a.path.clone()), score: MEANT }) } }
     for p in PLACES {
         if !has_view(s, p.0) { continue }
         let before = led_by(words, 0u64, p.1)
@@ -113,9 +154,9 @@ pub fn add_asked(mut out: Vec<ResultItem>, s: State, typed: str) {
 }
 
 /// Offer the view with the emoji for a word that some of them have, such as `shrug` or `euro sign`.
-pub fn add_emoji_offer(mut out: Vec<ResultItem>, typed: str) {
+pub fn add_emoji_offer(mut out: Vec<ResultItem>, typed: str, score: i64) {
     let words = said_words(typed)
     let n = words.len()
     let text = if n > 1u64 && among(words[n - 1u64], "sign") { joined_words(words, 0u64, n - 1u64) } else { typed.clone() }
-    if has_emoji(text) { out.push(look_row(.Emoji, text, MEANT - 1)) }
+    if has_emoji(text) { out.push(look_row(.Emoji, text, score)) }
 }

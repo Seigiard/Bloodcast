@@ -1,0 +1,44 @@
+namespace bloodcast
+
+test "links and words name a view and what to look for" {
+    for (asked, mode, text) in [
+        ("bloodcast://clipboard", Mode.Clipboard, "")
+        ("bloodcast://clipboard/", .Clipboard, "")
+        ("BLOODCAST:emoji?text=heart", .Emoji, "heart")
+        ("bloodcast://search?text=10%20km%2Bto+mi", .All, "10 km+to mi")
+        ("bloodcast://", .All, "")
+        ("bloodcast://show", .All, "")
+        ("bloodcast://Notes?x=1&text=caf%C3%A9", .Notes, "café")
+        ("bloodcast://search?text=a%0Ab", .All, "a b")
+        ("bloodcast://search?text=%3E%20rm%20x", .All, "")
+        ("bloodcast://search?text=%20%20%3Els", .All, "")
+        ("bloodcast://downloads", .All, LATEST)
+        ("clipboard", .Clipboard, "")
+        ("files annual  report", .Files, "annual report")
+        ("search > ls", .All, "> ls")
+        ("", .All, "")
+    ] {
+        let w = wanted_by(asked)
+        assert w.mode == mode && w.text == text && w.unknown == "" && !w.settings
+    }
+    assert wanted_by("bloodcast://settings").settings && wanted_by("settings").settings
+    assert wanted_by("bloodcast://nothing?text=x").unknown == "nothing" && wanted_by("bloodcast://a%2").unknown.len() > 0u64 && wanted_by("bloodcast").unknown == "bloodcast"
+}
+
+test "a link opens the palette there" {
+    let s = State {}
+    open_wanted(mut s, "bloodcast://notes?text=milk")
+    assert s.summon && s.mode is .Notes && s.query == "milk" && s.notice == ""
+    s.summon = false
+    open_wanted(mut s, "bloodcast://kitchen")
+    assert s.summon && s.mode is .All && s.query == "" && s.notice == "Bloodcast has no view called “kitchen”"
+    let l = State { os: .Linux }
+    open_wanted(mut l, "menus")
+    assert l.mode is .All && l.notice.contains("menus")
+    let m = State { os: .Mac }
+    open_wanted(mut m, "bloodcast://menus")
+    assert m.mode is .Menus && m.notice == ""
+    let p = State {}
+    open_wanted(mut p, "bloodcast://settings")
+    assert !p.summon && p.pane.show
+}

@@ -12,7 +12,7 @@ test "apps, actions and panes are found by what else people call them, and what 
         ("imessage", "Messages"), ("notepad", "TextEdit"), ("preferences", "System Settings"), ("task manager", "Running Processes")
         ("lock mac", "Lock Screen"), ("quicklink", "New Link"), ("open music", "Music"), ("Launch  Text Edit app", "TextEdit"), ("messages app", "Messages")
         ("set", "System Settings"), ("me", "Messages"), ("book", "Books"), ("music", "Music"), ("volume", "Volume Up"), ("volume 50", "Set Volume to 50%")
-        ("bigger", "Make Larger"), ("fullscreen", "Toggle Full Screen"), ("next monitor", "Next Display"), ("help", "Bloodcast Guide"), ("check for updates", "About Bloodcast"), ("version", "About Bloodcast"), ("hotkeys", "Shortcuts & Aliases"), ("bloodcast", "Bloodcast Settings")
+        ("bigger", "Make Larger"), ("fullscreen", "Toggle Full Screen"), ("next monitor", "Next Display"), ("help", "What You Can Type"), ("?", "What You Can Type"), ("manual", "Bloodcast Guide"), ("night mode", "Toggle Dark Mode"), ("quicklinks", "New Link"), ("check for updates", "About Bloodcast"), ("version", "About Bloodcast"), ("hotkeys", "Shortcuts & Aliases"), ("bloodcast", "Bloodcast Settings")
         ("clear", "Clear Clipboard History"), ("clear clipboard", "Clear Clipboard History"), ("quit bloodcast", "Quit Bloodcast"), ("raycast", "Import from Raycast"), ("copy", "Clipboard History"), ("coffee", "Keep Awake")
     ]
     for w in wanted {
@@ -20,12 +20,15 @@ test "apps, actions and panes are found by what else people call them, and what 
         assert s.results[0].title == w.1
     }
     // Letters that are only scattered over a name count as long as nothing else fits.
-    update(mut s, .SetQuery("note"))
+    update(mut s, .SetQuery("cntr"))
     assert s.results.any(|r| r.title == "Control Center")
+    // They begin with a word of it: these are in Control Center too.
+    update(mut s, .SetQuery("note"))
+    assert !s.results.any(|r| r.title == "Control Center")
     s.apps.push(AppEntry { name: "Notes", path: "/System/Applications/Notes.app" })
     s.apps.push(AppEntry { name: "Keynote", path: "/Applications/Keynote.app" })
     update(mut s, .SetQuery("note"))
-    assert s.results[0].title == "Notes" && s.results[1].title == "Keynote" && !s.results.any(|r| r.title == "Control Center")
+    assert s.results[0].title == "Notes" && s.results.any(|r| r.title == "Keynote") && !s.results.any(|r| r.title == "Control Center")
     assert also_called("Sleep|A\nSleep Displays|B", "Sleep Displays") == "B" && also_called("Sleep|A", "Slee") == ""
 }
 
@@ -59,7 +62,7 @@ test "a desktop is asked in its own words" {
 
 test "what can't work is left out" {
     let bare = linux_system(Desk { names: "sway", wayland: true, tools: ["loginctl"] })
-    for gone in ["Toggle Wi-Fi", "Sleep Displays", "Toggle Dark Mode", "Eject All Disks", "Open Trash", "Empty Trash"] { assert command_of(bare, gone) == "" }
+    for gone in ["Toggle Wi-Fi", "Toggle Bluetooth", "Sleep Displays", "Toggle Dark Mode", "Eject All Disks", "Open Trash", "Empty Trash"] { assert command_of(bare, gone) == "" }
     // Without systemd, elogind has the same words.
     assert command_of(bare, "Sleep") == "loginctl suspend"
     // Nothing would wake the displays again.
@@ -89,7 +92,7 @@ test "every tool that a command needs is looked for" {
 priv fn finds(s: State, name: str) -> bool { s.results.any(|r| r.title == name) }
 
 test "keeping awake can be stopped only while it is on" {
-    let s = State { system: deed_entries(), now: 1800000000, utc_offset: 3600 }
+    let s = State { system: deed_entries(), now: 1800000000, utc_offset: 3600, zone: "Europe/Berlin" }
     update(mut s, .SetQuery("awake"))
     assert finds(s, "Keep Awake") && finds(s, "Keep Awake for 1 Hour") && !finds(s, "Stop Keeping Awake") && !icon_rows(s).contains("Awake")
     s.awake = -1

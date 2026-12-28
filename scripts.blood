@@ -1,0 +1,260 @@
+/// The user's own scripts, one file each in the `scripts` folder. The comments at the top of one can say what it is
+/// called, what it asks for and what to do with what it prints, in the form of Raycast's Script Commands, so that those
+/// work here as they are.
+namespace bloodcast
+
+pub const SCRIPT_KEY: str = "script:"
+/// A script is short. What is larger is a program, and only its name is looked at.
+priv const MOST_SCRIPT: u64 = 1000000
+/// The lines that may tell something, and how many scripts there are at most.
+priv const HEAD_LINES: u64 = 120
+priv const MOST_SCRIPTS: u64 = 1000
+
+/// Something a script wants to be told each time.
+@derive(Eq)
+pub struct ScriptAsk {
+    pub name: str = ""
+    /// What to choose from: what is shown, and what the script gets.
+    pub choices: Vec<(str, str)> = []
+    pub optional: bool = false
+    /// It becomes part of a web address.
+    pub encoded: bool = false
+}
+
+pub struct Script {
+    pub name: str
+    /// Where it is in the folder, such as `work/backup.sh`.
+    pub file: str
+    /// Where it belongs, in a word or two.
+    pub note: str = ""
+    pub about: str = ""
+    /// An emoji, a path of a picture, or `""`.
+    pub icon: str = ""
+    pub printed: Printed = .Shown
+    pub confirm: bool = false
+    pub asks: Vec<ScriptAsk> = []
+    /// The command that runs it, without what it asks for.
+    pub command: str = ""
+}
+
+/// `text` after the signs that begin a comment, or `""` when it is none.
+priv fn comment_in(line: str) -> str {
+    let l = line.trim()
+    for sign in ["//", "--", "#", ";", "%", "/*", "*", "\"\"\"", "REM ", "rem "] {
+        if !l.starts_with(sign) { continue }
+        let rest = l[sign.len()..].clone()
+        while rest.starts_with("#") { rest = rest[1u64..].clone() }
+        return rest.trim()
+    }
+    ""
+}
+
+/// What stands behind `@raycast.` in the comments of `text`, as name and value.
+priv fn told_at_top(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1u64
+        if n > HEAD_LINES { break }
+        let c = comment_in(line)
+        if !c.starts_with("@raycast.") { continue }
+        let rest = c["@raycast.".len()..].trim()
+        let end: u64 = 0
+        while end < rest.len() && rest.byte(end) != 32u8 && rest.byte(end) != 9u8 { end += 1u64 }
+        if end == 0u64 || end == rest.len() { continue }
+        out.push((rest[0u64..end].clone(), rest[end..].trim()))
+    }
+    out
+}
+
+priv fn said_of(told: Vec<(str, str)>, key: str) -> str { if told.find_index(|t| t.0 == key) is .Some(at) { told[at].1.clone() } else { "" } }
+
+/// The interpreter that a script without the right to run is run by, or `None` when the file is no script.
+priv fn runner_of(name: str, text: str, told: bool) -> Option<str> {
+    if text.starts_with("#!") {
+        let line = text[2u64..text.find("\n") ?? text.len()].trim()
+        if line.starts_with("/") { return .Some(line) }
+    }
+    for (end, by) in [("sh", "/bin/sh"), ("bash", "/usr/bin/env bash"), ("zsh", "/usr/bin/env zsh"), ("fish", "/usr/bin/env fish"), ("py", "/usr/bin/env python3"), ("js", "/usr/bin/env node"), ("mjs", "/usr/bin/env node"), ("rb", "/usr/bin/env ruby"), ("pl", "/usr/bin/env perl"), ("php", "/usr/bin/env php"), ("lua", "/usr/bin/env lua"), ("swift", "/usr/bin/env swift"), ("applescript", "/usr/bin/osascript"), ("scpt", "/usr/bin/osascript")] {
+        if ends_with_ci(name, ".$end") { return .Some(by.clone()) }
+    }
+    if told { .Some("/bin/sh") } else { .None }
+}
+
+/// `backup-photos.sh` as a title: Backup photos.
+priv fn title_of(file: str) -> str {
+    let name = file_name(file)
+    // A dot at the start is no ending.
+    let end = name.len()
+    for i in 1..name.len() { if name.byte(i) == 46u8 { end = i } }
+    let words = one_line(name[0u64..end].clone().replace("-", " ").replace("_", " "), 200u64)
+    if words.len() == 0u64 { return name }
+    let first = std.text.next_grapheme(words, 0u64)
+    "${words[0u64..first].upper()}${words[first..]}"
+}
+
+priv fn read_choices(list: std.json.Cursor) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = []
+    let items = list
+    while items.next_elem()? is .Some(item) {
+        let value = item.str_or("value", "")?
+        let title = item.str_or("title", value)?
+        if title.trim().len() > 0u64 && !out.any(|c| c.0 == title.trim()) { out.push((title.trim(), if value.len() > 0u64 { value } else { title })) }
+    }
+    out
+}
+
+/// Whether `key` is true. Some write that as a text.
+priv fn is_on(c: std.json.Cursor, key: str) -> bool {
+    let on = (try c.opt_bool(key)).ok() ?? .None
+    let word = (try c.opt_str(key)).ok() ?? .None
+    on == .Some(true) || word == .Some("true")
+}
+
+priv fn read_ask(text: str) -> Option<ScriptAsk> {
+    let got: Option<ScriptAsk> = try {
+        let c = std.json.Cursor.new(text)
+        let choices: Vec<(str, str)> = if c.get_field("data")? is .Some(list) { read_choices(list)? } else { [] }
+        .Some(ScriptAsk { name: one_line(c.str_or("placeholder", "")?, 60u64), choices, optional: is_on(c, "optional"), encoded: is_on(c, "percentEncoded") })
+    } catch { std.json.Bad { .. } => .None }
+    got
+}
+
+/// The folder that a script wants to run in: its own, unless it says so.
+priv fn place_of(folder: str, said: str, home: str) -> str {
+    let to = said.trim()
+    if to.len() == 0u64 { folder.clone() } else if to == "~" || to.starts_with("~/") { "$home${to[1u64..]}" } else if to.starts_with("/") { to } else { std.path.join(folder, to) }
+}
+
+/// Read the script `file`, which is in `folder`, from its `text`. `runs` says that it may be run as it is. Returns `None`
+/// for what is no script, or none for this computer. What can't be understood adds a line to `problems`.
+pub fn read_script(folder: str, file: str, text: str, runs: bool, home: str, mut problems: Vec<str>) -> Option<Script> {
+    let name = file_name(file)
+    let path = std.path.join(folder, file)
+    let told = told_at_top(text)
+    if eq_ci(said_of(told, "platform"), "windows") { return .None }
+    let by = runner_of(name, text, told.len() > 0u64)
+    // On some disks everything may run, also a picture.
+    if by is .None && !(runs && !name.contains(".")) { return .None }
+    let out = Script { name: one_line(said_of(told, "title"), 200u64), file: file.clone(), about: one_line(said_of(told, "description"), 400u64), icon: said_of(told, "icon"), confirm: eq_ci(said_of(told, "needsConfirmation"), "true") }
+    if out.name.len() == 0u64 { out.name = title_of(file) }
+    out.note = one_line(said_of(told, "packageName"), 60u64)
+    if out.note.len() == 0u64 { out.note = if file.contains("/") { folder_name("/$file") } else { "Script" } }
+    let mode = std.text.ascii_lower_str(said_of(told, "mode"))
+    out.printed = if mode == "silent" || mode == "compact" || mode == "inline" { .Told } else { .Shown }
+    let at = std.path.join(folder, file)[0u64..path.len() - name.len() - 1u64].clone()
+    if out.icon.contains(".") && !out.icon.starts_with("/") && !out.icon.contains("://") { out.icon = place_of(at, out.icon, home) }
+    // Nothing is fetched for an icon, and a word is none.
+    if out.icon.contains("://") || (!out.icon.starts_with("/") && out.icon.len() > 0u64 && out.icon.byte(0u64) < 128u8) { out.icon = "" }
+    for i in 1..4 {
+        let ask = said_of(told, "argument$i")
+        if ask.len() == 0u64 { break }
+        if read_ask(ask) is .Some(a) {
+            if a.name.len() == 0u64 { a.name = "argument $i" }
+            out.asks.push(a)
+        } else {
+            problems.push("scripts/$file: argument$i is not written as it has to be")
+            break
+        }
+    }
+    out.command = "cd ${shell_quoted(place_of(at, said_of(told, "currentDirectoryPath"), home))} && exec ${if runs { "" } else { "${by ?? "/bin/sh"} " }}${shell_quoted(path)}"
+    .Some(out)
+}
+
+/// The command with what it asked for: `answers` in order, each as the script is to get it.
+pub fn with_answers(command: str, asks: Vec<ScriptAsk>, answers: Vec<(str, str)>) -> str {
+    let out = command.clone()
+    for i in 0..asks.len() {
+        let said = if i < answers.len() { answers[i].1.clone() } else { "" }
+        if asks[i].choices.find_index(|c| c.0 == said) is .Some(at) { said = asks[i].choices[at].1.clone() }
+        out.push(" ${shell_quoted(if asks[i].encoded { url_encode(said) } else { said })}")
+    }
+    out
+}
+
+/// Run `c`, or ask first for what it wants to know.
+pub fn begin_script(c: Script) -> Action {
+    if c.asks.len() == 0u64 { return .RunShell(Shell { name: c.name.clone(), command: c.command.clone(), users: true, printed: c.printed }) }
+    let questions: Vec<Question> = []
+    for i in 0..c.asks.len() {
+        let a = c.asks[i]
+        questions.push(Question { key: "${i + 1u64}", name: a.name.clone(), choices: [o.0.clone() for o in a.choices], otherwise: if a.optional { .Some("") } else { .None } })
+    }
+    .Ask(Asking { what: Template { name: c.name.clone(), text: c.command.clone(), into: .Shell, then: .Run, printed: c.printed, confirm: c.confirm, asks: c.asks.clone() }, questions })
+}
+
+pub fn is_script(item: ResultItem) -> bool { item.key.starts_with(SCRIPT_KEY) }
+
+/// Where the script of `item` is.
+pub fn script_path(s: State, item: ResultItem) -> str { std.path.join(s.own_dir, "scripts/${item.key[SCRIPT_KEY.len()..]}") }
+
+pub fn add_scripts(mut out: Vec<ResultItem>, s: State, f: Search) {
+    for c in s.scripts {
+        let key = "$SCRIPT_KEY${c.file}"
+        let .Some(score) = rank(f, fit_score(f, c.name, "${c.note} ${c.about}, Script"), -10, key) else { continue }
+        let action = begin_script(c)
+        add(mut out, ResultItem {
+            kind: .Command, title: c.name.clone(), note: c.note.clone(), payload: if c.icon.len() > 0u64 { c.icon.clone() } else { "terminal" }
+            // What has to be asked comes first. Then the last answer needs confirming.
+            confirm: c.confirm && !(action is .Ask(_)), action, score, key, section: "Commands"
+        })
+    }
+}
+
+/// What more there is to do with a script: the row itself says what Return does.
+pub fn script_actions(s: State, item: ResultItem) -> Vec<MenuItem> {
+    let path = script_path(s, item)
+    let out: Vec<MenuItem> = [MenuItem { label: "Edit Script", act: .Run(.Edit(path.clone())), hint: "⌘↩" }]
+    if item.action is .RunShell(sh) { if !item.confirm {
+        for p in [Printed.Shown, .Copied] { if sh.printed != p { out.push(MenuItem { label: if p is .Shown { "Run and Show Output" } else { "Run and Copy Output" }, act: .Run(.RunShell(Shell { name: sh.name.clone(), command: sh.command.clone(), users: true, printed: p })) }) } }
+        out.push(MenuItem { label: "Run in Terminal", act: .Run(.RunInTerminal(sh.command.clone())) })
+    } }
+    out.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(path.clone())), apart: true })
+    out.push(MenuItem { label: "Copy Path", act: .Run(.Copy(path)) })
+    out
+}
+
+/// What a script starts as.
+pub fn new_script(name: str) -> str { "#!/bin/bash\n\n# @raycast.schemaVersion 1\n# @raycast.title $name\n# @raycast.mode fullOutput\n\necho \"Hello\"\n" }
+
+/// A file name for a script called `name`.
+pub fn script_file_of(name: str) -> str { "${std.text.ascii_lower_str(file_name_of(name)).replace(" ", "-")}.sh" }
+
+/// Load the scripts, those in folders of the folder included.
+pub fn load_scripts(mut problems: Vec<str>) -> Vec<Script> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Script> = []
+    let dir = own_path("scripts")
+    if dir.len() == 0u64 { return out }
+    if !(std.sys.Fs.exists(dir) ?? true) {
+        if (try std.sys.Fs.make_dir_all(dir)) is .Err { problems.push("The scripts folder can’t be made") }
+        return out
+    }
+    let folders: Vec<str> = [""]
+    let home = home_dir()
+    let at: u64 = 0
+    while at < folders.len() {
+        let inside = folders[at].clone()
+        at += 1u64
+        let listed = (try std.sys.Fs.list("$dir/$inside")).ok()
+        if listed is .None { problems.push("The scripts folder can’t be read") }
+        let entries: Vec<std.sys.DirEntry> = listed ?? []
+        for e in entries {
+            if out.len() >= MOST_SCRIPTS { return out }
+            if e.name.starts_with(".") || e.name.ends_with("~") || e.name.contains(".template.") || e.name.contains("\t") || e.name.contains("\n") { continue }
+            let file = if inside.len() == 0u64 { e.name.clone() } else { "$inside/${e.name}" }
+            let path = std.path.join(dir, file)
+            let real: str = if e.kind is .Symlink { std.sys.Fs.resolve(path) ?? path } else { path }
+            let .Ok(stat) = try std.sys.Fs.stat(real) else { continue }
+            if stat.kind is .Dir {
+                // Deep enough for a collection of them, and never round in circles.
+                if e.name != "node_modules" && file.split("/").len() <= 4u64 && folders.len() < 200u64 { folders.push(file) }
+                continue
+            }
+            if !(stat.kind is .File) { continue }
+            let text: str = if stat.len <= MOST_SCRIPT { std.sys.Fs.read_text(real) ?? "" } else { "" }
+            if read_script(dir, file, without_mark(text), stat.mode & 0o111u16 != 0u16, home, mut problems) is .Some(c) { out.push(c) }
+        }
+    }
+    out.sort_by { a, b => by_name(a.name, b.name) }
+    out
+}

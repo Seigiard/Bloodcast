@@ -1,0 +1,200 @@
+namespace bloodcast
+
+/// The folder of the typed path is `path`, and `told` was read from it.
+priv fn at_folder(mut s: State, path: str, told: str) {
+    s.look.folder = Folder { path: path.clone() }
+    take_folder(mut s, told)
+    rebuild(mut s)
+}
+
+/// The home folder of Ann, with nothing typed.
+priv fn walk_desk() -> State {
+    let s = State { home: "/home/ann" }
+    at_folder(mut s, "/home/ann", "+\nfold downloads.zip\ndMy Projects\nd.config\ndDownloads\nfRésumé.pdf\ndDocuments\n")
+    s
+}
+
+priv fn walk_titles(s: State) -> str { std.text.join([r.title.clone() for r in s.results], "|") }
+
+test "a typed path is taken apart at its last slash" {
+    for c in [("~/", "~/", "/home/ann", ""), ("~/Doc", "~/", "/home/ann", "Doc"), ("~/Documents/a b", "~/Documents/", "/home/ann/Documents", "a b"), ("/", "/", "/", ""), ("/us", "/", "/", "us"), ("/usr/", "/usr/", "/usr", ""), ("'/a b/c'", "/a b/", "/a b", "c"), ("\"~/x", "~/", "/home/ann", "x"), ("  ~/My\\ Projects/", "~/My Projects/", "/home/ann/My Projects", "")] {
+        assert walk_of(c.0, "/home/ann") is .Some(w) && w.lead == c.1 && w.folder == c.2 && w.rest == c.3
+    }
+    for q in ["", "~", "~ann/", "//x", "a/b", "'", "1/2", "example.com/a", "> ls /usr/"] { assert walk_of(q, "/home/ann") is .None }
+}
+
+test "a folder shows what is in it" {
+    let s = walk_desk()
+    update(mut s, .SetQuery("~/"))
+    assert walk_titles(s) == "Documents|Downloads|My Projects|old downloads.zip|Résumé.pdf"
+    assert s.results[0].section == "~" && s.results[0].note == "Folder" && s.results[4].note == "" && s.results[0].action == Action.Open("/home/ann/Documents")
+    // Names that begin with it come first, without regard to case and accents.
+    for c in [("~/do", "Documents|Downloads|old downloads.zip"), ("~/resu", "Résumé.pdf"), ("~/.", ".config"), ("~/my p", "My Projects"), ("~/down", "Downloads|old downloads.zip")] {
+        update(mut s, .SetQuery(c.0.clone()))
+        assert walk_titles(s) == c.1
+    }
+    // What is there comes once, and first.
+    update(mut s, .SetQuery("~/Downloads"))
+    s.look.here = "/home/ann/Downloads"
+    rebuild(mut s)
+    assert walk_titles(s) == "Downloads|old downloads.zip"
+    // Nothing of that name: the rest of the search has its say.
+    update(mut s, .SetQuery("~/nowhere"))
+    assert is_walking(s) && !s.results.any(|r| r.kind is .File) && s.results.any(|r| r.kind is .Fallback)
+    // The rows of another folder are never shown for this one.
+    update(mut s, .SetQuery("~/Documents/"))
+    assert !is_walking(s) && !s.results.any(|r| r.title == "Downloads")
+}
+
+test "Tab goes into a folder and Shift Tab out of it" {
+    let s = walk_desk()
+    update(mut s, .SetQuery("~/my"))
+    assert can_go_in(s) && key_hints(s).any(|h| h.1 == "Go In")
+    update(mut s, .CycleMode(false))
+    assert s.query == "~/My Projects/" && s.mode is .All
+    s.look.here = "/home/ann/My Projects"
+    at_folder(mut s, "/home/ann/My Projects", "+\nfnotes.txt\n")
+    // The folder itself comes first, to open it. There is nothing to go into.
+    assert walk_titles(s) == "My Projects|notes.txt" && s.results[0].section == "Folder" && !can_go_in(s)
+    update(mut s, .CycleMode(false))
+    assert s.query == "~/My Projects/" && s.sel == 1u64
+    update(mut s, .CycleMode(false))
+    assert s.query == "~/My Projects/notes.txt" && s.mode is .All
+    update(mut s, .CycleMode(true))
+    assert s.query == "~/My Projects/" && key_hints(s).any(|h| h.1 == "Go Up")
+    update(mut s, .CycleMode(true))
+    assert s.query == "~/"
+    at_folder(mut s, "/home/ann", "+\n")
+    update(mut s, .CycleMode(true))
+    assert s.query == "~/" && walked_to(s, true) is .None
+}
+
+test "the Files view walks too, and nothing else does" {
+    let s = walk_desk()
+    update(mut s, .SetMode(.Files))
+    update(mut s, .SetQuery("~/do"))
+    assert walk_titles(s) == "Documents|Downloads|old downloads.zip"
+    // Who asks for images gets only those.
+    s.only = "i"
+    assert !is_walking(s)
+    update(mut s, .SetMode(.Clipboard))
+    assert !is_walking(s)
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("~/Doc"))
+    // Nobody looks everywhere for a path.
+    assert wanted_files(s) == ""
+}
+
+test "names are in order, folders first and numbers by their size" {
+    let s = State { home: "/home/ann", query: "~/" }
+    at_folder(mut s, "/home/ann", "+\nfpage 10.png\nfPage 9.png\nfpage 09b.png\nfÉtude.mp3\nfzoo\ndtwo\ndOne\nfpage.png\nf2\nf10\nf1\n")
+    assert walk_titles(s) == "One|two|1|2|10|Étude.mp3|Page 9.png|page 09b.png|page 10.png|page.png|zoo"
+}
+
+test "a very full folder says how many it leaves out" {
+    let s = State { home: "/home/ann", query: "/srv/" }
+    let told = "+\n"
+    for i in 0..1000u64 { told.push("f$i.txt\n") }
+    told.push("ft.first\n")
+    s.look.here = "/srv"
+    at_folder(mut s, "/srv", told)
+    assert s.results.len() == 400u64 && s.results[0].section == "Folder" && s.results[1].section == "/srv, 399 of 1001" && s.results[399].title == "398.txt"
+    // What begins with the letters is never left out for something that only has them in it.
+    update(mut s, .SetQuery("/srv/9"))
+    assert s.results.len() == 271u64 && s.results[110].title == "999.txt" && s.results[111].title == "19.txt" && s.results[0].section == "/srv"
+    update(mut s, .SetQuery("/srv/t"))
+    assert s.results.len() == 400u64 && s.results[0].title == "t.first" && s.results[0].section == "/srv, 400 of 1001"
+}
+
+test "a folder that shows nothing says why" {
+    for c in [("+\n", "Empty"), ("+\nf.a\nd.b\n", "Only hidden files"), ("-\n", "Bloodcast may not look into it"), ("+\nfa\n", "ann")] {
+        let s = State { home: "/home/ann", query: "~/x/" }
+        s.look.here = "/home/ann/x"
+        at_folder(mut s, "/home/ann/x", c.0)
+        assert s.results[0].title == "x" && s.results[0].note == c.1
+    }
+    // Until it is read there is nothing to say.
+    let s = State { home: "/home/ann", query: "~/x/" }
+    s.look.here = "/home/ann/x"
+    s.look.folder = Folder { path: "/home/ann/x" }
+    rebuild(mut s)
+    assert s.results.len() == 1u64 && s.results[0].note == "ann"
+}
+
+test "a folder that was found can be looked into" {
+    let s = walk_desk()
+    s.mode = .Files
+    s.look.found = [Found { path: "/home/ann/Documents/Taxes", kind: "d", at: 0, size: 0, time: "", day: "" }, Found { path: "/srv/plan.md", kind: "t", at: 0, size: 0, time: "", day: "" }]
+    rebuild(mut s)
+    open_actions(mut s, .None)
+    let at = s.menu.items.find_index(|m| m.label == "Look Inside")
+    assert at is .Some(_)
+    update(mut s, .Pick(at ?? 0u64))
+    assert s.query == "~/Documents/Taxes/" && s.mode is .Files
+    assert search_inside(s, "/srv/x") == "/srv/x/" && search_inside(s, "/home/annie") == "/home/annie/"
+    update(mut s, .SetQuery(""))
+    s.sel = 1
+    open_actions(mut s, .None)
+    assert !s.menu.items.any(|m| m.label == "Look Inside")
+}
+
+test "what is thrown away leaves the list, and the home folder never is" {
+    let s = walk_desk()
+    update(mut s, .SetQuery("~/"))
+    left_folder(mut s, "/home/ann/Downloads")
+    rebuild(mut s)
+    assert walk_titles(s) == "Documents|My Projects|old downloads.zip|Résumé.pdf"
+    for p in ["/", "/home", "/home/ann"] { assert holds_home(s, p) }
+    for p in ["/home/ann/Documents", "/home/annie", "/ho"] { assert !holds_home(s, p) }
+    s.look.here = "/home/ann"
+    rebuild(mut s)
+    open_actions(mut s, .None)
+    assert s.results[0].title == "ann" && !s.menu.items.any(|m| m.label == "Move to Trash")
+}
+
+test "Tab after ~ begins at home" {
+    let s = State { home: "/home/ann" }
+    update(mut s, .SetQuery("~"))
+    assert key_hints(s).any(|h| h.1 == "Go In")
+    update(mut s, .CycleMode(false))
+    assert s.query == "~/" && s.mode is .All
+}
+
+test "what was downloaded last is on top" {
+    let s = State { home: "/home/ann", now: 100000 }
+    s.folders = [AppEntry { name: "Téléchargements", path: "/home/ann/dl", words: "Downloads" }]
+    update(mut s, .SetQuery("latest d"))
+    assert s.results[0].title == "Latest Downloads" && s.results[0].key == "view:downloads"
+    update(mut s, .ActivateSelected)
+    assert s.query == LATEST && asks_latest(s)
+    s.look.folder = Folder { path: "/home/ann/dl", dated: true }
+    take_folder(mut s, "+\nf90000\told.pdf\nd99970\tphotos\nf99990\tbig.iso.part\nf99400\tnew.zip\nf99999\t.x\n")
+    rebuild(mut s)
+    assert walk_titles(s) == "photos|new.zip|old.pdf" && s.results[1].note == "10 minutes ago" && s.results[0].section == "Latest downloads"
+    // A folder can be looked into from here too.
+    assert can_go_in(s) && walked_to(s, false) == .Some("~/dl/photos/")
+    update(mut s, .Move(1))
+    assert !can_go_in(s) && s.results[1].action == Action.Open("/home/ann/dl/new.zip")
+    left_folder(mut s, "/home/ann/dl/new.zip")
+    rebuild(mut s)
+    assert walk_titles(s) == "photos|old.pdf"
+    for (told, note) in [("+\n", "Empty"), ("-\n", "Bloodcast may not look into it"), ("+\nf5\ta.part\n", "Empty")] {
+        take_folder(mut s, told)
+        rebuild(mut s)
+        assert walk_titles(s) == "dl" && s.results[0].note == note
+    }
+    // Without the folder there is nothing to offer.
+    s.folders = []
+    update(mut s, .SetQuery("latest d"))
+    assert !s.results.any(|r| r.title == "Latest Downloads")
+}
+
+test "a shortcut shows the latest downloads and hides them again" {
+    let s = State { home: "/home/ann" }
+    s.folders = [AppEntry { name: "Downloads", path: "/home/ann/Downloads" }]
+    press_shortcut(mut s, "view:downloads", false)
+    assert s.query == LATEST && s.summon && !s.toggle
+    s.summon = false
+    press_shortcut(mut s, "view:downloads", true)
+    assert s.toggle && !s.summon
+}

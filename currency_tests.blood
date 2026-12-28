@@ -35,7 +35,19 @@ priv fn paid_in(q: str) -> str {
     "none"
 }
 
+priv fn told_in(q: str) -> str {
+    let s = with_rates()
+    update(mut s, .SetQuery(q.clone()))
+    std.text.join([r.title.clone() for r in s.results if r.kind is .Calculator], " | ")
+}
+
+test "an amount alone is told in the currencies that are used most" {
+    assert told_in("$$20") == "€18.70 | £15.66 | ¥3239" && told_in("20 usd") == "€18.70 | £15.66 | ¥3239" && told_in("€50") == "$$53.47 | £41.86 | ¥8661"
+    for q in ["usd", "20", "20 all", "20 euro bill", "won 20"] { assert told_in(q) == "" }
+}
+
 test "currencies are converted, whichever way they are written" {
+    assert paid_in("usd eur") == "€0.94" && paid_in("usd php") == "none"
     for q in ["100 usd to eur", "$100 in eur", "100 dollars in euros", "usd 100 to €", "100 USD EUR", "how many euros is 100 usd", "how much is $100 in euros?", "what is 100 us dollars in euro", "100usd to eur", "convert 100 $ to €", "$80 + 25% in eur", "2 * 50 usd to eur", "$0.1k to eur"] { assert paid_in(q) == "€93.50" }
     assert paid_in("€20 to $") == "$21.39" && paid_in("100 usd to chf") == "86.48 CHF" && paid_in("5 pounds in dollars") == "$6.39" && paid_in("5 pounds in kg") == "2.26796 kg"
     assert paid_in("200 uah in eur") == "€4.16" && paid_in("₴200 to $") == "$4.45" && paid_in("10 euros in hryvnias") == "₴480.67" && paid_in("10 eur to kwd") == "3.328 KWD"
@@ -60,7 +72,7 @@ test "the answer names its source, the day and the rate, and copies without comm
 }
 
 test "what is no question about money has no answer, on or off" {
-    for q in ["usd", "100 usd", "dollar tree", "pound", "euro to", "100 usd to usd", "try to cad", "all to eur", "top to usd", "mad in eur", "php to usd", "real to won", "yen press", "euro 2024", "won in 60 seconds", "100 btc to eur", "eur/usd", "cad to pdf", "a dollar in my pocket", "francs to go", "50 cent"] {
+    for q in ["usd", "dollar tree", "pound", "euro to", "100 usd to usd", "try to cad", "all to eur", "top to usd", "mad in eur", "php to usd", "real to won", "yen press", "euro 2024", "won in 60 seconds", "100 btc to eur", "eur/usd", "cad to pdf", "a dollar in my pocket", "francs to go", "50 cent"] {
         assert asked_money(q) is .None && paid_in(q) == "none"
         let s = fixture()
         update(mut s, .SetQuery(q.clone()))
@@ -200,7 +212,7 @@ test "after in or to come the currencies to choose from, each with its answer" {
     assert on_offer(mut s, "200 uah in eur") == "EUR" && s.results[0].note.contains("Frankfurter")
     // What is there already is not offered.
     assert on_offer(mut s, "5 usd in") == "EUR GBP JPY CHF IDR AED KWD UAH"
-    for q in ["200 uah", "uah in", "usd to", "euro to", "200 uah in z", "200 uah in uah", "5 pounds in", "5 pounds in k", "1 cup to", "100 km in", "made in", "3 days in", "in", " to ", "200 in", "to in to"] { assert on_offer(mut s, q) == "" }
+    for q in ["uah in", "usd to", "euro to", "200 uah in z", "200 uah in uah", "5 pounds in", "5 pounds in k", "1 cup to", "100 km in", "made in", "3 days in", "in", " to ", "200 in", "to in to"] { assert on_offer(mut s, q) == "" }
 }
 
 test "a currency that was chosen comes first the next time" {

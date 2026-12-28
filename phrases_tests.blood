@@ -26,10 +26,52 @@ test "a running app quits when it is told to" {
     assert s.action is .QuitApp(p) && p == "/Applications/Safari.app"
 }
 
+test "a running app is hidden or restarted when it is told to" {
+    for q in ["hide safari", "minimize saf"] { assert told_to(q) == "Hide Safari" }
+    for q in ["restart safari", "relaunch safari", "quit and reopen safari"] { assert told_to(q) == "Restart Safari" }
+    assert told_to("hide mail") == "" && told_to("restart mail") == "" && told_to("restart") == "Restart"
+    let s = talker()
+    update(mut s, .SetQuery("hide safari"))
+    assert primary_label(s, s.results[0]) == "Hide" && s.results[0].action == Action.HideApp("/Applications/Safari.app")
+    update(mut s, .SetQuery("safari"))
+    update(mut s, .OpenActions)
+    assert std.text.join([i.label.clone() for i in s.menu.items], "|").ends_with("Hide Safari|Restart Safari|Quit Safari")
+    // Where windows can't be minimized.
+    s.os = .Linux
+    update(mut s, .CloseMenu)
+    update(mut s, .OpenActions)
+    assert !s.menu.items.any(|i| i.label == "Hide Safari") && s.menu.items.any(|i| i.label == "Restart Safari")
+    s.windows.powers = CAN_MINIMIZE
+    update(mut s, .CloseMenu)
+    update(mut s, .OpenActions)
+    assert s.menu.items.any(|i| i.label == "Hide Safari")
+}
+
 test "a switch goes before its settings when it is to be turned" {
     for q in ["turn off wifi", "wifi off", "turn wifi off", "enable wifi"] { assert told_to(q) == "Toggle Wi-Fi|Wi-Fi" }
+    for q in ["show hidden files", "hidden files", "hide hidden files"] { assert told_to(q).starts_with("Toggle Hidden Files") }
     assert told_to("dark mode on").starts_with("Toggle Dark Mode") && told_to("open safari") == "Safari" && told_to("mail app") == "Mail"
     assert told_to("volume 30") == "Set Volume to 30%" && told_to("set volume to 5%") == "Set Volume to 5%" && told_to("vol 101") == "" && told_to("volume 50") == "Set Volume to 50%"
+}
+
+test "the computer stays awake for as long as it is said" {
+    let s = talker()
+    s.now = 1798486778
+    s.utc_offset = -18000
+    s.zone = "America/New_York"
+    for c in [("keep awake for 45 min", "Keep Awake for 45 Minutes", 45u64), ("caffeinate 2h", "Keep Awake for 2 Hours", 120u64), ("keep my mac awake 1 hour 30 min", "Keep Awake for 1 Hour 30 Minutes", 90u64), ("keep awake until 6pm", "Keep Awake Until 6:00 PM", 201u64), ("stay awake until 6", "Keep Awake Until 6:00 PM", 201u64), ("keep awake for 1 hour", "Keep Awake for 1 Hour", 60u64)] {
+        update(mut s, .SetQuery(c.0.clone()))
+        assert s.results[0u64].title == c.1 && s.results[0u64].action == Action.Carry(.KeepAwake(c.2))
+        assert s.results.len() == 1u64 || !s.results[1u64].title.starts_with("Keep Awake")
+    }
+    for q in ["keep awake u", "keep awake until", "keep awake for", "stay awake f"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0u64].title.starts_with("Keep Awake")
+    }
+    for q in ["keep awake", "keep awake for", "keep awake until tomorrow at 9pm", "keep awake 5", "coffee 5 beans", "keep awake for 3 days", "stay awake forever"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert !s.results.any(|r| r.title.contains("Until") || r.title.contains("Minutes") || r.title.contains("Day"))
+    }
 }
 
 test "a view is asked for with what to look for in it" {

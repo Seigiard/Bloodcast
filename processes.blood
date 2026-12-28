@@ -14,6 +14,8 @@ pub struct Process {
     pub share: u64 = 0
     pub bytes: u64 = 0
     pub count: u64 = 1
+    /// The TCP ports where it waits for others, from the lowest on.
+    pub ports: Vec<u64> = []
 }
 
 /// One that was told to end at `at`, in nanoseconds. It may tidy up first, or not listen.
@@ -43,17 +45,26 @@ priv const MAX_TOLD: u64 = 524288
 /// Without these the session ends, with everything in it, and so it does without what started them.
 priv const SESSION: [str; 60] = ["awesome", "fluxbox", "cage", "weston", "metacity", "hyprland", "mutter", "gala", "dwm", "herbstluftwm", "icewm", "icewm-session", "jwm", "enlightenment", "budgie-wm", "sddm-helper", "lxsession", "launchd", "loginwindow", "WindowServer", "WindowManager", "systemd", "gnome-shell", "gnome-session-binary", "gnome-session-service", "gnome-session-init-worker", "gnome-session-ctl", "kwin_wayland", "kwin_wayland_wrapper", "kwin_x11", "ksmserver", "startplasma-wayland", "startplasma-x11", "Xorg", "Xwayland", "xinit", "sway", "Hyprland", "start-hyprland", "niri", "labwc", "wayfire", "river", "cosmic-session", "cosmic-comp", "xfce4-session", "cinnamon", "cinnamon-session-binary", "mate-session", "lxqt-session", "marco", "muffin", "i3", "openbox", "bspwm", "dbus-daemon", "dbus-broker", "dbus-broker-launch", "gdm-wayland-session", "gdm-x-session"]
 
-/// Lines of number, parent, nanoseconds, bytes and path.
+/// Lines of number, parent, nanoseconds, bytes and path, and of ports with commas in between if there are any.
 pub fn read_processes(told: str) -> Vec<Process> {
     let out: Vec<Process> = []
     for line in told.lines() {
         let parts = line.split("\t")
-        if parts.len() != 5u64 || parts[4u64].len() == 0u64 { continue }
+        if (parts.len() != 5u64 && parts.len() != 6u64) || parts[4u64].len() == 0u64 { continue }
         let pid = whole_number(parts[0u64]) ?? 0
         if pid < 2 { continue }
-        out.push(Process { pid, parent: whole_number(parts[1u64]) ?? 0, used: std.text.parse_u64(parts[2u64]) ?? 0u64, bytes: std.text.parse_u64(parts[3u64]) ?? 0u64, path: parts[4u64].clone() })
+        let ports: Vec<u64> = []
+        if parts.len() == 6u64 { for p in parts[5u64].split(",") { add_port(mut ports, std.text.parse_u64(p) ?? 0u64) } }
+        out.push(Process { ports, pid, parent: whole_number(parts[1u64]) ?? 0, used: std.text.parse_u64(parts[2u64]) ?? 0u64, bytes: std.text.parse_u64(parts[3u64]) ?? 0u64, path: parts[4u64].clone() })
     }
     out
+}
+
+/// Each port once: a program can wait at it for both kinds of addresses.
+priv fn add_port(mut all: Vec<u64>, port: u64) {
+    if all.contains(port) { return }
+    all.push(port)
+    all.sort_by { a, b => a.cmp(b) }
 }
 
 /// The apps that the file at `path` is in, the outermost first.
@@ -121,13 +132,14 @@ pub fn by_app(all: Vec<Process>, running: Vec<str>) -> Vec<Process> {
             out[r].share += all[i].share
             out[r].bytes += all[i].bytes
             out[r].count += 1u64
+            for p in all[i].ports { add_port(mut out[r].ports, p) }
             continue
         }
         row.insert(head, out.len())
         let h = all[head]
         let around = apps_around(h.path)
         let app = if around.len() > 0u64 && is_program_of(h.path, around[around.len() - 1u64]) { around[around.len() - 1u64].clone() } else { "" }
-        out.push(Process { pid: h.pid, parent: h.parent, path: h.path.clone(), app: app.clone(), name: if app.len() > 0u64 { std.text.strip_suffix(file_name(app), ".app") ?? file_name(app) } else { file_name(h.path) }, used: all[i].used, share: all[i].share, bytes: all[i].bytes })
+        out.push(Process { pid: h.pid, parent: h.parent, path: h.path.clone(), app: app.clone(), name: if app.len() > 0u64 { std.text.strip_suffix(file_name(app), ".app") ?? file_name(app) } else { file_name(h.path) }, used: all[i].used, share: all[i].share, bytes: all[i].bytes, ports: all[i].ports.clone() })
     }
     out
 }
@@ -222,7 +234,46 @@ fn poll_processes(mut s: State, visible: bool) needs { Native, std.sys.Clock } {
 /// What `p` takes, and what tells it from another one with its name.
 pub fn takes(s: State, p: Process) -> str {
     let much = "${byte_size(p.bytes)}  ·  ${p.share}% CPU"
+    if p.ports.len() > 0u64 { much = "${ports_text(p.ports)}  ·  $much" }
     if told_apart(s, p) != p.name { "$much  ·  ID ${p.pid}" } else if p.count > 1u64 { "$much  ·  ${p.count} processes" } else { much }
+}
+
+/// `ports` in words, the first few of them.
+priv fn ports_text(ports: Vec<u64>) -> str {
+    let some: Vec<str> = ["${ports[i]}" for i in 0..ports.len() if i < 3u64]
+    "${if ports.len() == 1u64 { "Port" } else { "Ports" }} ${std.text.join(some, ", ")}${if ports.len() > 3u64 { "…" } else { "" }}"
+}
+
+/// The digits of the port that `typed` asks for, `""` when it asks for ports without one, or `None`.
+pub fn asked_port(typed: str) -> Option<str> {
+    let t = typed.trim()
+    let words = [w.clone() for w in t.split(" ") if w.len() > 0u64]
+    let n = words.len()
+    if n == 0u64 { return .None }
+    let last = words[n - 1u64].clone()
+    if n == 1u64 && (last.starts_with(":") || find_ci("localhost:", last, 0u64) == .Some(0u64)) {
+        let digits = last[(last.find(":") ?? 0u64) + 1u64..].clone()
+        return if is_port_number(digits) { .Some(digits) } else { .None }
+    }
+    let digits = if is_port_number(last) { last } else { "" }
+    let lead = if digits.len() > 0u64 { n - 1u64 } else { n }
+    let said = std.text.join([words[i].clone() for i in 0..lead], " ")
+    if PORT_WORDS.any(|w| eq_ci(w, said)) { .Some(digits) } else if digits.len() == 0u64 && ["ports", "open ports", "listening ports", "used ports"].any(|w| eq_ci(w, said)) { .Some("") } else { .None }
+}
+
+priv const PORT_WORDS: [str; 16] = ["port", "kill port", "stop port", "free port", "free up port", "close port", "quit port", "end port", "who is on port", "what is on port", "what's on port", "whats on port", "what is using port", "what is running on port", "what uses port", "process on port"]
+
+priv fn is_port_number(digits: str) -> bool {
+    let n = if digits.len() <= 5u64 && digits.len() > 0u64 { whole_number(digits) ?? 0 } else { 0 }
+    n > 0 && n < 65536
+}
+
+/// What `typed` asks about ports goes to the programs that run, for them to be stopped there.
+pub fn add_ports(mut out: Vec<ResultItem>, typed: str, score: i64) {
+    let .Some(port) = asked_port(typed) else { return }
+    // `port` alone may go on in another way, and `localhost:3000` is a page to open first.
+    let less = if eq_ci(typed.trim(), "port") || find_ci("localhost", typed, 0u64) is .Some(_) { 400 } else { 0 }
+    out.push(ResultItem { kind: .Command, title: if port.len() == 0u64 { "Programs That Listen on a Port" } else { "What Listens on Port $port" }, payload: "activity", action: .Look { mode: .Processes, text: if port.len() == 0u64 { "port" } else { "port $port" } }, score: score - less })
 }
 
 /// `p` in a question, with its number when another one has the same name.
@@ -232,18 +283,26 @@ pub fn told_apart(s: State, p: Process) -> str {
     if same > 1u64 { "${p.name} (${p.pid})" } else { p.name.clone() }
 }
 
-pub fn process_filters() -> Vec<(str, str)> { [("", "By Memory"), ("cpu", "By Processor")] }
+pub fn process_filters() -> Vec<(str, str)> { [("", "By Memory"), ("cpu", "By Processor"), ("port", "By Port")] }
 
 pub fn add_processes(mut out: Vec<ResultItem>, s: State, f: Search) {
     let by_share = s.only == "cpu"
+    let asked = asked_port(s.query)
+    let by_port = s.only == "port" || asked is .Some(_)
     let all: Vec<u64> = [i for i in 0..s.processes.all.len()]
     all.sort_by { a, b =>
+        if by_port && s.processes.all[a].ports.len() > 0u64 && s.processes.all[b].ports.len() > 0u64 { return s.processes.all[a].ports[0].cmp(s.processes.all[b].ports[0]) }
         let share = s.processes.all[b].share.cmp(s.processes.all[a].share)
         if by_share && !(share is .Equal) { share } else { s.processes.all[b].bytes.cmp(s.processes.all[a].bytes) }
     }
     for i in all {
         let p = s.processes.all[i]
-        let .Some(score) = rank(f, fit_score(f, p.name, "${file_name(p.path)} ${p.pid}"), 0, "") else { continue }
+        if by_port && p.ports.len() == 0u64 { continue }
+        let fit: Option<i64> = if asked is .Some(digits) {
+            // The one that is asked for comes before those that only begin like it.
+            if p.ports.any(|n| "$n" == digits) { .Some(2) } else if p.ports.any(|n| "$n".starts_with(digits)) { .Some(1) } else { .None }
+        } else { rank(f, fit_score(f, p.name, "${file_name(p.path)} ${p.pid} ${std.text.join(["$n" for n in p.ports], " ")}"), 0, "") }
+        let .Some(score) = fit else { continue }
         // An app that has windows is asked, and can ask back about what is not saved. Bloodcast always asks first: the list
         // moves by itself.
         // One of several copies of an app is told alone.
@@ -251,7 +310,7 @@ pub fn add_processes(mut out: Vec<ResultItem>, s: State, f: Search) {
         add(mut out, ResultItem {
             kind: .Process, title: p.name.clone(), note: takes(s, p), payload: if p.app.len() > 0u64 { p.app.clone() } else { "terminal" }
             action: if asks { .QuitApp(p.app.clone()) } else { .Stop { pid: p.pid, path: p.path.clone(), force: false } }
-            confirm: true, score, source: p.pid.to_u64(), section: if f.q.len() > 0u64 { "Results" } else if by_share { "Busiest first" } else { "Largest first" }
+            confirm: true, score, source: p.pid.to_u64(), section: if f.q.len() > 0u64 { "Results" } else if by_port { "Lowest port first" } else if by_share { "Busiest first" } else { "Largest first" }
         })
     }
 }
@@ -279,4 +338,4 @@ fn stop_process(mut s: State, pid: i64, path: str, force: bool) needs { Native, 
 }
 
 /// What the self-check shows.
-pub const MADE_UP_PROCESSES: str = "400\t1\t90000000000\t310000000\t/Applications/Browser.app/Contents/MacOS/Browser\n401\t400\t50000000000\t910000000\t/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n402\t400\t1000000000\t120000000\t/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n500\t1\t8000000000\t180000000\t/System/Applications/Notes.app/Contents/MacOS/Notes\n610\t600\t3000000\t9000000\t/usr/local/bin/node\n600\t1\t700000000\t64000000\t/usr/local/bin/node\n620\t1\t100000\t2100000\t/bin/zsh\n88\t1\t100\t100\t/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n"
+pub const MADE_UP_PROCESSES: str = "400\t1\t90000000000\t310000000\t/Applications/Browser.app/Contents/MacOS/Browser\n401\t400\t50000000000\t910000000\t/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n402\t400\t1000000000\t120000000\t/Applications/Browser.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper\n500\t1\t8000000000\t180000000\t/System/Applications/Notes.app/Contents/MacOS/Notes\n610\t600\t3000000\t9000000\t/usr/local/bin/node\n600\t1\t700000000\t64000000\t/usr/local/bin/node\t9229,3000,3000\n620\t1\t100000\t2100000\t/bin/zsh\n88\t1\t100\t100\t/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n"

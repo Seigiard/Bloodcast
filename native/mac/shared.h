@@ -37,6 +37,8 @@ void bloodcast_whole_letters(void);
 uint64_t bloodcast_emoji_draw(NSString *text, float box, float pt, float scale, uint8_t *out, size_t cap);
 // The path of the running program.
 const char *bloodcast_self_path(void);
+// Runs `program`, which reads from `in`. What it prints is kept for `bloodcast_run_read`. Returns its run number, or 0.
+uint64_t bloodcast_spawn_kept(const char *program, char *const argv[], int in);
 // Whether the user is choosing a colour from the screen, see system.m.
 bool bloodcast_picks_color(void);
 // Whether another app is in front while the palette has the keyboard, see menusearch.m.

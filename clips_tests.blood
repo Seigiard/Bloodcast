@@ -118,3 +118,64 @@ test "pinned pictures take their room from the others, and never more than all o
     clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 4, w: 10, h: 10, bytes: 9500000 } })
     assert items[0].image.id == 4u64 && flip_pin(mut items, 0u64).contains("16 MB") && items[0].pin == 0u64
 }
+
+test "copied files are kept as files" {
+    let s = State { os: .Mac, now: 1000, clipboard: [Clip { text: "notes", at: 900 }], can_paste: true, front_app: "Mail" }
+    update(mut s, .FilesCaptured { paths: "/Users/me/Documents/plan.pdf", from: "Finder" })
+    update(mut s, .FilesCaptured { paths: "/a/one.png\n/a/two.txt", from: "Finder" })
+    // A name that was copied as a text is something else.
+    update(mut s, .ClipboardCaptured { text: "/a/one.png\n/a/two.txt", from: "" })
+    update(mut s, .SetMode(.Clipboard))
+    assert s.results.len() == 4u64 && s.results[1].title == "2 files: one.png, two.txt" && s.results[1].payload == "/a/one.png" && s.results[2].title == "plan.pdf"
+    assert action_of(s, s.results[1]) is .PasteFile(p) && p == "/a/one.png\n/a/two.txt" && primary_label(s, s.results[1]) == "Paste into Mail"
+    assert row_art(s.results[1]).kind is .File && row_art(s.results[0]).kind is .Glyph
+    s.sel = 1u64
+    assert selected_file(s) == ""
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], "|") == "Paste into Mail|Copy|Show in Finder|Copy Paths|Pin|Delete from History|Clear History…"
+    update(mut s, .CloseMenu)
+    s.sel = 2u64
+    assert selected_file(s) == "/Users/me/Documents/plan.pdf"
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], "|") == "Paste into Mail|Copy|Open|Quick Look|Show in Finder|Copy Path|Pin|Delete from History|Clear History…"
+    update(mut s, .CloseMenu)
+    // They are found by their names, not by the folder they are in.
+    update(mut s, .SetQuery("two"))
+    assert s.results.len() == 2u64
+    update(mut s, .SetQuery("documents"))
+    assert s.results.len() == 0u64
+    update(mut s, .SetQuery(""))
+    s.only = "file"
+    rebuild(mut s)
+    assert s.results.len() == 2u64
+    s.can_paste = false
+    assert action_of(s, s.results[0]) is .CopyFile(_)
+    // The same files again go to the front, and a new Bloodcast gets them as files.
+    update(mut s, .FilesCaptured { paths: "/Users/me/Documents/plan.pdf", from: "" })
+    assert s.clipboard.len() == 4u64 && s.clipboard[0].files && s.clipboard[0].from == "Finder"
+    let t = State { os: .Mac }
+    assert unpack(mut t, pack(s)) && t.clipboard.len() == 4u64 && t.clipboard[0].files && !t.clipboard[1].files && t.clipboard[2].files
+}
+
+/// It writes to the real clipboard, so it only runs on GitHub's Macs.
+@tag("mac")
+test "files go to the clipboard of a Mac and come back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Native } {
+        if std.sys.Env.var("GITHUB_ACTIONS") is .None { return }
+        let tmp = std.r#test.TempDir.new()?
+        let one = "${tmp.path()}/Bloodcast's über test 1.txt"
+        let two = "${tmp.path()}/Bloodcast's über test 2.txt"
+        for path in [one.clone(), two.clone()] { let _ = try std.sys.write_text(path, "x") }
+        let said = ""
+        for paths in [one.clone(), "$one\n$two"] {
+            let copied = Native.file_copy(paths)
+            let bytes = Vec.filled<u8>(MAX_CLIP, 0u8)
+            let n = Native.clipboard_files(Native.clipboard_stamp(), mut bytes)
+            let back = if n > 0 { std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "" } else { "" }
+            if copied != 1u64 || plain(back).replace("/private/", "/") != plain(paths).replace("/private/", "/") { said.push("$copied, $n: $back\n") }
+        }
+        let gone = Native.file_copy("$one\n${tmp.path()}/nothing")
+        tmp.close_quiet()
+        assert said == "" && gone == 0u64
+    }
+}

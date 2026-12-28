@@ -51,7 +51,11 @@ priv fn cents_text(v: f64, sign: str) -> str {
 /// An answer that is copied without the commas in its numbers.
 priv fn paid(text: str, note: str, amount: str) -> Answer { Answer { text: text.clone(), note: note.clone(), copy: amount.replace(",", "") } }
 
-priv fn share_text(v: f64) -> str { "${format_value(tidy(v * 100.0))}%" }
+/// Two digits after the point are enough, but for a very small share.
+priv fn share_text(v: f64) -> str {
+    let n = v * 100.0
+    "${format_value(if std.f64.abs(n) >= 10.0 { std.f64.round(n * 100.0) / 100.0 } else { rounded(n, 1000.0) })}%"
+}
 
 /// Read into how many parts to split. Unless a split was asked for before, `4 by 4` and `2 for 1` are none.
 priv fn Reader.parts(mut r: Reader, asked: bool) -> Option<f64> {
@@ -211,6 +215,12 @@ priv fn percents(mut r: Reader) -> Option<Answer> {
         let .Some(b) = r.amount() else { return .None }
         return if r.done() { change(a, b) } else { .None }
     }
+    if r.any("what percent is|what percentage is|how many percent is|how many percent are") {
+        let .Some(part) = r.amount() else { return .None }
+        if !r.any("out of|of") { return .None }
+        let .Some(whole) = r.amount() else { return .None }
+        return if r.done() { percent_answer(part.value / whole.value, "") } else { .None }
+    }
     let up = r.any("increase|raise")
     if up || r.any("decrease|reduce|lower") {
         let .Some(a) = r.amount() else { return .None }
@@ -252,6 +262,10 @@ priv fn percents(mut r: Reader) -> Option<Answer> {
         let .Some(share) = r.percent() else { return .None }
         return if r.done() { raised(a, if up_by { share } else { -share }) } else { .None }
     }
+    let part = r.any("/|divided by")
+    let b = if part { r.amount() ?? Amount { value: 0.0, sign: "" } } else { Amount { value: 1.0, sign: "" } }
+    if r.any("in percent|as percent|to percent|as a percent|as a percentage|as percentage|to a percentage|in %|as %|to %|as a %") { return if r.done() && a.sign == b.sign { percent_answer(a.value / b.value, "") } else { .None } }
+    if part { return .None }
     let to = r.phrase("to")
     if !to && !r.any("out of|of") { return .None }
     let .Some(b) = r.amount() else { return .None }
@@ -283,6 +297,14 @@ pub fn money_sum(query: str) -> Option<Answer> {
     if times > 1u64 && rest.contains("/") && !rest.contains("+") && !rest.contains("-") { return .Some(Answer { text: grouped(format_value(tidy(v))), copy: format_value(tidy(v)) }) }
     let text = money(v, found)
     .Some(paid(text, "", text))
+}
+
+/// `20 out of 80`, which is a score as often as it is a share.
+pub fn tell_share(mut r: Reader) -> Option<Answer> {
+    let a = r.amount()?
+    if !r.phrase("out of") { return .None }
+    let b = r.amount()?
+    if r.done() && a.sign == b.sign { percent_answer(a.value / b.value, "") } else { .None }
 }
 
 /// Answer a question about a bill, a discount or a percentage.

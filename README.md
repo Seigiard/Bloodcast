@@ -2,11 +2,13 @@
 
 # Bloodcast
 
-A small macOS launcher written in [Blood](https://github.com/anomalyco/blood), with native Liquid Glass. It opens apps, does quick math, keeps your clipboard history, finds files and screenshots, and runs your own commands.
+A small launcher for macOS and Linux, written in [Blood](https://github.com/anomalyco/blood), with Liquid Glass. It opens apps, answers what you type, keeps your clipboard history, finds files and screenshots, moves windows, and runs your own commands.
 
-**What you copy stays in memory, on your Mac.** Bloodcast never writes it to disk and never sends it anywhere.
+**What you copy stays in memory, on your computer.** Bloodcast never writes it to disk and never sends it anywhere.
 
 ## Install
+
+### macOS
 
 Download the zip from [Releases](https://github.com/ChloeVPin/Bloodcast/releases/latest), open it and move Bloodcast to Applications. It needs macOS 15 or later, on Apple silicon or Intel, and macOS 26 for Liquid Glass.
 
@@ -33,9 +35,13 @@ cp -R dist/Bloodcast.app /Applications/
 open /Applications/Bloodcast.app
 ```
 
+### Linux
+
+The Linux version is new. [Releases](https://github.com/ChloeVPin/Bloodcast/releases/latest) has a `.deb`, an `.rpm` and a `.tar.gz` for Intel and ARM. Install the first with `sudo apt install ./bloodcast-*.deb` and the second with `sudo dnf install ./bloodcast-*.rpm`. The third goes into your home folder with its `install.sh`. What differs from the Mac is in the [guide](docs/guide.md#on-linux).
+
 ## Usage
 
-Press **Option+Space**, type a few letters, press **Return**. **Cmd+K** or a right click shows what else you can do with a result.
+Press **Option+Space**, or Alt+Space on Linux, type a few letters, press **Return**. **Cmd+K**, or Ctrl+K, or a right click shows what else you can do with a result. Type `?` to see what it understands.
 
 <img src="docs/screenshot.png" alt="Bloodcast with the menu of an app open" width="480">
 

@@ -3,7 +3,9 @@
 #include "window.h"
 #include "desktop.h"
 #include "hotkeys.h"
+#include <dlfcn.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <xcb/randr.h>
 #include <xcb/xcb_icccm.h>
@@ -19,6 +21,7 @@ typedef struct {
     uint32_t depth;
     bool mapped, rounded;
     unsigned insist; // the timer that takes the keyboard when the window manager does not give it
+    int asked; // how often it has asked GNOME for it since it was shown
 } XWindow;
 
 static xcb_connection_t *x;
@@ -132,6 +135,33 @@ void bloodcast_x_tell(xcb_window_t window, const char *type, uint32_t a, uint32_
     xcb_flush(x);
 }
 
+// One message about the start of an app, as the desktops expect it: cut into pieces, with a zero after the last.
+static void tell_of_start(const char *message) {
+    size_t len = strlen(message) + 1;
+    for (size_t at = 0; at < len; at += 20) {
+        xcb_client_message_event_t ev = { .response_type = XCB_CLIENT_MESSAGE, .format = 8, .window = helper, .type = bloodcast_x_atom(at ? "_NET_STARTUP_INFO" : "_NET_STARTUP_INFO_BEGIN") };
+        memcpy(ev.data.data8, message + at, len - at < 20 ? len - at : 20);
+        xcb_send_event(x, 0, screen->root, XCB_EVENT_MASK_PROPERTY_CHANGE, (const char *)&ev);
+    }
+    xcb_flush(x);
+}
+
+static void start_over(void *id) {
+    char *message = bloodcast_format("remove: ID=%s", (char *)id);
+    tell_of_start(message);
+    free(message);
+    free(id);
+}
+
+// Tells the desktop that an app gets the word `id`. GNOME lets a running one come to the front only with one it knows,
+// and the pointer waits until the app has used it, or for `ms`.
+void bloodcast_x_announce(const char *id, uint32_t ms) {
+    char *message = bloodcast_format("new: ID=%s NAME=Bloodcast SCREEN=0", id);
+    tell_of_start(message);
+    free(message);
+    bloodcast_after(ms, start_over, strdup(id));
+}
+
 static bool process(void);
 
 xcb_timestamp_t bloodcast_x_time(void) {
@@ -162,10 +192,32 @@ void bloodcast_x_listen(bool (*heard)(xcb_generic_event_t *)) {
 
 // --- The keyboard
 
+// GNOME, KDE and all that uses Qt come with this half of xkbcommon, and other desktops may not have it.
+static struct {
+    typeof(&xkb_x11_get_core_keyboard_device_id) keyboard;
+    typeof(&xkb_x11_keymap_new_from_device) map;
+    typeof(&xkb_x11_state_new_from_device) state;
+} asks;
+
+// Without it: the keymap that the server's settings name, and which part of that is in use.
+static struct xkb_state *named_keymap(struct xkb_keymap **map) {
+    size_t len = 0, n = 0;
+    char *all = bloodcast_x_property(screen->root, bloodcast_x_atom("_XKB_RULES_NAMES"), XCB_ATOM_STRING, &len);
+    const char *names[5] = {}; // rules, model, layouts, variants, options
+    for (const char *at = all; at && at < all + len && n < 5; at += strlen(at) + 1) names[n++] = at;
+    *map = xkb_keymap_new_from_names(keyboard.context, &(struct xkb_rule_names){ names[0], names[1], names[2], names[3], names[4] }, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    free(all);
+    struct xkb_state *state = *map ? xkb_state_new(*map) : NULL;
+    xcb_xkb_get_state_reply_t *now = xcb_xkb_get_state_reply(x, xcb_xkb_get_state(x, (xcb_xkb_device_spec_t)keyboard_id), NULL);
+    if (state && now) xkb_state_update_mask(state, now->baseMods, now->latchedMods, now->lockedMods, (xkb_layout_index_t)now->baseGroup, (xkb_layout_index_t)now->latchedGroup, now->lockedGroup);
+    free(now);
+    return state;
+}
+
 static void read_keymap(void) {
     if (!keyboard.context) keyboard.context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    struct xkb_keymap *map = xkb_x11_keymap_new_from_device(keyboard.context, x, keyboard_id, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    struct xkb_state *state = map ? xkb_x11_state_new_from_device(map, x, keyboard_id) : NULL;
+    struct xkb_keymap *map = asks.state ? asks.map(keyboard.context, x, keyboard_id, XKB_KEYMAP_COMPILE_NO_FLAGS) : NULL;
+    struct xkb_state *state = map ? asks.state(map, x, keyboard_id) : asks.state ? NULL : named_keymap(&map);
     if (state) bloodcast_keyboard_set(&keyboard, map, state);
     else xkb_keymap_unref(map);
 }
@@ -231,8 +283,19 @@ static xcb_keysym_t lent_to(const xcb_key_press_event_t *k) {
 }
 
 static void open_keyboard(void) {
-    if (!xkb_x11_setup_xkb_extension(x, XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSION, XKB_X11_SETUP_XKB_EXTENSION_NO_FLAGS, NULL, NULL, &xkb_event, NULL)) return;
-    keyboard_id = xkb_x11_get_core_keyboard_device_id(x);
+    const xcb_query_extension_reply_t *there = xcb_get_extension_data(x, &xcb_xkb_id);
+    xcb_xkb_use_extension_reply_t *use = there && there->present ? xcb_xkb_use_extension_reply(x, xcb_xkb_use_extension(x, 1, 0), NULL) : NULL;
+    bool may = use && use->supported;
+    free(use);
+    if (!may) return;
+    xkb_event = there->first_event;
+    void *lib = dlopen("libxkbcommon-x11.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (lib) {
+        asks.keyboard = (typeof(asks.keyboard))dlsym(lib, "xkb_x11_get_core_keyboard_device_id");
+        asks.map = (typeof(asks.map))dlsym(lib, "xkb_x11_keymap_new_from_device");
+        if (asks.keyboard && asks.map) asks.state = (typeof(asks.state))dlsym(lib, "xkb_x11_state_new_from_device");
+    }
+    keyboard_id = asks.state ? asks.keyboard(x) : XCB_XKB_ID_USE_CORE_KBD;
     uint16_t events = XCB_XKB_EVENT_TYPE_NEW_KEYBOARD_NOTIFY | XCB_XKB_EVENT_TYPE_MAP_NOTIFY | XCB_XKB_EVENT_TYPE_STATE_NOTIFY;
     uint16_t parts = XCB_XKB_MAP_PART_KEY_TYPES | XCB_XKB_MAP_PART_KEY_SYMS | XCB_XKB_MAP_PART_MODIFIER_MAP | XCB_XKB_MAP_PART_EXPLICIT_COMPONENTS
         | XCB_XKB_MAP_PART_KEY_ACTIONS | XCB_XKB_MAP_PART_VIRTUAL_MODS | XCB_XKB_MAP_PART_VIRTUAL_MOD_MAP;
@@ -325,6 +388,10 @@ static void button(Window *w, bool down, uint32_t which, double px, double py) {
 
 // Whether the palette lost the keyboard to a click elsewhere, though X11 may still give it the keys.
 bool bloodcast_x_dismissed(void) { return dismissed; }
+void bloodcast_dismiss(Window *w) {
+    dismissed = true;
+    bloodcast_set_focus(w, false);
+}
 
 // A click that is not on the palette closes it.
 static void clicked_somewhere(void) {
@@ -333,10 +400,7 @@ static void clicked_somewhere(void) {
         if ((*w)->with != &bloodcast_x11 || ((*w)->kind & WINDOW_KIND_MASK) != WINDOW_PANEL || !own->mapped) continue;
         xcb_query_pointer_reply_t *at = xcb_query_pointer_reply(x, xcb_query_pointer(x, own->id), NULL);
         float left = at ? inside(*w, at->win_x) : 0, top = at ? inside(*w, at->win_y) : 0;
-        if (at && (left < 0 || top < 0 || left >= (*w)->w_pt || top >= (*w)->h_pt)) {
-            dismissed = true;
-            bloodcast_set_focus(*w, false);
-        }
+        if (at && (left < 0 || top < 0 || left >= (*w)->w_pt || top >= (*w)->h_pt)) bloodcast_dismiss(*w);
         free(at);
     }
 }
@@ -422,20 +486,78 @@ float bloodcast_x_scale(void) {
 
 typedef struct { int32_t x, y, w, h; } Box;
 
+// What a see-through window is made of, or 0.
+static xcb_visualid_t see_through(void) {
+    for (xcb_depth_iterator_t d = xcb_screen_allowed_depths_iterator(screen); d.rem; xcb_depth_next(&d)) {
+        for (xcb_visualtype_iterator_t v = xcb_depth_visuals_iterator(d.data); d.data->depth == 32 && v.rem; xcb_visualtype_next(&v)) if (v.data->_class == XCB_VISUAL_CLASS_TRUE_COLOR && v.data->red_mask == 0xFF0000) return v.data->visual_id;
+    }
+    return 0;
+}
+
+// GNOME tells X11 where the pointer is only while that is over one of X11's own windows. But it puts a window that asks
+// for no place on the display with the pointer. So we show it one that nobody sees, on a line of its own.
+static void ask_gnome(int32_t *px, int32_t *py) {
+    static uint64_t asked_at;
+    static int32_t at_x, at_y;
+    static bool told;
+    uint64_t start = bloodcast_now_ns();
+    // The palette asks more than once while it opens.
+    if (!asked_at || start - asked_at > 300000000u) {
+        xcb_visualid_t clear = see_through();
+        xcb_connection_t *line = clear ? xcb_connect(NULL, NULL) : NULL;
+        if (!line || xcb_connection_has_error(line)) {
+            if (line) xcb_disconnect(line);
+            return;
+        }
+        uint32_t probe = xcb_generate_id(line), colors = xcb_generate_id(line), type = bloodcast_x_atom("_NET_WM_WINDOW_TYPE_SPLASH"), never = 0;
+        xcb_create_colormap(line, XCB_COLORMAP_ALLOC_NONE, colors, screen->root, clear);
+        xcb_create_window(line, 32, probe, screen->root, 0, 0, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, clear,
+            XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL | XCB_CW_EVENT_MASK | XCB_CW_COLORMAP, (uint32_t[]){ 0, 0, XCB_EVENT_MASK_STRUCTURE_NOTIFY, colors });
+        xcb_change_property(line, XCB_PROP_MODE_REPLACE, probe, bloodcast_x_atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &type);
+        // It never wants the keyboard.
+        xcb_change_property(line, XCB_PROP_MODE_REPLACE, probe, bloodcast_x_atom("_NET_WM_USER_TIME"), XCB_ATOM_CARDINAL, 32, 1, &never);
+        xcb_change_property(line, XCB_PROP_MODE_REPLACE, probe, XCB_ATOM_WM_HINTS, XCB_ATOM_WM_HINTS, 32, 9, (uint32_t[9]){ 1, 0, 1 });
+        xcb_map_window(line, probe);
+        xcb_flush(line);
+        bool mapped = false;
+        told = false;
+        for (uint64_t now = start; !told && now - start < 150000000u && !xcb_connection_has_error(line); now = bloodcast_now_ns()) {
+            xcb_generic_event_t *ev = xcb_poll_for_event(line);
+            if (!ev) {
+                poll(&(struct pollfd){ .fd = xcb_get_file_descriptor(line), .events = POLLIN }, 1, 20);
+                continue;
+            }
+            uint8_t is = ev->response_type & 0x7F;
+            mapped |= is == XCB_MAP_NOTIFY;
+            // Where it was before it is shown says nothing.
+            if (is == XCB_CONFIGURE_NOTIFY && mapped) {
+                at_x = ((xcb_configure_notify_event_t *)ev)->x;
+                at_y = ((xcb_configure_notify_event_t *)ev)->y;
+                told = true;
+            }
+            free(ev);
+        }
+        xcb_disconnect(line);
+        asked_at = bloodcast_now_ns();
+    }
+    if (told) *px = at_x, *py = at_y;
+}
+
 // The display that `w` is on. With none, or `at_pointer`, it is the one with the pointer.
 static bool monitor_box(Window *w, bool at_pointer, Box *out, bool *primary) {
     int32_t px = 0, py = 0;
+    xcb_randr_get_monitors_reply_t *all = randr_event ? xcb_randr_get_monitors_reply(x, xcb_randr_get_monitors(x, screen->root, 1), NULL) : NULL;
     if (at_pointer || !((XWindow *)w->own)->mapped) {
         xcb_query_pointer_reply_t *p = xcb_query_pointer_reply(x, xcb_query_pointer(x, screen->root), NULL);
         if (p) px = p->root_x, py = p->root_y;
         free(p);
+        if (bloodcast_wl() && all && all->nMonitors > 1) ask_gnome(&px, &py);
     } else {
         px = (int32_t)((w->x + w->w_pt / 2) * w->scale);
         py = (int32_t)((w->y + w->h_pt / 2) * w->scale);
     }
     *out = (Box){ 0, 0, screen->width_in_pixels, screen->height_in_pixels };
     *primary = true;
-    xcb_randr_get_monitors_reply_t *all = randr_event ? xcb_randr_get_monitors_reply(x, xcb_randr_get_monitors(x, screen->root, 1), NULL) : NULL;
     bool found = false;
     if (all) for (xcb_randr_monitor_info_iterator_t m = xcb_randr_get_monitors_monitors_iterator(all); m.rem; xcb_randr_monitor_info_next(&m)) {
         Box b = { m.data->x, m.data->y, m.data->width, m.data->height };
@@ -570,16 +692,11 @@ bool bloodcast_x_place(float *scale, xcb_rectangle_t *on, xcb_visualid_t *visual
     *on = (xcb_rectangle_t){ (int16_t)all.x, (int16_t)all.y, (uint16_t)all.w, (uint16_t)all.h };
     *visual = screen->root_visual;
     *depth = screen->root_depth;
-    if (!composited()) return false;
-    for (xcb_depth_iterator_t d = xcb_screen_allowed_depths_iterator(screen); d.rem; xcb_depth_next(&d)) {
-        for (xcb_visualtype_iterator_t v = xcb_depth_visuals_iterator(d.data); d.data->depth == 32 && v.rem; xcb_visualtype_next(&v)) {
-            if (v.data->_class != XCB_VISUAL_CLASS_TRUE_COLOR || v.data->red_mask != 0xFF0000) continue;
-            *visual = v.data->visual_id;
-            *depth = 32;
-            return true;
-        }
-    }
-    return false;
+    xcb_visualid_t clear = composited() ? see_through() : 0;
+    if (!clear) return false;
+    *visual = clear;
+    *depth = 32;
+    return true;
 }
 
 static void x_rename(Window *w) {
@@ -625,7 +742,9 @@ static bool x_open(Window *w) {
     // A dialog floats where other windows are tiled, and gets the keyboard, which a utility window may not.
     // Cinnamon and MATE put every dialog that belongs to no window into the list of windows, whatever its states say.
     bool plain = panel && (bloodcast_desktop_is("X-Cinnamon") || bloodcast_desktop_is("MATE"));
-    const char *const types[] = { plain ? "_NET_WM_WINDOW_TYPE_NORMAL" : "_NET_WM_WINDOW_TYPE_DIALOG" };
+    // GNOME does too, but leaves out utility windows, which it also shows at once, and gives them the keyboard when asked.
+    bool utility = panel && bloodcast_desktop() == DESKTOP_GNOME;
+    const char *const types[] = { plain ? "_NET_WM_WINDOW_TYPE_NORMAL" : utility ? "_NET_WM_WINDOW_TYPE_UTILITY" : "_NET_WM_WINDOW_TYPE_DIALOG" };
     set_atoms(own->id, "_NET_WM_WINDOW_TYPE", types, 1);
     if (panel) {
         set_numbers(own->id, "_NET_WM_DESKTOP", XCB_ATOM_CARDINAL, (uint32_t[]){ 0xFFFFFFFFu }, 1);
@@ -704,6 +823,12 @@ static void insist(void *window) {
     if ((w->kind & WINDOW_KIND_MASK) != WINDOW_PANEL) moved(w);
     if (!w->visible || w->focused) return;
     // Some window managers leave a window that asks without the keyboard. The palette is nothing without it.
+    if (bloodcast_wl()) {
+        // GNOME gives it to nobody while it closes its overview, and doesn't hear of it when X11 does.
+        bloodcast_x_tell(own->id, "_NET_ACTIVE_WINDOW", 2, bloodcast_x_time(), 0);
+        if (++own->asked < 8) own->insist = bloodcast_after(120, insist, w);
+        return;
+    }
     xcb_set_input_focus(x, XCB_INPUT_FOCUS_PARENT, own->id, XCB_CURRENT_TIME);
     xcb_flush(x);
 }
@@ -718,6 +843,13 @@ static void center(Window *w) {
     w->placed = true;
 }
 
+static void x_point(Window *w, bool text) {
+    // GNOME's own arrow for X11 keeps the size it had before the display's scale was changed.
+    xcb_cursor_t arrow = bloodcast_wl() ? bloodcast_x_pointer(POINTER_ARROW) : XCB_NONE;
+    xcb_change_window_attributes(x, ((XWindow *)w->own)->id, XCB_CW_CURSOR, (uint32_t[]){ text ? bloodcast_x_pointer(POINTER_TEXT) : arrow });
+    xcb_flush(x);
+}
+
 static void x_show(Window *w) {
     XWindow *own = w->own;
     dismissed = false;
@@ -729,6 +861,7 @@ static void x_show(Window *w) {
         if (!w->placed) center(w);
         place(w);
         shape(w);
+        x_point(w, w->over_text);
         if (w->gpu) bloodcast_gpu_before_show(w->gpu);
         if ((w->kind & WINDOW_KIND_MASK) == WINDOW_PANEL) {
             // The window manager took the states away when it was closed.
@@ -744,6 +877,7 @@ static void x_show(Window *w) {
         xcb_configure_window(x, own->id, XCB_CONFIG_WINDOW_STACK_MODE, &above);
     }
     bloodcast_cancel(own->insist);
+    own->asked = 0;
     own->insist = bloodcast_after(managed() ? 120 : 1, insist, w);
     xcb_flush(x);
 }
@@ -792,11 +926,6 @@ static void x_drag(Window *w) {
     // Nobody tells us any more when it is let go.
     bloodcast_push_point(w, EV_UP, 0, -1, -1);
     free(at);
-}
-
-static void x_point(Window *w, bool text) {
-    xcb_change_window_attributes(x, ((XWindow *)w->own)->id, XCB_CW_CURSOR, (uint32_t[]){ text ? bloodcast_x_pointer(POINTER_TEXT) : XCB_NONE });
-    xcb_flush(x);
 }
 
 const Backend bloodcast_x11 = {

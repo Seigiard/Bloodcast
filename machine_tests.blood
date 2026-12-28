@@ -17,10 +17,19 @@ test "facts are told in words" {
     assert in_words(.Address, "203.0.113.9\tEthernet") == "203.0.113.9 | On Ethernet" && in_words(.Address, "172.32.0.1\t") == "172.32.0.1" && in_words(.Address, "172.31.0.1\t") == "172.31.0.1 | Websites see another one" && in_words(.Address, "").starts_with("Not connected")
     assert in_words(.Battery, "83\tbattery\t252") == "83% | On battery · 4 hours 12 minutes left" && in_words(.Battery, "83\tcharging\t52") == "83% | Charging · full in 52 minutes" && in_words(.Battery, "83\tcharging\t-1") == "83% | Charging"
     assert in_words(.Battery, "100\tfull\t0") == "100% | Fully charged" && in_words(.Battery, "80\tmains\t-1") == "80% | Plugged in, not charging" && in_words(.Battery, "") == "No battery"
-    assert in_words(.Storage, "212400000000\t494384795648") == "212 GB free | Of 494 GB · 57% used" && in_words(.Storage, "9240000000\t2000000000000") == "9.2 GB free | Of 2 TB · 100% used" && in_words(.Storage, "0\t0") == "Unknown"
+    assert in_words(.Storage, "212400000000\t494384795648") == "212 GB free | Of 494 GB · 57% used" && in_words(.Storage, "9240000000\t2000000000000") == "9.2 GB free | Of 2 TB · 99% used" && in_words(.Storage, "0\t0") == "Unknown"
     assert in_words(.Memory, "9878424780\t17179869184") == "9.2 GB in use | Of 16 GB · 57%"
     assert in_words(.Uptime, "273125") == "3 days 3 hours 52 minutes | On since December 25, 2026, 5:49 AM" && in_words(.Uptime, "59") == "59 seconds | On since December 28, 2026, 9:41 AM"
     assert in_words(.System, "Ubuntu 24.04.3 LTS\tGNOME on Wayland") == "Ubuntu 24.04.3 LTS | GNOME on Wayland" && in_words(.Name, "ada") == "ada"
+}
+
+test "a word for a fact goes before a name that only has its letters" {
+    let s = State { apps: [AppEntry { name: "Klipper", path: "/a" }, AppEntry { name: "IP Scanner", path: "/b" }] }
+    update(mut s, .SetQuery("ip"))
+    s.machine.said = "192.0.2.7\tWi-Fi"
+    s.machine.wanted = false
+    rebuild(mut s)
+    assert s.results[0u64].title == "IP Scanner" && s.results[1u64].title == "192.0.2.7" && s.results.any(|r| r.title == "Klipper")
 }
 
 test "a fact is asked for once, and again when it is typed again" {

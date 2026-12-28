@@ -89,3 +89,35 @@ test "the pill shows only for a newer version, and opens the releases page and n
     update(mut s, .OpenActions)
     assert s.menu.open && drawn(s).rect_of(id) is .None
 }
+
+test "what is new is offered once, to whoever knew an older version" {
+    let s = State { now: 5000000, habits: [Habit { key: "app:/A.app", heat: 2.0, at: 4999999 }] }
+    greet(mut s)
+    assert s.habits.len() == 1u64 && !s.habits_dirty && !has_news(s) && notes_row(s) is .None
+    s.news.own = "0.2.0"
+    greet(mut s)
+    greet(mut s)
+    assert s.habits.len() == 2u64 && s.habits_dirty && has_news(s)
+    rebuild(mut s)
+    let .Some(at) = s.results.find_index(|r| r.section == "Suggestions" && r.title == "What’s New in 0.2.0") else { assert false }
+    assert action_text(s.results[at].action) == "https://github.com/ChloeVPin/Bloodcast/releases/tag/v0.2.0"
+    // It goes after some days, and stays in the search.
+    s.now += 3 * 86400
+    assert !has_news(s)
+    for typed in ["whats new", "what's new", "changelog", "release notes"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results[0].title == "What’s New in 0.2.0"
+    }
+    s.now = 5000060
+    update(mut s, .ActivateSelected)
+    assert !has_news(s)
+    update(mut s, .SetQuery(""))
+    assert !in_section(s, "Suggestions").contains("New in")
+    let back = parse_habits(format_habits([Habit { key: "news:0.2.0", heat: 0.001, at: 5 }]))
+    assert back.len() == 1u64 && back[0].heat < 0.5
+    // Somebody new knows no older one.
+    let n = State { now: 5000000 }
+    n.news.own = "0.2.0"
+    greet(mut n)
+    assert !has_news(n) && is_new_here(n)
+}

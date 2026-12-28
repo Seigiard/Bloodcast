@@ -29,11 +29,6 @@ static char **words(void) {
     return all;
 }
 
-static bool started_with(const char *word) {
-    for (char **w = words(); *w; w++) if (w != words() && !strcmp(*w, word)) return true;
-    return false;
-}
-
 char *bloodcast_word(size_t n) {
     char **w = words();
     for (size_t i = 0; w[i]; i++) if (i == n) return w[i];
@@ -70,6 +65,9 @@ uint64_t bloodcast_version(uint8_t *out, size_t cap) {
 static int door = -1, lock = -1;
 static bool reopened;
 static char *front; // what lets the palette take the keyboard, from whoever called
+
+// How long what a later call says may be, without what lets the palette take the keyboard.
+enum { LONGEST_ERRAND = 4096 };
 
 static char *door_path(const char *ending) {
     const char *dir = getenv("XDG_RUNTIME_DIR");
@@ -115,6 +113,17 @@ static bool tell_other(const char *what) {
 }
 
 static uint64_t menu_choice;
+static char *wanted; // a link, or the words of `bloodcast open`
+
+// Takes the link that was opened since, for `wanted_by` in links.blood. With no room for it, only its length.
+uint64_t bloodcast_wanted(uint8_t *out, size_t cap) {
+    uint64_t n = wanted ? strlen(wanted) : 0;
+    if (!n || !cap) return n;
+    n = bloodcast_put_text(wanted, out, cap);
+    free(wanted);
+    wanted = NULL;
+    return n;
+}
 
 void bloodcast_give_front(const char *token) {
     free(front);
@@ -130,7 +139,10 @@ char *bloodcast_take_front(void) {
 static void do_as_told(const char *what) {
     if (!strcmp(what, "toggle")) bloodcast_hotkey_pressed(1);
     else if (!strncmp(what, "press ", 6)) bloodcast_hotkey_pressed(strtoull(what + 6, NULL, 10));
-    else if (!strcmp(what, "settings")) menu_choice = MENU_SETTINGS;
+    else if (!strncmp(what, "open ", 5)) {
+        free(wanted);
+        wanted = strdup(what + 5);
+    }
     else if (!strcmp(what, "quit")) menu_choice = MENU_QUIT;
     else {
         reopened = true;
@@ -145,7 +157,7 @@ static void somebody_came(void *unused) {
     if (fd < 0) return;
     struct timeval wait = { 0, 300000 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
-    char line[1024];
+    char line[LONGEST_ERRAND + 1024];
     size_t n = 0;
     for (ssize_t got; n < sizeof line - 1 && (got = read(fd, line + n, sizeof line - 1 - n)) > 0;) n += (size_t)got;
     line[n] = 0;
@@ -219,37 +231,64 @@ static const char help[] =
     "Bloodcast, a launcher\n\n"
     "  bloodcast            show it\n"
     "  bloodcast toggle     show or hide it; have your desktop run this for a shortcut\n"
+    "  bloodcast search TEXT\n"
+    "  bloodcast open VIEW [TEXT]\n"
+    "                       look in clipboard, files, screenshots, snippets, emoji, windows,\n"
+    "                       bookmarks, projects, processes, notes, downloads or examples\n"
     "  bloodcast settings   open the settings\n"
     "  bloodcast quit       end it\n"
     "  bloodcast --version\n";
 
+// What this process was started to show, as `do_as_told` takes it: the rest of its words, or a link. Otherwise NULL.
+static char *errand(void) {
+    char *first = bloodcast_word(1);
+    if (!first) return NULL;
+    bool open = !strcmp(first, "open");
+    if (!open && strcmp(first, "search") && strcmp(first, "settings") && strncasecmp(first, "bloodcast:", 10)) return NULL;
+    char *line = strdup(open ? "open" : "open ");
+    for (size_t i = open ? 2 : 1; bloodcast_word(i); i++) {
+        char *longer = bloodcast_format("%s%s%s", line, i > 1 ? " " : "", bloodcast_word(i));
+        free(line);
+        line = longer;
+    }
+    if (open && !bloodcast_word(2)) free(line), line = strdup("open search");
+    size_t n = strlen(line);
+    if (n > LONGEST_ERRAND) {
+        for (n = LONGEST_ERRAND; n && ((uint8_t)line[n] & 0xC0) == 0x80;) n--;
+        line[n] = 0;
+    }
+    for (char *c = line; *c; c++) if (*c == '\n') *c = ' ';
+    return line;
+}
+
 // Whether this process has done all it was started for: it said something to the Bloodcast that runs, or helps it.
 uint64_t bloodcast_reader(void) {
-    if (bloodcast_pictures_served() || bloodcast_fetched() || bloodcast_said()) return 1;
+    if (bloodcast_pictures_served() || bloodcast_fetched() || bloodcast_said() || bloodcast_prepared()) return 1;
     char **w = words();
     if (!w[0] || !w[1] || getenv("BLOODCAST_VERIFY_DIR")) return 0;
-    if (started_with("--version") || started_with("-v")) {
+    if (bloodcast_started_as("--version") || bloodcast_started_as("-v")) {
         char text[32];
         own_version(text, sizeof text);
         printf("Bloodcast %s\n", text);
         return 1;
     }
-    if (started_with("--help") || started_with("-h") || started_with("help")) return fputs(help, stdout), 1;
-    if (started_with("quit")) {
+    if (bloodcast_started_as("--help") || bloodcast_started_as("-h") || bloodcast_started_as("help")) return fputs(help, stdout), 1;
+    if (bloodcast_started_as("quit")) {
         if (tell_other("quit")) wait_for_end();
         return 1;
     }
     // For install.sh --remove.
-    if (started_with("--give-back")) return bloodcast_give_back(), 1;
-    static const char *const known[] = { "toggle", "show", "settings", "press", "--autostart", NULL };
-    bool is_known = false;
+    if (bloodcast_started_as("--give-back")) return bloodcast_give_back(), 1;
+    char *line = errand();
+    static const char *const known[] = { "toggle", "show", "press", "--autostart", NULL };
+    bool is_known = line;
     for (int i = 0; known[i]; i++) is_known |= !strcmp(w[1], known[i]);
     if (!is_known) {
         fprintf(stderr, "bloodcast: I don't know \"%s\"\n\n%s", w[1], help);
         return 1;
     }
-    if (started_with("--autostart")) return 0;
-    char *line = started_with("press") && w[2] ? bloodcast_format("press %s", w[2]) : strdup(w[1]);
+    if (bloodcast_started_as("--autostart")) return 0;
+    if (!line) line = bloodcast_started_as("press") && w[2] ? bloodcast_format("press %s", w[2]) : strdup(w[1]);
     bool told = tell_other(line);
     free(line);
     return told;
@@ -257,16 +296,20 @@ uint64_t bloodcast_reader(void) {
 
 // When another Bloodcast is running, has it show its palette and returns 1.
 uint64_t bloodcast_hand_over(void) {
-    for (int i = 0; i < 40; i++) {
-        if (open_door()) return 0;
+    char *line = errand();
+    if (!line) line = strdup(bloodcast_started_as("--autostart") ? "nothing" : "show");
+    bool alone = false;
+    for (int i = 0; i < 40 && !(alone = open_door()); i++) {
         // It may be just starting, or just ending.
-        if (tell_other(started_with("--autostart") ? "nothing" : "show")) return 1;
+        if (tell_other(line)) break;
         usleep(50000);
     }
-    return 1;
+    free(line);
+    if (alone) bloodcast_prepare_soon();
+    return !alone;
 }
 
-uint64_t bloodcast_opened_at_login(void) { return started_with("--autostart"); }
+uint64_t bloodcast_opened_at_login(void) { return bloodcast_started_as("--autostart"); }
 
 static atomic_bool ending;
 
@@ -292,7 +335,9 @@ void bloodcast_start(void) {
     bloodcast_settings_read();
     bloodcast_reader_find();
     bloodcast_paste_find();
-    if (started_with("settings")) menu_choice = MENU_SETTINGS;
+    char *line = errand();
+    if (line) do_as_told(line);
+    free(line);
 }
 
 uint64_t bloodcast_reopened(void) {
@@ -301,9 +346,7 @@ uint64_t bloodcast_reopened(void) {
     return was;
 }
 
-void bloodcast_turn(void) {
-    if (atomic_exchange(&ending, false)) menu_choice = MENU_QUIT;
-}
+void bloodcast_turn(void) {}
 void bloodcast_offscreen_turn(void) { bloodcast_pump(0); }
 
 // --- Resting: Bloodcast becomes a new process in its own place, and hands itself what it knows in memory.
@@ -311,7 +354,7 @@ void bloodcast_offscreen_turn(void) { bloodcast_pump(0); }
 static uint8_t *carried;
 static size_t carried_len, carried_text;
 
-uint64_t bloodcast_busy(void) { return bloodcast_runs_under_way() || bloodcast_pasting() || bloodcast_picks_color() || bloodcast_texts_unread() > 0; }
+uint64_t bloodcast_busy(void) { return bloodcast_runs_under_way() || bloodcast_pasting() || bloodcast_picks_color() || bloodcast_restarts() || bloodcast_texts_unread() > 0; }
 
 static void keep_open(const char *name, int fd) {
     if (fd < 0) return;
@@ -398,7 +441,7 @@ void bloodcast_rest(uint64_t rest) {
 // --- Its icon in the bar, and the menu (tray.c shows them)
 
 uint64_t bloodcast_menu_choice(void) {
-    uint64_t row = menu_choice;
+    uint64_t row = atomic_exchange(&ending, false) ? MENU_QUIT : menu_choice;
     menu_choice = 0;
     if (row == MENU_QUIT) shut_door();
     return row;

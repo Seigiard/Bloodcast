@@ -14,9 +14,9 @@ check_list() {
     cmp "$tmp/want" "$tmp/list"
 }
 clang -fobjc-arc -framework Foundation scripts/plugin.m -o "$tmp/plugin"
-clang -fobjc-arc -framework AppKit -framework ApplicationServices -framework CoreAudio -framework Carbon -framework QuartzCore \
+clang -fobjc-arc -framework AppKit -framework IOKit -framework SystemConfiguration -framework ApplicationServices -framework CoreAudio -framework Carbon -framework QuartzCore \
     -framework ServiceManagement -framework UniformTypeIdentifiers -framework Quartz -framework CoreServices -framework QuickLookThumbnailing -framework Vision -framework Metal -framework ImageIO \
-    tests/plugins/manager.m native/mac/settings_mac.m native/mac/files_mac.m native/mac/intel_mac.m native/mac/emoji.m native/mac/windows.m native/mac/system.m native/mac/menusearch.m native/mac/selected.m -o "$tmp/manager"
+    tests/plugins/manager.m native/mac/settings_mac.m native/mac/files_mac.m native/mac/intel_mac.m native/mac/emoji.m native/mac/machine.m native/mac/meaning.m native/mac/windows.m native/mac/system.m native/mac/menusearch.m native/mac/selected.m -o "$tmp/manager"
 "$tmp/plugin" install tests/plugins/sample > "$tmp/details"
 digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
 test -n "$digest"

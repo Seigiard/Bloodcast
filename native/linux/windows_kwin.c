@@ -105,7 +105,7 @@ static const char *const k_look =
     "const here = w => six ? w.onAllDesktops || w.desktops.includes(workspace.currentDesktop) : w.desktop === -1 || w.desktop === workspace.currentDesktop;\n"
     "const list = all.filter(w => (w.normalWindow || w.dialog) && !w.skipTaskbar && w.pid !== PID);\n"
     "list.sort((a, b) => (b === active) - (a === active) || b.stackingOrder - a.stackingOrder);\n"
-    "for (const w of list) out += ['w', number(w), frame(w), w.resizeable ? 0 : 1, w.fullScreen ? 1 : 0, w.minimized ? 1 : 0, here(w) ? 0 : 1, line(w.desktopFileName || w.resourceClass), line(w.caption)].join('\\t') + '\\n';\n"
+    "for (const w of list) out += ['w', number(w), frame(w), w.resizeable ? 0 : 1, w.fullScreen ? 1 : 0, w.minimized ? 1 : 0, here(w) ? 0 : 1, w.pid, line(w.desktopFileName || w.resourceClass), line(w.caption)].join('\\t') + '\\n';\n"
     "say(out);\n";
 
 static size_t look(struct window *windows, size_t most, struct box *rooms, size_t *room_count) {
@@ -114,14 +114,14 @@ static size_t look(struct window *windows, size_t most, struct box *rooms, size_
     char *told = run(script), *rest = told;
     size_t count = 0, n = 0;
     for (char *l; (l = strsep(&rest, "\n"));) {
-        long long v[9];
+        long long v[10];
         int at = 0;
         if (*l == 'r' && n < *room_count) {
             double r[4];
             if (sscanf(l + 1, "%lf %lf %lf %lf", &r[0], &r[1], &r[2], &r[3]) == 4) rooms[n++] = (struct box){(int64_t)r[0], (int64_t)r[1], (int64_t)r[2], (int64_t)r[3]};
-        } else if (*l == 'w' && count < most && sscanf(l + 1, "%lld %lld %lld %lld %lld %lld %lld %lld %lld%n", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &at) == 9 && l[1 + at] == '\t') {
+        } else if (*l == 'w' && count < most && sscanf(l + 1, "%lld %lld %lld %lld %lld %lld %lld %lld %lld %lld%n", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &at) == 10 && l[1 + at] == '\t') {
             struct window *w = &windows[count++];
-            *w = (struct window){.id = (uint64_t)v[0], .at = {v[1], v[2], v[3], v[4]}, .fixed = v[5], .full = v[6], .small = v[7], .away = v[8]};
+            *w = (struct window){.id = (uint64_t)v[0], .at = {v[1], v[2], v[3], v[4]}, .fixed = v[5], .full = v[6], .small = v[7], .away = v[8], .pid = (int)v[9]};
             char *more = l + 2 + at, *app = strsep(&more, "\t");
             snprintf(w->app, sizeof w->app, "%s", app);
             snprintf(w->title, sizeof w->title, "%s", more ? more : "");
@@ -195,16 +195,26 @@ static bool act(uint64_t id, enum act what) {
     return ok;
 }
 
+static char *open_apps;
+
+// What the apps with a window called themselves when `bloodcast_kwin_front` last looked, one in each line, or NULL.
+const char *bloodcast_kwin_apps(void) { return open_apps; }
+
 // The app and the title of the window in use, each to be freed. False when that is ours, or when there is none.
 bool bloodcast_kwin_front(char **app, char **title) {
-    char script[300];
-    snprintf(script, sizeof script, "const w = six ? workspace.activeWindow : workspace.activeClient;\nsay(w && w.pid !== %d && (w.normalWindow || w.dialog) ? line(w.desktopFileName || w.resourceClass) + '\\t' + line(w.caption) : '');\n", (int)getpid());
-    char *told = run(script), *tab = told ? strchr(told, '\t') : NULL;
+    char script[600];
+    snprintf(script, sizeof script,
+             "const others = w => w && w.pid !== %d && (w.normalWindow || w.dialog), name = w => line(w.desktopFileName || w.resourceClass);\n"
+             "const w = six ? workspace.activeWindow : workspace.activeClient;\n"
+             "say([others(w) ? name(w) + '\\t' + line(w.caption) : ''].concat(Array.from(new Set(all.filter(w => others(w) && !w.skipTaskbar).map(name)))).join('\\n'));\n", (int)getpid());
+    char *told = run(script), *rest = told, *front = strsep(&rest, "\n"), *tab = front ? strchr(front, '\t') : NULL;
     if (tab) {
         *tab = 0;
-        *app = strdup(told);
+        *app = strdup(front);
         *title = strdup(tab + 1);
     }
+    free(open_apps);
+    open_apps = rest ? strdup(rest) : NULL;
     free(told);
     return tab;
 }

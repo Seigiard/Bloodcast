@@ -1,0 +1,91 @@
+/// What You Can Type: a view with examples of what the search understands. Return tries one, and Esc comes back to it.
+namespace bloodcast
+
+/// A group of them, the symbol, what is typed and what that does.
+priv const EXAMPLES: Vec<(str, str, str, str)> = [
+    ("Answers", "equals", "15% off $$80", "What is left to pay. Also tips and split bills")
+    ("Answers", "equals", "10 km to mi", "About 150 units. An amount alone does it too")
+    ("Answers", "equals", "100 usd to eur", "About 150 currencies")
+    ("Answers", "equals", "days until christmas", "Days, weeks and hours between dates")
+    ("Answers", "equals", "3pm london in new york", "What time it is elsewhere")
+    ("Answers", "book", "define serendipity", "What a word means")
+    ("Answers", "info", "battery", "Also my ip, disk space and uptime")
+    ("Timers", "timer", "timer 10m", "Rings when it is up")
+    ("Timers", "alarm", "remind me at 5pm to call mom", "Also alarm 7am, and other days")
+    ("Timers", "timer", "stopwatch", "Counts on top of the search")
+    ("Timers", "cup", "keep awake for 1 hour", "The display stays on until then")
+    ("Notes and texts", "note", "note buy milk", "Keeps it as a note")
+    ("Notes and texts", "clipboard", "clipboard invoice", "Finds it in what you copied")
+    ("Notes and texts", "smile", "heart emoji", "Finds it by what it means")
+    ("Notes and texts", "file-text", "uppercase hello", "Also lowercase, snake case, base64 and url encode")
+    ("Notes and texts", "dice", "new password", "Also pin 4, uuid, random 1-100 and flip a coin")
+    ("Notes and texts", "pipette", "#c8152f", "Shows a color, and writes it another way")
+    ("Files", "import", "latest downloads", "What came in last")
+    ("Files", "folder", "~/", "Goes through your folders, with Tab into one")
+    ("Files", "search", "find report", "Looks for files with that name")
+    ("Apps and windows", "win-left", "left half", "Moves the window. Also thirds, quarters and maximize")
+    ("Apps and windows", "volume", "volume 30", "Sets how loud it is")
+    ("Apps and windows", "activity", "port 3000", "What listens there. Also kill port 3000")
+    ("Commands", "terminal", "> uptime", "Runs a command and shows what it prints")
+    ("Commands", "terminal", "ssh", "Connects to one of your servers")
+    ("Web", "globe", "youtube cats", "Searches one website. Also wiki, maps and more")
+    ("Web", "globe", "translate good morning to german", "Opens Google Translate")
+    ("Web", "globe", "example.com", "Opens an address")
+]
+
+/// The list that an example was tried from: what was looked for there, and the example.
+@derive(Eq)
+pub struct Tried { pub query: str, pub typed: str }
+
+/// Whether this computer can do what `typed` asks for.
+priv fn can_try(s: State, typed: str) -> bool {
+    match typed {
+        "left half" => Spot.LeftHalf.is_possible(s.windows.powers)
+        "latest downloads" => s.folders.any(|d| d.name == "Downloads" || d.words.starts_with("Downloads"))
+        "find report" => s.prefs.files
+        "note buy milk" => s.prefs.notes
+        _ => true
+    }
+}
+
+/// An app that runs, for `quit safari`.
+priv fn app_to_quit(s: State) -> str {
+    for a in s.apps { if a.name != "Finder" && a.name != "Bloodcast" && is_running(s.running, a.path, a.place.len() > 0u64) { return a.name.clone() } }
+    ""
+}
+
+priv fn example_row(e: (str, str, str, str)) -> ResultItem {
+    ResultItem { kind: .Command, title: e.2.clone(), note: e.3.clone(), payload: e.1.clone(), action: .Look { mode: .All, text: e.2.clone() }, section: e.0.clone() }
+}
+
+/// The rows of the view.
+pub fn add_examples(mut out: Vec<ResultItem>, s: State, f: Search) {
+    let all: Vec<ResultItem> = []
+    for e in EXAMPLES {
+        if e.2 == "left half" {
+            let app = app_to_quit(s)
+            if app.len() > 0u64 { all.push(example_row((e.0.clone(), "quit", "quit ${std.text.ascii_lower_str(app)}", "Also hide and restart, for any app that runs"))) }
+        }
+        if can_try(s, e.2) { all.push(example_row(e)) }
+    }
+    for row in all {
+        let item = row.clone()
+        if f.q.len() > 0u64 {
+            item.score = text_score(f.q, "${plain(item.title)}, ${plain(item.note)}, ${plain(item.section)}")
+            if item.score < SCATTERED { continue }
+            item.section = "Results"
+        }
+        add(mut out, move item)
+    }
+    if notes_row(s) is .Some(r) {
+        let item = r.clone()
+        item.note = "On GitHub"
+        item.section = "More"
+        item.score = -1
+        add(mut out, move item)
+    }
+    add(mut out, ResultItem { kind: .Command, title: "Bloodcast Guide", note: "Everything it can do, on GitHub", payload: "book", action: .Open(GUIDE_URL), section: "More", score: -1 })
+}
+
+/// Whether to show this view to somebody new, who has not found it.
+pub fn is_new_here(s: State) -> bool { s.habits.len() < 8u64 && !s.habits.any(|h| h.key == "view:examples") }

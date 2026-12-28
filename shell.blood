@@ -1,0 +1,91 @@
+/// A command typed after a `>` in the search, those typed before, and what else can be done with one.
+namespace bloodcast
+
+/// The command in `typed`, which is everything after a leading `>`, or `None` when it is none.
+pub fn shell_line(typed: str) -> Option<str> {
+    let t = typed.trim()
+    if t.starts_with(">") { .Some(t[1u64..].trim()) } else { .None }
+}
+
+/// Whether the search holds a command.
+pub fn is_typing_line(s: State) -> bool { s.mode is .All && !is_busy(s) && shell_line(s.query) is .Some(_) }
+
+/// What Return does with the typed command `line`.
+priv fn typed_shell(line: str) -> Shell { Shell { name: head_of(line, 40u64), command: line.clone(), users: true, printed: .Shown, typed: true } }
+
+priv fn line_row(line: str, section: str, order: u64) -> ResultItem {
+    ResultItem { kind: .Command, title: line.clone(), payload: "terminal", action: .RunShell(typed_shell(line)), section: section.clone(), order }
+}
+
+priv const RECENT: str = "Recent"
+
+/// The rows for the command `line`: itself, then those typed before that have it in them.
+pub fn line_rows(s: State, line: str) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    if line.len() > 0u64 { out.push(line_row(line, "Run a command", 0u64)) } else { add_jobs(mut out, s, "") }
+    for old in s.lines {
+        if old == line || (line.len() > 0u64 && find_ci(line, old, 0u64) is .None) { continue }
+        out.push(line_row(old, RECENT, out.len()))
+    }
+    out
+}
+
+/// How many commands are remembered. They never reach the disk, because one can hold a password.
+priv const MOST_LINES_KEPT: u64 = 50
+
+/// Remember that `line` was run, the newest first.
+pub fn remember_line(mut s: State, line: str) {
+    let out: Vec<str> = [line.clone()]
+    for l in s.lines { if l != line && out.len() < MOST_LINES_KEPT { out.push(l.clone()) } }
+    s.lines = out
+}
+
+/// The command that the selected row can put into the search, to change it there, or `None`.
+pub fn completed_line(s: State) -> Option<str> {
+    if !is_typing_line(s) { return .None }
+    let item = s.results.get_cloned(s.sel)?
+    let .RunShell(sh) = item.action else { return .None }
+    if shell_line(s.query) == .Some(sh.command.clone()) { .None } else { .Some(sh.command.clone()) }
+}
+
+/// What more there is to do with the command of `item`: the row itself says what Return does.
+pub fn shell_actions(s: State, item: ResultItem, sh: Shell) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    if !sh.users { return [MenuItem { label: "Copy Command", act: .Run(.Copy(sh.command.clone())), hint: "⌘↩" }] }
+    if !item.confirm {
+        if !(sh.printed is .Shown) { out.push(MenuItem { label: "Run and Show Output", act: .Run(.RunShell(with_output(sh, .Shown))) }) }
+        if !(sh.printed is .Copied) { out.push(MenuItem { label: "Run and Copy Output", act: .Run(.RunShell(with_output(sh, .Copied))) }) }
+        out.push(MenuItem { label: "Run in Terminal", act: .Run(.RunInTerminal(sh.command.clone())), hint: if sh.typed { "⌘↩" } else { "" } })
+    }
+    out.push(MenuItem { label: "Copy Command", act: .Run(.Copy(sh.command.clone())), hint: if sh.typed { "" } else { "⌘↩" }, apart: true })
+    if sh.typed {
+        out.push(MenuItem { label: "Save as Command…", act: .Run(ask_command(sh.command)) })
+        if s.lines.contains(sh.command) { out.push(MenuItem { label: "Forget This Command", act: .ForgetLine(sh.command.clone()) }) }
+    }
+    out
+}
+
+priv fn with_output(sh: Shell, printed: Printed) -> Shell { Shell { name: sh.name.clone(), command: sh.command.clone(), users: sh.users, printed, typed: sh.typed } }
+
+/// The actions while a command shows what it prints: `item` is the selected line, if there is one.
+pub fn output_actions(s: State, item: Option<ResultItem>) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    let sh = s.showing.shell.clone()
+    if item is .Some(line) {
+        out.push(MenuItem { label: "Copy", act: .Run(action_of(s, line)) })
+        out.push(MenuItem { label: "Copy All", act: .Run(.Copy(all_printed(s))), hint: "⌘↩" })
+    }
+    if s.showing.over {
+        out.push(MenuItem { label: "Run Again", act: .Run(.RunShell(sh.clone())), apart: out.len() > 0u64 })
+    } else {
+        out.push(MenuItem { label: stop_label(s.showing), act: .Run(stop_of(s.showing)), hint: "⌘.", danger: s.showing.stops > 0u64, apart: out.len() > 0u64 })
+    }
+    out.push(MenuItem { label: "Run in Terminal", act: .Run(.RunInTerminal(sh.command.clone())) })
+    if sh.typed { out.push(MenuItem { label: "Save as Command…", act: .Run(ask_command(sh.command)) }) }
+    out
+}
+
+/// Ask for a name for the command `line`, to keep it with the user's own.
+pub fn ask_command(line: str) -> Action {
+    .Ask(Asking { what: Template { name: "Save as Command", text: as_written(line), into: .Shell, then: .SaveCommand }, questions: [Question { key: "name", name: "name" }] })
+}

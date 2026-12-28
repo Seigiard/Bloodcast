@@ -413,6 +413,12 @@ static char *find_shots(Index *x, const Ask *ask, unsigned mine) {
     return out.data;
 }
 
+// --- One folder
+
+// Only macOS has folders that pass for files.
+static bool folder_is_file(const char *folder, const char *name) { (void)folder, (void)name; return false; }
+#include "../folders.inc"
+
 // --- The thread that does it
 
 typedef struct { Ask ask; char *text; unsigned mine; } Job;

@@ -4,8 +4,8 @@ Please report vulnerabilities privately, through [GitHub's advisory page](https:
 
 Only the latest release gets fixes.
 
-From 0.1.1 on, GitHub builds the releases and records which commit each zip came from. Check yours with the [GitHub CLI](https://cli.github.com):
+From 0.1.1 on, GitHub builds the releases and records which commit each download came from. Check yours with the [GitHub CLI](https://cli.github.com):
 
 ```sh
-gh attestation verify Bloodcast-0.1.3.zip --repo ChloeVPin/Bloodcast
+gh attestation verify Bloodcast-0.2.0.zip --repo ChloeVPin/Bloodcast
 ```

@@ -288,6 +288,27 @@ test "a long folder leaves room for the file's name, which keeps its end" {
     assert chosen.starts_with("a folder with") && chosen.ends_with("  ·  Open")
 }
 
+test "a long title leaves room for its alias and shortcut" {
+    let s = State {}
+    s.decorators.binding_alias = true
+    s.decorators.binding_shortcut = true
+    s.commands = [CommandEntry { name: "A command with a name that goes on and on, and says far more than anyone needs to know about what it does", kind: "shell", value: "true" }]
+    s.bindings = [Binding { target: "cmd:${s.commands[0].name}", alias: "an alias as long as they can be, or so", shortcut: "ctrl+option+shift+p" }]
+    update(mut s, .SetQuery("command with a name"))
+    assert s.results[0].kind is .Command
+    // Once as the selected row, and once below another one.
+    for at in [0u64, 1u64] {
+        if at == 1u64 { s.results.insert(0u64, s.results[0].clone())? }
+        let row = list_id().index(at)
+        let w = shown(s)
+        let boxes = [w.rect_of(row.child(k)) ?? ui.Rect.zero() for k in ["title", "alias", "shortcut"]]
+        assert boxes[0].w > 100.0 && boxes[1].w > 100.0 && boxes[2].w > 60.0
+        assert boxes[0].x + boxes[0].w <= boxes[1].x && boxes[1].x + boxes[1].w <= boxes[2].x
+        assert boxes[2].x + boxes[2].w <= WIN_W - 12.0
+        assert text_at(w, row.child("title")).ends_with("…")
+    }
+}
+
 test "a long path is cut before its last folder" {
     let s = State {}
     update(mut s, .SetMode(.Files))

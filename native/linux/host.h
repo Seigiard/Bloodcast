@@ -106,7 +106,7 @@ struct toplevel {
     struct zwlr_foreign_toplevel_handle_v1 *handle;
     uint64_t id;
     const char *title, *app;
-    bool minimized, full_screen;
+    bool minimized, full_screen, child;
 };
 size_t bloodcast_toplevels(struct toplevel *out, size_t most);
 
@@ -127,6 +127,8 @@ Desktop bloodcast_desktop(void);
 // Whether the user can choose a color from the screen, and is doing so now.
 bool bloodcast_can_pick(void);
 bool bloodcast_picks_color(void);
+// Whether an app is being quit that is to be opened again.
+bool bloodcast_restarts(void);
 
 // How many files are still to be read or had a picture made of them.
 uint64_t bloodcast_texts_unread(void);
@@ -138,6 +140,9 @@ char *bloodcast_word(size_t n);
 bool bloodcast_started_as(const char *word);
 // Whether this process was started to fetch something. If so, it has done so when this returns.
 bool bloodcast_fetched(void);
+// The same for a process that has the graphics driver ready for the first opening, and the call that starts one.
+bool bloodcast_prepared(void);
+void bloodcast_prepare_soon(void);
 // A folder of the user's: `$XDG_…_HOME`, or `fallback` in the home folder. Never freed.
 const char *bloodcast_config_home(void);
 const char *bloodcast_cache_home(void);

@@ -12,7 +12,7 @@ static size_t look(struct window *windows, size_t most, struct box *rooms, size_
     *room_count = 0;
     for (size_t i = 0; i < n; i++) {
         struct window *w = &windows[i];
-        *w = (struct window){.id = all[i].id, .full = all[i].full_screen, .small = all[i].minimized};
+        *w = (struct window){.id = all[i].id, .full = all[i].full_screen, .small = all[i].minimized, .child = all[i].child};
         snprintf(w->app, sizeof w->app, "%s", all[i].app ? all[i].app : "");
         snprintf(w->title, sizeof w->title, "%s", all[i].title ? all[i].title : "");
     }

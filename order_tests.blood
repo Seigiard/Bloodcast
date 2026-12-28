@@ -1,0 +1,151 @@
+namespace bloodcast
+
+priv fn three_favorites() -> State {
+    let s = State {
+        now: 1000, can_paste: true
+        apps: [AppEntry { name: n.clone(), path: "/Applications/$n.app" } for n in ["Arc", "Mail", "Notes", "Slack"]]
+        // One that is not installed any more stands between them in the file.
+        favorites: ["app:/Applications/Slack.app", "app:/Applications/Gone.app", "app:/Applications/Mail.app", "app:/Applications/Arc.app"]
+    }
+    rebuild(mut s)
+    s
+}
+
+priv fn titles_in(s: State, section: str) -> str { std.text.join([r.title.clone() for r in s.results if r.section == section], " ") }
+priv fn labels(s: State) -> str { std.text.join([m.label.clone() for m in s.menu.items], ", ") }
+priv fn pick_line(mut s: State, label: str) -> bool {
+    let .Some(at) = s.menu.items.find_index(|m| m.label == label) else { return false }
+    update(mut s, .Pick(at))
+    true
+}
+
+test "favorites stand in the order the user gives them" {
+    let s = three_favorites()
+    assert titles_in(s, "Favorites") == "Slack Mail Arc"
+    update(mut s, .Order(1))
+    assert titles_in(s, "Favorites") == "Mail Slack Arc" && s.sel == 1u64 && s.habits_dirty
+    update(mut s, .Order(1))
+    assert titles_in(s, "Favorites") == "Mail Arc Slack" && s.sel == 2u64
+    // The last one stays, although a row of another section follows.
+    s.habits_dirty = false
+    update(mut s, .Order(1))
+    assert titles_in(s, "Favorites") == "Mail Arc Slack" && s.sel == 2u64 && !s.habits_dirty
+    update(mut s, .Order(-1))
+    update(mut s, .Order(-1))
+    update(mut s, .Order(-1))
+    assert titles_in(s, "Favorites") == "Slack Mail Arc" && s.sel == 0u64
+    assert s.favorites.len() == 4u64 && s.favorites.contains("app:/Applications/Gone.app")
+}
+
+test "the menu offers only the moves there are" {
+    let s = three_favorites()
+    update(mut s, .OpenActions)
+    assert labels(s).contains("Move Down") && !labels(s).contains("Move Up")
+    assert s.menu.items.any(|m| m.label == "Move Down" && m.hint == "⌥⌘↓")
+    assert pick_line(mut s, "Move Down") && titles_in(s, "Favorites") == "Mail Slack Arc" && !s.menu.open
+    update(mut s, .OpenActions)
+    assert labels(s).contains("Move Down") && labels(s).contains("Move Up")
+    update(mut s, .CloseMenu)
+    // What is no favorite, or is looked for, has no order to change.
+    update(mut s, .Jump(1))
+    update(mut s, .OpenActions)
+    assert !labels(s).contains("Move ")
+    update(mut s, .CloseMenu)
+    update(mut s, .SetQuery("mail"))
+    update(mut s, .OpenActions)
+    assert labels(s).contains("Remove from Favorites") && !labels(s).contains("Move ")
+    update(mut s, .CloseMenu)
+    let before = s.favorites.clone()
+    update(mut s, .Order(1))
+    assert s.favorites == before
+}
+
+test "pinned copies and favorite emoji can change places too" {
+    let s = State { now: 1000, clipboard: [Clip { text: t.clone(), at: 900 } for t in ["one", "two", "three"]] }
+    update(mut s, .SetMode(.Clipboard))
+    for i in 0..2u64 { assert flip_pin(mut s.clipboard, i) == "" }
+    rebuild(mut s)
+    assert titles_in(s, "Pinned") == "one two"
+    update(mut s, .Order(1))
+    assert titles_in(s, "Pinned") == "two one" && s.sel == 1u64
+    // The next one is not pinned.
+    update(mut s, .Order(1))
+    assert titles_in(s, "Pinned") == "two one" && s.sel == 1u64 && s.clipboard[0].pin == 2u64 && s.clipboard[1].pin == 1u64 && s.clipboard[2].pin == 0u64
+
+    s.favorites = ["emoji:🎉", "app:x", "emoji:→"]
+    update(mut s, .SetMode(.Emoji))
+    assert s.results[0].key == "emoji:🎉" && s.results[1].key == "emoji:→"
+    update(mut s, .OpenActions)
+    assert labels(s).contains("Move Right") && !labels(s).contains("Move Left") && !labels(s).contains("Hide from Search")
+    assert pick_line(mut s, "Move Right") && s.results[0].key == "emoji:→" && s.sel == 1u64 && s.favorites == ["emoji:→", "app:x", "emoji:🎉"]
+    // The same emoji in its own section has its fixed place.
+    let .Some(own) = s.results.find_index(|r| r.key == "emoji:→" && r.section != "Favorites") else { assert false }
+    s.sel = own
+    update(mut s, .Order(-1))
+    assert s.sel == own && s.results[0].key == "emoji:→"
+}
+
+test "what is hidden is out of the search until it is shown again" {
+    let s = three_favorites()
+    s.commands = [CommandEntry { name: "Wikipedia", kind: "url", value: "https://en.wikipedia.org/wiki/{query}" }]
+    rebuild(mut s)
+    assert s.results[0].title == "Slack"
+    update(mut s, .OpenActions)
+    assert pick_line(mut s, "Hide from Search") && s.habits_dirty && s.status.starts_with("Hidden") && s.hidden == ["app:/Applications/Slack.app"]
+    assert !s.results.any(|r| r.title == "Slack") && !s.favorites.contains("app:/Applications/Slack.app") && s.results[0].title == "Mail"
+    update(mut s, .SetQuery("slack"))
+    assert !s.results.any(|r| r.kind is .App)
+
+    // Whoever gave it an alias means it.
+    s.bindings = [Binding { target: "app:/Applications/Slack.app", alias: "sl" }]
+    update(mut s, .SetQuery("sl"))
+    assert s.results[0].title == "Slack" && find_target(s, "app:/Applications/Slack.app") is .Some(_)
+
+    // A link of the user's is not offered for other texts either.
+    update(mut s, .SetQuery("ada lovelace"))
+    assert s.results.any(|r| r.title == "Wikipedia")
+    s.hidden.push("cmd:Wikipedia")
+    // Its app is gone for now.
+    s.hidden.push("app:/Applications/Gone.app")
+    rebuild(mut s)
+    assert !s.results.any(|r| r.title == "Wikipedia")
+
+    assert hidden_names(s) == [("app:/Applications/Slack.app", "Slack"), ("cmd:Wikipedia", "Wikipedia")]
+    let groups = page_groups(s, .Search)
+    let .Some(at) = groups.find_index(|g| g.title == "Hidden from the search") else { assert false }
+    assert groups[at].rows.len() == 2u64 && groups[at].rows[1].title == "Wikipedia"
+    let .Some(msg) = pane_event(s, "unhide:cmd:Wikipedia", "") else { assert false }
+    update(mut s, .Pane(msg))
+    assert s.results.any(|r| r.title == "Wikipedia") && s.hidden.len() == 2u64
+    update(mut s, .Pane(.ShowAgain("app:/Applications/Slack.app")))
+    update(mut s, .SetQuery("slack"))
+    assert s.results[0].title == "Slack" && !page_groups(s, .Search).any(|g| g.title == "Hidden from the search")
+}
+
+test "answers, files and what a view lists cannot be hidden" {
+    let s = three_favorites()
+    for q in ["2+2", "timer 10m", "#ff8800"] {
+        update(mut s, .SetQuery(q.clone()))
+        update(mut s, .OpenActions)
+        assert s.menu.open && !labels(s).contains("Hide from Search")
+        update(mut s, .CloseMenu)
+    }
+    s.snippets = [SnippetEntry { name: "Hi", body: "Hello", preview: "Hello" }]
+    update(mut s, .SetQuery(""))
+    update(mut s, .SetMode(.Snippets))
+    update(mut s, .OpenActions)
+    assert s.menu.open && !labels(s).contains("Hide from Search")
+}
+
+test "what is hidden survives a restart, and nobody gets a file for nothing" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(own_in("/home/tester"))?
+        let bad: Vec<str> = []
+        assert save_hidden([]) && load_own("hidden.txt") is .Missing
+        assert save_hidden(["app:a", "sys:Sleep"]) && load_hidden(mut bad) == ["app:a", "sys:Sleep"]
+        assert save_hidden([]) && load_hidden(mut bad).len() == 0u64 && bad.len() == 0u64
+        std.sys.write_text("${own_in("/home/tester")}/hidden.txt", "app:a\r\n\r\napp:a\r\n")?
+        assert load_hidden(mut bad) == ["app:a"]
+    }
+}

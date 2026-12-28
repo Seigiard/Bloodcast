@@ -26,7 +26,7 @@ end
 windows = %w[actions.blood art.blood main.blood rest.blood selfcheck.blood settings_linux.blood settings_window.blood]
 allowed = {
   'bloodcast.PluginHost' => %w[actions.blood main.blood plugin_host.blood],
-  'bloodcast.Native' => windows + %w[currency.blood emoji.blood machine.blood menusearch.blood processes.blood system.blood timers.blood windows.blood look.blood native.blood raycast_tests.blood undo.blood undo_tests.blood updates.blood],
+  'bloodcast.Native' => windows + %w[clips_tests.blood currency.blood emoji.blood filing.blood links.blood meaning.blood notes.blood walk.blood watch.blood machine.blood menusearch.blood processes.blood system.blood timers.blood windows.blood look.blood native.blood raycast_tests.blood undo.blood undo_tests.blood updates.blood],
   'ui.WindowHost' => windows + %w[system.blood]
 }
 report = JSON.parse(File.read(File.join(dir, 'callers')))

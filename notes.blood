@@ -1,0 +1,385 @@
+/// Quick Notes: `note buy milk` writes one down, and `add bread to shopping` goes on with one. Each is a text file in
+/// `~/.bloodcast/notes/`, so any editor can change it and any sync can take it along.
+namespace bloodcast
+
+pub struct Note {
+    /// Its first line that says something, without the marks of a list or a heading.
+    pub title: str
+    pub text: str
+    /// Title and text as they are searched.
+    pub words: str
+    /// The name of its file.
+    pub file: str
+    /// When it was last changed, in seconds.
+    pub at: i64 = 0
+}
+
+pub struct Notes {
+    /// Newest first. Empty until they are looked for, and again once Bloodcast hides.
+    pub all: Vec<Note> = []
+    pub read: bool = false
+}
+
+priv const MOST_NOTES: u64 = 2000
+/// The most bytes of one that are read.
+priv const LONGEST_NOTE: u64 = 200000
+/// The most of them that the main search lists by what they are called, and as many by what is in them.
+priv const NOTES_FOUND: u64 = 3
+/// Longer names are hard to read in a folder.
+priv const NOTE_NAME: u64 = 60
+
+/// They say to write down what follows. Longer ones go before those they begin with.
+priv const NOTE_WORDS: str = "make a note that|make a note to|make a note of|make a note|take a note that|take a note to|take a note of|take a note|add a note|write a note|new quick note|quick note|new note|add note|note to self|note down|write down|jot down|jot|note"
+
+/// `line` without what makes it a heading, a quote or a line of a list.
+priv fn bare_line(line: str) -> str {
+    let out = line.trim()
+    loop {
+        let mark = for m in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ ", "> ", "#"] { if out.starts_with(m) { break m } } else { "" }
+        if mark.len() == 0u64 { return out }
+        out = out[mark.len()..].trim()
+    }
+}
+
+/// What `text` says without its marks, for counting.
+pub fn unmarked(text: str) -> str { std.text.join([bare_line(l) for l in text.lines()], "\n").trim() }
+
+/// What a note is called: its first words, or the name of its file while it is empty.
+pub fn note_title(text: str, file: str) -> str {
+    // Some editors begin a file with facts about it, between two lines of dashes.
+    let about = text.starts_with("---\n")
+    let first = true
+    for line in text.lines() {
+        if about {
+            if !first && line.trim() == "---" { about = false }
+            first = false
+            continue
+        }
+        let said = bare_line(line)
+        if said.len() > 0u64 && said != "---" { return one_line(said, 120u64) }
+    }
+    snippet_name(file)
+}
+
+pub fn make_note(text: str, file: str, at: i64) -> Note {
+    let title = note_title(text, file)
+    Note { words: plain("$title\n$text"), title, text: text.clone(), file: file.clone(), at }
+}
+
+/// The name for the file of a new note, without its ending.
+pub fn note_name(text: str) -> str {
+    let title = note_title(text, "")
+    if title.len() > NOTE_NAME {
+        let end = title.floor_char_boundary(NOTE_NAME)
+        // Not in the middle of a word.
+        while end > 20u64 && title.byte(end) != 32u8 { end = title.floor_char_boundary(end - 1u64) }
+        title = title[0u64..end].trim()
+    }
+    if title.len() == 0u64 { "Note" } else { file_name_of(title) }
+}
+
+/// What `typed` asks to write down: `note buy milk`, `Note: buy milk`.
+pub fn told_to_note(typed: str) -> Option<str> {
+    for w in NOTE_WORDS.split("|") {
+        if typed.len() < w.len() + 2u64 || !typed.is_char_boundary(w.len()) || !eq_ci(typed[0u64..w.len()], w) { continue }
+        let next = typed.byte(w.len())
+        if next != 32u8 && next != 58u8 { continue }
+        let rest = typed[w.len()..].trim()
+        if rest.starts_with(":") { rest = rest[1u64..].trim() }
+        return if rest.len() > 0u64 { .Some(rest) } else { .None }
+    }
+    .None
+}
+
+/// The note that `name` means: the newest that begins with it, or else one that has all of its words in its title.
+priv fn note_called(all: Vec<Note>, name: str) -> Option<Note> {
+    let said = plain(name.trim())
+    for lead in ["my ", "the "] { if said.len() > lead.len() + 2u64 && eq_ci(said[0u64..lead.len()], lead) { said = said[lead.len()..].trim() } }
+    if said.len() < 3u64 { return .None }
+    for n in all { if find_ci(said, plain(n.title), 0u64) == .Some(0u64) { return .Some(n.clone()) } }
+    for n in all { if has_words(said, n.title) { return .Some(n.clone()) } }
+    .None
+}
+
+/// What `add bread to shopping` adds, and to which note.
+pub fn added(typed: str, all: Vec<Note>) -> Option<(str, Note)> {
+    if all.len() == 0u64 || typed.len() < 8u64 || !eq_ci(typed[0u64..typed.floor_char_boundary(4u64)], "add ") { return .None }
+    // What is added can have the word in it too: add talk to Sam to calls.
+    let parts = typed[4u64..].clone().split(" to ")
+    for cut in 1..parts.len() {
+        let at = parts.len() - cut
+        let what = std.text.join([parts[i].clone() for i in 0..at], " to ").trim()
+        let name = std.text.join([parts[i].clone() for i in at..parts.len()], " to ")
+        if what.len() > 0u64 { if note_called(all, name) is .Some(n) { return .Some((what, n)) } }
+    }
+    .None
+}
+
+/// `text` with `more` as its last line. A list goes on as one, with a box to tick where it has them.
+pub fn with_more(text: str, more: str) -> str {
+    let last = ""
+    for line in text.lines() { if line.trim().len() > 0u64 { last = line.clone() } }
+    let start: u64 = 0
+    while start < last.len() && (last.byte(start) == 32u8 || last.byte(start) == 9u8) { start += 1 }
+    let mark = ""
+    for m in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] {
+        if last[start..].starts_with(m) && !more.starts_with(m) {
+            mark = "${last[0u64..start]}${if m.contains("[") { "- [ ] " } else { m }}"
+            break
+        }
+    }
+    let kept = text.trim_end()
+    "${if kept.len() > 0u64 { "$kept\n" } else { "" }}$mark$more\n"
+}
+
+pub fn note_path(s: State, n: Note) -> str { if s.own_dir.len() == 0u64 { "" } else { "${s.own_dir}/notes/${n.file}" } }
+pub fn note_of(s: State, item: ResultItem) -> Option<Note> { if item.kind is .Note { s.notes.all.get_cloned(item.source) } else { .None } }
+
+/// Ask for a new note, or for what to add to the one in `file`, which is called `title`.
+pub fn ask_note(file: str, title: str) -> Action {
+    .Ask(Asking { what: Template { name: if file.len() == 0u64 { "New Note" } else { "Add to “${head_of(title, 30u64)}”" }, text: file.clone(), into: .Text, then: .SaveNote }, questions: [Question { key: "text", name: "" }] })
+}
+
+/// Read them all, newest first.
+pub fn read_notes(dir: str) -> Vec<Note> needs { std.sys.Fs } {
+    let listed: Vec<std.sys.DirEntry> = if dir.len() == 0u64 { [] } else { std.sys.Fs.list("$dir/notes") ?? [] }
+    let found: Vec<(i64, str)> = []
+    for e in listed {
+        if snippet_name(e.name).len() == 0u64 || e.kind is .Dir { continue }
+        let .Ok(stat) = try std.sys.Fs.stat("$dir/notes/${e.name}") else { continue }
+        if stat.kind is .File && stat.len <= LONGEST_NOTE { found.push((stat.modified.ns / 1000000000, e.name.clone())) }
+    }
+    found.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { by_name(a.1, b.1) } }
+    found.truncate(MOST_NOTES)
+    let out: Vec<Note> = []
+    for f in found {
+        let text: Option<str> = try std.sys.Fs.read_text("$dir/notes/${f.1}")
+        let .Some(raw) = text else { continue }
+        out.push(make_note(without_mark(raw), f.1, f.0))
+    }
+    out
+}
+
+/// Whether they are looked for now: in their view, and in the main search from two letters on.
+priv fn wants_notes(s: State) -> bool { s.mode is .Notes || (s.mode is .All && s.prefs.notes && !is_busy(s) && s.query.trim().len() > 1u64) }
+
+/// Whether the view is open and nothing was read yet.
+pub fn notes_pending(s: State) -> bool { s.mode is .Notes && !s.notes.read }
+
+/// Read them when they are first looked for.
+fn poll_notes(mut s: State, visible: bool) needs { std.sys.Fs } {
+    if !visible || s.notes.read || !wants_notes(s) { return }
+    take_notes(mut s, if s.sandbox { made_up_notes(s.now) } else { read_notes(s.own_dir) })
+}
+
+pub fn take_notes(mut s: State, move all: Vec<Note>) {
+    let any = all.len() > 0u64
+    s.notes = Notes { all, read: true }
+    if any || s.mode is .Notes {
+        s.dirty = true
+        rebuild_around(mut s)
+    }
+}
+
+/// How well a note fits what is typed: by its title, or with `inside` only by what else is in it.
+priv fn note_score(f: Search, n: Note, inside: bool) -> i64 {
+    let named = text_score(f.q, plain(n.title))
+    if !inside { return named }
+    if named > 0 { return -1 }
+    for w in f.q.split(" ") { if w.len() > 0u64 && find_ci(w, n.words, 0u64) is .None { return -1 } }
+    340
+}
+
+priv fn note_row(s: State, i: u64, score: i64, section: str) -> ResultItem {
+    let n = s.notes.all[i]
+    ResultItem { kind: .Note, title: n.title.clone(), payload: "note", action: .Edit(note_path(s, n)), source: i, score, section: section.clone() }
+}
+
+/// What Return writes down.
+priv fn save_row(text: str, score: i64, section: str) -> ResultItem {
+    ResultItem { kind: .Command, title: if section == NEW_NOTE { "Save as a Note" } else { "Save “${head_of(one_line(text, 200u64), 40u64)}” as a Note" }, payload: "note", action: .SaveNote { text: text.clone(), to: "", stay: section == NEW_NOTE }, score, section: section.clone() }
+}
+
+priv const NEW_NOTE: str = "New Note"
+
+/// The rows of the view. The last one keeps what is typed as a new note.
+pub fn add_note_rows(mut out: Vec<ResultItem>, s: State, f: Search, typed: str) {
+    for i in 0..s.notes.all.len() {
+        let score: i64 = 0
+        if f.q.len() > 0u64 {
+            score = note_score(f, s.notes.all[i], false)
+            if score <= 0 { score = note_score(f, s.notes.all[i], true) }
+            if score <= 0 { continue }
+        }
+        let row = note_row(s, i, score, if f.q.len() > 0u64 { "Results" } else { day_name(s.now, s.notes.all[i].at, s.utc_offset) })
+        row.order = out.len()
+        out.push(move row)
+    }
+    if typed.len() > 0u64 && s.notes.read {
+        let row = save_row(typed, -1, NEW_NOTE)
+        row.order = out.len()
+        out.push(move row)
+    }
+}
+
+/// In the main search, the notes that are called what is typed, or with `inside` those that say it.
+pub fn add_found_notes(mut out: Vec<ResultItem>, s: State, f: Search, inside: bool) {
+    if !s.prefs.notes || f.q.len() < 3u64 { return }
+    let found: Vec<(i64, u64)> = []
+    for i in 0..s.notes.all.len() {
+        let score = note_score(f, s.notes.all[i], inside)
+        // An app of that name is meant more often.
+        if score > 0 { found.push((if inside { score } else { score - 20 }, i)) }
+    }
+    found.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    found.truncate(NOTES_FOUND)
+    for n in found {
+        let row = note_row(s, n.1, n.0, "Results")
+        row.order = out.len()
+        out.push(move row)
+    }
+}
+
+/// Offer to write down what is typed after `note`, or to add it to a note.
+pub fn add_noted(mut out: Vec<ResultItem>, s: State, typed: str, score: i64) {
+    if told_to_note(typed) is .Some(text) { out.push(save_row(text, score, "Results")) }
+    if added(typed, s.notes.all) is .Some(a) {
+        out.push(ResultItem { kind: .Command, title: "Add “${head_of(one_line(a.0, 200u64), 40u64)}” to “${head_of(a.1.title, 30u64)}”", payload: "note", action: .SaveNote { text: a.0.clone(), to: a.1.file.clone(), stay: false }, score })
+    }
+}
+
+/// The boxes to tick in `text`: the whole line, what it says, and whether it is ticked.
+pub fn boxes_in(text: str) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() < 7u64 || !(l.starts_with("- [") || l.starts_with("* [")) || l[4u64..6u64] != "] " { continue }
+        let on = l[3u64..4u64] == "x" || l[3u64..4u64] == "X"
+        if on || l[3u64..4u64] == " " { out.push((line.clone(), one_line(l[6u64..], 60u64), on)) }
+    }
+    out
+}
+
+/// `text` with the box in `line` ticked, or not any more. `None` when it has no such line.
+pub fn ticked(text: str, line: str) -> Option<str> {
+    let at = text.lines().find_index(|l| l == line)?
+    let mark = line.find("[") ?? return .None
+    let lines = text.split("\n")
+    // A line can end as on Windows.
+    let whole = lines[at].clone()
+    lines[at] = "${whole[0u64..mark + 1u64]}${if whole[mark + 1u64..mark + 2u64] == " " { "x" } else { " " }}${whole[mark + 2u64..]}"
+    .Some(std.text.join(lines, "\n"))
+}
+
+/// The most boxes in the menu.
+priv const MOST_BOXES: u64 = 12
+
+/// The boxes of a note in the order of its lines. When there are too many, what is done gives way first.
+pub fn tick_menu(s: State, item: ResultItem) -> Menu {
+    let all = if note_of(s, item) is .Some(n) { boxes_in(n.text) } else { [] }
+    let open = all.count(|b| !b.2)
+    let room = if open >= MOST_BOXES { 0u64 } else { MOST_BOXES - open }
+    let items: Vec<MenuItem> = []
+    for b in all {
+        if b.2 {
+            if room == 0u64 { continue }
+            room -= 1
+        }
+        if items.len() < MOST_BOXES { items.push(MenuItem { label: "${if b.2 { "☑" } else { "☐" }}  ${b.1}", act: .Tick(b.0.clone()) }) }
+    }
+    Menu { open: true, title: item.title.clone(), about: .Some(item.clone()), items }
+}
+
+/// `text` as it is read: with dots and boxes where a list has its marks.
+pub fn shown_note(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let start: u64 = 0
+        while start < line.len() && (line.byte(start) == 32u8 || line.byte(start) == 9u8) { start += 1 }
+        let mark = ""
+        let sign = ""
+        for m in [("- [ ] ", "☐  "), ("- [x] ", "☑  "), ("- [X] ", "☑  "), ("- ", "•  "), ("* ", "•  "), ("+ ", "•  ")] {
+            if line[start..].starts_with(m.0) {
+                mark = m.0.clone()
+                sign = m.1.clone()
+                break
+            }
+        }
+        out.push("${line[0u64..start]}$sign${line[start + mark.len()..]}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// What the pane beside the list shows for `item`: a note, or the one that would be saved.
+pub fn note_preview(s: State, item: ResultItem) -> str {
+    // Both are done for every frame.
+    if note_of(s, item) is .Some(n) { return shown_note(head_of(n.text, PREVIEW_CHARS)) }
+    if item.action is .SaveNote { text, .. } { text.clone() } else { "" }
+}
+
+/// What else there is to do with a note, for its menu.
+pub fn note_actions(s: State, n: Note) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = [MenuItem { label: "Copy", act: .Run(.Copy(n.text.clone())), hint: "⌘↩" }]
+    if s.can_paste { out.push(MenuItem { label: paste_label(s), act: .Run(.Paste(n.text.clone())) }) }
+    out.push(MenuItem { label: "Add to It…", act: .Run(ask_note(n.file, n.title)) })
+    if boxes_in(n.text).len() > 0u64 { out.push(MenuItem { label: "Tick Off…", act: .AskTick }) }
+    out.push(MenuItem { label: "Save as Snippet…", act: .Run(ask_name(n.text.trim())) })
+    let path = note_path(s, n)
+    if path.len() > 0u64 {
+        out.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(path.clone())), apart: true })
+        out.push(MenuItem { label: "Copy Path", act: .Run(.Copy(path)) })
+    }
+    out
+}
+
+/// Write `text` down as a new note, or as the last line of the one in the file `to`. Without a text, the editor opens
+/// to write it. With `stay` the palette goes on to show it.
+fn save_note(mut s: State, text: str, to: str, stay: bool) needs { Native, std.sys.Fs, std.sys.Env } {
+    s.dirty = true
+    let file = to.clone()
+    let empty = text.trim().len() == 0u64
+    if to.len() == 0u64 {
+        let made = try std.sys.Fs.make_dir_all(own_path("notes"))
+        let base = note_name(text)
+        file = "$base.md"
+        let n: u64 = 2
+        while n < 1000u64 && (std.sys.Fs.exists(own_path("notes/$file")) ?? false) {
+            file = "$base $n.md"
+            n += 1u64
+        }
+        if made is .Err || !make_file("notes/$file", if empty { "" } else { "${text.trim()}\n" }) { return complain(mut s, "Could not save it in ${own_folder(s)}/notes") }
+    } else if !empty {
+        let kept = match load_own("notes/$file") {
+            .Ready(old) => write_own("notes/$file", with_more(old, text.trim()))
+            _ => false
+        }
+        if !kept { return complain(mut s, "Could not write to $file in ${own_folder(s)}/notes") }
+    }
+    if empty {
+        update(mut s, .SetMode(.All))
+        open_thing(mut s, own_path("notes/$file"), true)
+        return
+    }
+    let title = head_of(note_title(text, file), 40u64)
+    if !stay {
+        finish(mut s, true, "")
+        Native.tell(if to.len() == 0u64 { "Noted: $title" } else { "Added to ${std.text.strip_suffix(file, ".md") ?? file}: $title" })
+        return
+    }
+    update(mut s, .SetMode(.Notes))
+    update(mut s, .SetQuery(""))
+    take_notes(mut s, read_notes(s.own_dir))
+    if s.results.find_index(|r| if note_of(s, r) is .Some(n) { n.file == file } else { false }) is .Some(at) { s.sel = at }
+    reveal_selection(mut s)
+    say(mut s, if to.len() == 0u64 { "Saved" } else { "Added" })
+}
+
+/// Notes for the self-check, which reads none of the user's.
+pub fn made_up_notes(now: i64) -> Vec<Note> {
+    [
+        make_note("# Shopping\n\n- [ ] Oat milk\n- [ ] Lemons\n- [x] Coffee\n- [ ] Bread flour\n", "Shopping.md", now - 600)
+        make_note("Ideas for the balcony\n\nTomatoes against the wall, herbs where the sun is gone by noon.\nAsk Kim about the old planter.\n", "Ideas for the balcony.md", now - 5400)
+        make_note("Bike lock code is on the blue card\n", "Bike lock code is on the blue card.md", now - 90000)
+        make_note("Books\n\n- The Left Hand of Darkness\n- Piranesi\n- A Psalm for the Wild-Built\n", "Books.md", now - 400000)
+    ]
+}

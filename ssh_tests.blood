@@ -1,0 +1,93 @@
+namespace bloodcast
+
+priv const CONFIG: str = """
+# Mine
+Include config.d/*.conf ~/.orb/ssh "my hosts"
+Host *
+    ServerAliveInterval 60
+
+Host web-server web
+  HostName=web.example.org
+  User deploy
+  Port 2222
+host "old box" *.lan !bad
+	hostname %h.example.org
+Match host web-server
+  User someone
+Host web-server
+  User later
+Host nas
+"""
+
+test "computers are read from the file of ssh" {
+    let out: Vec<SshHost> = []
+    assert read_hosts(mut out, CONFIG) == ["config.d/*.conf", "~/.orb/ssh", "my hosts"]
+    assert std.text.join(["${h.name}|${h.user}|${h.address}" for h in out], ", ") == "web-server|deploy|web.example.org, web|deploy|web.example.org, old box||old box.example.org, nas||"
+    for n in 0..CONFIG.len() {
+        let some: Vec<SshHost> = []
+        let _ = read_hosts(mut some, CONFIG[0u64..n].clone())
+        assert some.len() <= 5u64
+    }
+}
+
+test "files that others include are read too, each once" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/me/.ssh/config.d")?
+        std.sys.write_text("/home/me/.ssh/config", "Include config.d/*.conf\nInclude /nowhere\nHost first\n")?
+        std.sys.write_text("/home/me/.ssh/config.d/b.conf", "Host b\nInclude ~/.ssh/config\n")?
+        std.sys.write_text("/home/me/.ssh/config.d/a.conf", "Host a\nHost first\nHostName first.example.org\n")?
+        std.sys.write_text("/home/me/.ssh/config.d/notes.txt", "Host no\n")?
+        let all = load_hosts("/home/me")
+        assert std.text.join([h.name.clone() for h in all], " ") == "first a b" && all[0].address == "first.example.org"
+        assert load_hosts("/home/other").len() == 0u64 && load_hosts("").len() == 0u64
+    }
+}
+
+test "ssh is asked for by its name only" {
+    assert asked_host("ssh") == .Some("") && asked_host(" SSH  web ") == .Some("web") && asked_host("ssh to web") == .Some("web")
+    assert asked_host("sshuttle") is .None && asked_host("") is .None && asked_host("open ssh") is .None
+}
+
+priv fn ssh_desk() -> State {
+    let s = State { os: .Linux, home: "/home/me" }
+    update(mut s, .SetQuery("ssh"))
+    assert hosts_pending(s)
+    let all: Vec<SshHost> = []
+    let _ = read_hosts(mut all, CONFIG)
+    s.ssh = SshBook { all, read: true }
+    rebuild(mut s)
+    s
+}
+
+priv fn listed(s: State) -> str { std.text.join([r.title.clone() for r in s.results if !(r.kind is .Fallback)], ", ") }
+
+test "typing ssh lists them, and Return connects" {
+    let s = ssh_desk()
+    assert !hosts_pending(s) && listed(s).starts_with("web-server, web, old box, nas") && s.results[0].note == "deploy@web.example.org" && s.results[3].note == "SSH"
+    assert primary_label(s, s.results[0]) == "Connect" && second_label(s, s.results[0]) == "Copy"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.RunInTerminal("ssh web-server")
+    s.action = .None
+    update(mut s, .SetQuery("ssh old"))
+    assert s.results[0].title == "old box" && s.results[0].action == Action.RunInTerminal("ssh 'old box'")
+    update(mut s, .SetQuery("ssh deploy"))
+    assert listed(s).starts_with("web-server, web")
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], ", ") == "Connect, Copy Command, Save as Command…"
+}
+
+test "any other computer can be typed" {
+    let s = ssh_desk()
+    update(mut s, .SetQuery("ssh root@10.0.0.7"))
+    assert s.results[0].title == "Connect to root@10.0.0.7" && s.results[0].action == Action.RunInTerminal("ssh root@10.0.0.7")
+    update(mut s, .SetQuery("ssh nas"))
+    assert s.results[0].title == "nas" && !listed(s).contains("Connect to")
+    for q in ["ssh -oProxyCommand=x", "ssh a;b", "ssh $$(x)", "ssh `x`", "ssh a b", "ssh root@", "ssh a'b"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert !s.results.any(|r| r.title.starts_with("Connect to"))
+    }
+    // Nothing is said before the file was looked into.
+    s.ssh = SshBook {}
+    update(mut s, .SetQuery("ssh nas"))
+    assert listed(s) == ""
+}

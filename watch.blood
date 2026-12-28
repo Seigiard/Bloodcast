@@ -1,0 +1,89 @@
+/// The stopwatch: one, which goes on while Bloodcast rests, quits or the computer sleeps, because it only knows when
+/// it was started.
+namespace bloodcast
+
+@derive(Copy, Eq)
+pub struct Watch {
+    /// When it was started last, in seconds since 1970, or 0 while it is paused.
+    pub since: i64 = 0
+    /// The seconds it showed then.
+    pub had: i64 = 0
+}
+
+pub const WATCH_KEY: str = "sys:Stopwatch"
+
+/// The seconds it shows at `now`. A clock that was set back takes nothing off.
+pub fn Watch.shows(w: Watch, now: i64) -> i64 { w.had + if w.since > 0 && now > w.since { now - w.since } else { 0 } }
+
+/// What a press does: start it, pause it or let it go on.
+pub fn press_watch(w: Option<Watch>, now: i64) -> Watch {
+    let .Some(it) = w else { return Watch { since: now } }
+    if it.since > 0 { Watch { had: it.shows(now) } } else { Watch { since: now, had: it.had } }
+}
+
+/// `9:05` or `1:09:05`
+pub fn watch_text(w: Watch, now: i64) -> str {
+    let all = w.shows(now)
+    let secs = all % 60
+    let mins = all / 60 % 60
+    let tail = "${if secs < 10 { "0" } else { "" }}$secs"
+    if all < 3600 { "$mins:$tail" } else { "${all / 3600}:${if mins < 10 { "0" } else { "" }}$mins:$tail" }
+}
+
+/// What its row says beside the name, or `""` when it was not started.
+pub fn watch_note(s: State) -> str {
+    let .Some(w) = s.watch else { return "" }
+    if w.since > 0 { watch_text(w, s.now) } else { "Paused at ${watch_text(w, s.now)}" }
+}
+
+/// The same for a screen reader, which would start anew with every second.
+pub fn spoken_watch(s: State) -> str {
+    let .Some(w) = s.watch else { return "" }
+    let all = w.shows(s.now)
+    if w.since == 0 { "paused at ${length_text(all)}" } else if all < 60 { "running" } else { "running for ${length_text(all / 60 * 60)}" }
+}
+
+/// What Return does with it, in a word.
+pub fn watch_label(s: State) -> str {
+    let .Some(w) = s.watch else { return "Start" }
+    if w.since > 0 { "Pause" } else { "Resume" }
+}
+
+pub fn is_watch(item: ResultItem) -> bool { item.action == Action.Carry(.Stopwatch) }
+
+/// What more there is to do with it.
+pub fn watch_actions(s: State) -> Vec<MenuItem> {
+    if s.watch is .None { return [] }
+    [MenuItem { label: "Copy Time", act: .CopyWatch, hint: "⌘↩" }, MenuItem { label: "Reset", act: .ResetWatch }]
+}
+
+/// Take it off.
+pub fn reset_watch(mut s: State) {
+    s.watch = .None
+    s.timers_dirty = true
+    rebuild(mut s)
+    say(mut s, "Stopwatch reset")
+}
+
+/// How it is kept: when it was started last and what it showed then, or `""`.
+pub fn kept_watch(w: Option<Watch>) -> str { if w is .Some(it) { "${it.since} ${it.had}" } else { "" } }
+
+/// Read what `kept_watch` wrote. `None` is a damaged one.
+pub fn read_watch(text: str) -> Option<Option<Watch>> {
+    if text.len() == 0u64 { return .Some(.None) }
+    let words = text.split(" ")
+    if words.len() != 2u64 { return .None }
+    let w = Watch { since: plain_long(words[0]), had: plain_long(words[1]) }
+    // The end of all time is no time to count with.
+    if w.since < 0 || w.had < 0 || w.since > 100000000000 || w.had > 100000000000 || kept_watch(.Some(w)) != text { return .None }
+    .Some(.Some(w))
+}
+
+fn carry_watch(mut s: State) needs { Native } {
+    let w = press_watch(s.watch, s.now)
+    let first = s.watch is .None
+    s.watch = .Some(w)
+    s.timers_dirty = true
+    finish(mut s, true, "")
+    Native.tell(if first { "Stopwatch started" } else if w.since > 0 { "Stopwatch goes on from ${watch_text(w, s.now)}" } else { "Stopwatch paused at ${watch_text(w, s.now)}" })
+}

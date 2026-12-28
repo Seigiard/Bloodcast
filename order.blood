@@ -1,0 +1,92 @@
+/// What the user decides about the search: in which order favorites and pinned copies stand, and what never shows.
+/// Hidden things are kept as keys in `hidden.txt`, one per line, as favorites are in `favorites.txt`.
+namespace bloodcast
+
+/// The rows that keep an order of the user's own: favorites in the empty search and among the emoji, and pinned copies.
+priv fn is_ordered(s: State, i: u64) -> bool {
+    if s.query.trim().len() > 0u64 || is_busy(s) { return false }
+    let .Some(item) = s.results.get_view(i) else { return false }
+    if item.kind is .Clipboard { return s.clipboard[item.source].pin > 0u64 }
+    item.section == "Favorites" && s.favorites.contains(item.key)
+}
+
+/// The row that the one at `i` can change places with: the one before it, or with 1 the one after it.
+priv fn swaps_with(s: State, i: u64, delta: i64) -> Option<u64> {
+    if !is_ordered(s, i) || (delta < 0 && i == 0u64) { return .None }
+    let other = if delta < 0 { i - 1u64 } else { i + 1u64 }
+    if is_ordered(s, other) { .Some(other) } else { .None }
+}
+
+/// Lets the selected favorite or pinned copy change places with the one beside it.
+pub fn move_in_order(mut s: State, delta: i64) {
+    let at = s.sel
+    if !is_ordered(s, at) { return }
+    let .Some(other) = swaps_with(s, at, delta) else { return }
+    let item = s.results[at].clone()
+    if item.kind is .Clipboard {
+        let a = item.source
+        let b = s.results[other].source
+        let place = s.clipboard[a].pin
+        s.clipboard[a].pin = s.clipboard[b].pin
+        s.clipboard[b].pin = place
+    } else {
+        let beside = s.results[other].key.clone()
+        for key in mut s.favorites { if key == item.key { key = beside.clone() } else if key == beside { key = item.key.clone() } }
+        s.habits_dirty = true
+    }
+    rebuild(mut s)
+    s.sel = other
+    s.status = ""
+    reveal_selection(mut s)
+}
+
+/// The keys that do it. Desktops on Linux take Ctrl+Alt and an arrow for themselves.
+pub fn order_keys(os: Os) -> str { os.pick("⌥⌘", "⌘⇧") }
+
+/// The lines about it in the menu of the row at `i`.
+pub fn order_actions(s: State, i: u64) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    let flat = s.mode.is_grid()
+    if swaps_with(s, i, -1) is .Some(_) { out.push(MenuItem { label: if flat { "Move Left" } else { "Move Up" }, act: .Order(-1), hint: "${order_keys(s.os)}${if flat { "←" } else { "↑" }}" }) }
+    if swaps_with(s, i, 1) is .Some(_) { out.push(MenuItem { label: if flat { "Move Right" } else { "Move Down" }, act: .Order(1), hint: "${order_keys(s.os)}${if flat { "→" } else { "↓" }}" }) }
+    out
+}
+
+/// Whether `item` can be hidden: it is one of the things that the search covers, and not an answer or a file it found.
+pub fn can_leave_out(s: State, item: ResultItem) -> bool {
+    if is_inside(s) || item.key.len() == 0u64 { return false }
+    match item.kind { .App | .Command | .System | .Setting | .Snippet => true, .File => item.key.starts_with("dir:"), _ => false }
+}
+
+/// Hide `item` from the search. An alias or a shortcut of its own still reaches it.
+pub fn leave_out(mut s: State, item: ResultItem) {
+    if !can_leave_out(s, item) || s.hidden.contains(item.key) { return }
+    s.hidden.push(item.key.clone())
+    s.favorites.retain(|k| k != item.key)
+    s.habits_dirty = true
+    rebuild(mut s)
+    say(mut s, "Hidden. Settings, Search shows it again")
+}
+
+pub fn bring_back(mut s: State, key: str) {
+    s.hidden.retain(|k| k != key)
+    s.habits_dirty = true
+    rebuild(mut s)
+}
+
+/// What is hidden and still there, as pairs of a key and a name, by name.
+pub fn hidden_names(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.hidden.len() == 0u64 { return out }
+    for item in targets(s, "") { if s.hidden.contains(item.key) && !out.any(|o| o.0 == item.key) { out.push((item.key.clone(), item.title.clone())) } }
+    out.sort_by { a, b => plain(a.1).cmp(plain(b.1)) }
+    out
+}
+
+pub fn load_hidden(mut problems: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } { keys_in(read_own("hidden.txt", mut problems)) }
+
+/// Returns false when the file could not be written. Whoever hides nothing gets no file for it.
+pub fn save_hidden(hidden: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if hidden.len() == 0u64 { if load_own("hidden.txt") is .Missing { return true } }
+    write_own("hidden.txt", std.text.join(hidden, "\n"))
+}

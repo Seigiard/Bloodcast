@@ -40,10 +40,11 @@ typedef struct { uint32_t name, version; char *interface; } Global;
 typedef struct {
     uint32_t name;
     struct wl_output *output;
-    struct zxdg_output_v1 *place; // tells where it is among the others, once somebody wants to know
+    struct zxdg_output_v1 *place; // tells the next four
     char *title;
-    int32_t scale, x, y, w, h;
-    float fraction; // once a window was told
+    int32_t x, y, w, h; // where it is among the others, in points
+    int32_t px_w, px_h; // its pixels, before it is turned
+    int32_t scale;      // in whole numbers
 } Output;
 
 static struct wl_display *display;
@@ -64,7 +65,8 @@ static struct wl_seat *seat;
 static struct wl_keyboard *board;
 static struct wl_pointer *mouse;
 static Keyboard keyboard;
-static Window *typed_in, *pointed_at;
+static Window *typed_in, *pointed_at, *let_go; // the last one is where the keyboard just was
+static uint64_t let_go_at;
 static uint32_t serial, repeat_rate = 25, repeat_delay = 600, repeat_code;
 static unsigned repeat_timer;
 static double at_x, at_y;
@@ -192,6 +194,8 @@ static void on_enter(void *data, struct wl_keyboard *k, uint32_t at, struct wl_s
     (void)data, (void)k, (void)keys;
     serial = at;
     typed_in = window_with(surface);
+    // Closed again already.
+    if (typed_in && ((WlWindow *)typed_in->own)->stage == AWAY) typed_in = NULL;
     if (!typed_in) return;
     asks_back = false;
     if (turned_away && is_panel(typed_in)) return;
@@ -232,8 +236,12 @@ static void on_leave(void *data, struct wl_keyboard *k, uint32_t at, struct wl_s
     (void)data, (void)k, (void)at;
     stop_repeat();
     Window *w = window_with(surface);
+    // One that was closed in the meantime has let go of it, and may be open anew.
+    if (w != typed_in) return;
     typed_in = NULL;
-    if (is_panel(w) && !insists && bloodcast_now_ns() - eased_at < 100000000ull) {
+    let_go = w;
+    let_go_at = bloodcast_now_ns();
+    if (is_panel(w) && !insists && ((WlWindow *)w->own)->stage == READY && bloodcast_now_ns() - eased_at < 100000000ull) {
         // Nobody can click that fast. This desktop is like Sway.
         insists = true;
         close_catchers();
@@ -415,6 +423,10 @@ static void on_capabilities(void *data, struct wl_seat *s, uint32_t can) {
         stop_repeat();
         wl_keyboard_destroy(board);
         board = NULL;
+        typed_in = NULL;
+        // The last keyboard is gone, say a wireless one that fell asleep. That is not the user going elsewhere.
+        for (Window **w = bloodcast_windows(); *w; w++) if (*w == let_go && (*w)->visible && bloodcast_now_ns() - let_go_at < 50000000ull) bloodcast_set_focus(*w, true);
+        let_go = NULL;
     }
     if (can & WL_SEAT_CAPABILITY_POINTER && !mouse) {
         mouse = wl_seat_get_pointer(s);
@@ -436,7 +448,10 @@ static const struct wl_seat_listener seat_events = { on_capabilities, on_seat_na
 static void on_geometry(void *data, struct wl_output *o, int32_t x, int32_t y, int32_t w, int32_t h, int32_t sub, const char *make, const char *model, int32_t turn) {
     (void)data, (void)o, (void)x, (void)y, (void)w, (void)h, (void)sub, (void)make, (void)model, (void)turn;
 }
-static void on_mode(void *data, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t rate) { (void)data, (void)o, (void)flags, (void)w, (void)h, (void)rate; }
+static void on_mode(void *data, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t rate) {
+    (void)data, (void)rate;
+    for (int i = 0; i < output_count; i++) if (outputs[i].output == o && flags & WL_OUTPUT_MODE_CURRENT) outputs[i].px_w = w, outputs[i].px_h = h;
+}
 static void on_done(void *data, struct wl_output *o) { (void)data, (void)o; }
 static void on_scale(void *data, struct wl_output *o, int32_t scale) {
     (void)data;
@@ -473,9 +488,7 @@ static void ask_places(void) {
     }
 }
 
-// The first answer is too late for this time. There is more to tell with every letter.
 void bloodcast_wl_origin(const Window *w, float *x, float *y) {
-    ask_places();
     for (int i = 0; i < output_count; i++) if (outputs[i].output == ((WlWindow *)w->own)->output) *x += (float)outputs[i].x, *y += (float)outputs[i].y;
 }
 
@@ -604,6 +617,7 @@ bool bloodcast_wl_places(void) {
     fractions = bloodcast_wl_bind(&wp_fractional_scale_manager_v1_interface, 1);
     if (!compositor || !shm || !wm_base || !bloodcast_wl_seat()) return false;
     xdg_wm_base_add_listener(wm_base, &base_events, NULL);
+    ask_places();
     // The seat tells of its keyboard, and that of its keys.
     wl_display_roundtrip(display);
     wl_display_roundtrip(display);
@@ -691,9 +705,6 @@ static Output *output_of(const struct wl_output *o) {
 
 static void on_fraction(void *window, struct wp_fractional_scale_v1 *f, uint32_t scale) {
     (void)f;
-    WlWindow *own = ((Window *)window)->own;
-    Output *o = output_of(own->output);
-    if (o && own->layer && own->stage < READY) o->fraction = (float)scale / 120.0f;
     rescale(window, (float)scale / 120.0f);
 }
 static const struct wp_fractional_scale_v1_listener fraction_events = { on_fraction };
@@ -732,9 +743,14 @@ static void find_output(Window *w) {
         zwlr_layer_surface_v1_destroy(probe.layer);
         wl_surface_destroy(probe.surface);
     }
-    // Drawn as sharp as that one is from the first picture on.
+    // Drawn as sharp as that one is from the first picture on. KWin tells how sharp that is once the window is there, and
+    // Sway not at all when it was on another display before.
     Output *on = output_of(own->output);
-    if (on && (on->fraction > 0 || !own->fraction)) rescale(w, on->fraction > 0 ? on->fraction : (float)on->scale);
+    ask_places();
+    if (on && on->place && !on->w) wl_display_roundtrip(display);
+    float points = on ? fmaxf((float)on->w, (float)on->h) : 0, pixels = on ? fmaxf((float)on->px_w, (float)on->px_h) : 0;
+    if (on && !own->fraction) rescale(w, (float)on->scale);
+    else if (points > 0 && pixels > 0) rescale(w, roundf(pixels / points * 120) / 120);
 }
 
 static void open_layer(Window *w) {
@@ -788,7 +804,12 @@ static bool can_blur; // The user can turn it off in the desktop's settings.
 static void on_effects(void *data, struct ext_background_effect_manager_v1 *m, uint32_t flags) {
     (void)data, (void)m;
     can_blur = flags & 1u;
-    for (Window **w = bloodcast_windows(); *w; w++) if ((*w)->with == &bloodcast_wayland && ((WlWindow *)(*w)->own)->stage == READY) { fit(*w); bloodcast_draw_again(*w); }
+    for (Window **w = bloodcast_windows(); *w; w++) {
+        Stage stage = (*w)->with == &bloodcast_wayland ? ((WlWindow *)(*w)->own)->stage : AWAY;
+        // The first answer comes while the first window is on its way.
+        if (stage == ASKED || stage == READY) fit(*w);
+        if (stage == READY) bloodcast_draw_again(*w);
+    }
 }
 static const struct ext_background_effect_manager_v1_listener EFFECTS = { on_effects };
 
@@ -927,8 +948,6 @@ static void show_top(Window *w) {
     find_output(w);
     // Not every desktop says by itself how large a window may be.
     Output *on = output_of(own->output);
-    ask_places();
-    if (on && on->place && !on->w) wl_display_roundtrip(display);
     if (on && on->w > 0 && on->h > 0) make_room(w, (float)on->w, (float)on->h);
     own->xdg = xdg_wm_base_get_xdg_surface(wm_base, own->surface);
     xdg_surface_add_listener(own->xdg, &xdg_events, w);

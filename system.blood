@@ -27,6 +27,8 @@ pub enum Deed {
     Quit
     /// Choose a colour anywhere on the screen, and copy it.
     PickColor
+    /// Start the stopwatch, pause it or let it go on.
+    Stopwatch
 }
 
 /// Those that are there on every system.
@@ -47,6 +49,7 @@ pub fn deed_entries() -> Vec<SystemEntry> {
         SystemEntry { name: "Keep Awake for 1 Hour", words: "Caffeinate Caffeine, Prevent Sleep, No Sleep", deed: .Some(.KeepAwake(60)), symbol: "cup" }
         SystemEntry { name: "Keep Awake for 4 Hours", words: "Caffeinate Caffeine, Prevent Sleep, No Sleep", deed: .Some(.KeepAwake(240)), symbol: "cup" }
         SystemEntry { name: "Stop Keeping Awake", words: "Caffeinate Caffeine Decaffeinate, Stop Caffeinate, Let Sleep, Allow Sleep", deed: .Some(.LetSleep), symbol: "moon" }
+        SystemEntry { name: "Stopwatch", words: "Stop Watch, Start Stopwatch, New Stopwatch, Pause Stopwatch, Resume Stopwatch, Reset Stopwatch, Chronometer", deed: .Some(.Stopwatch), symbol: "timer" }
         SystemEntry { name: "Pick Color", words: "Color Picker, Colour Picker, Eyedropper", deed: .Some(.PickColor), symbol: "pipette" }
         SystemEntry { name: "Clear Clipboard History", deed: .Some(.ClearCopies), symbol: "clipboard-clear", confirm: true }
         SystemEntry { name: "Hide All Other Apps", deed: .Some(.HideOthers), symbol: "eye-off" }
@@ -100,9 +103,9 @@ priv fn press_media(mut s: State, which: u64) needs { Native } {
 
 /// The time of day at `at`, the way the system writes it.
 pub fn time_of_day(s: State, at: i64) -> str {
-    let secs = (at + s.utc_offset) % 86400
-    let style = s.style ?? DateStyle {}
-    clock_text(secs - secs % 60, style.twelve)
+    let m = moment_of(s)
+    let secs = floor_mod(at + here(m).zone.ahead(at), 86400)
+    clock_text(secs - secs % 60, writes_twelve(m))
 }
 
 /// When it stops keeping the computer awake, the way the system writes times.
@@ -170,5 +173,6 @@ fn carry_out(mut s: State, deed: Deed) needs { Native } {
         }
         .Quit => s.want_quit = true
         .PickColor => finish(mut s, Native.pick_color() == 1u64, "Your desktop did not take that")
+        .Stopwatch => carry_watch(mut s)
     }
 }

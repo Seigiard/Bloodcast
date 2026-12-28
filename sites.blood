@@ -1,0 +1,93 @@
+/// Searching one website: `youtube cats`, `search wikipedia for cats`, `cats on reddit`, `translate hello to german`.
+/// Nothing is sent anywhere before the row is chosen, which opens the page in the browser.
+namespace bloodcast
+
+/// What people type for a site, its name, and what its search goes behind.
+priv const SITES: Vec<(str, str, str)> = [
+    ("google images|images of|images", "Google Images", "https://www.google.com/search?udm=2&q=")
+    ("google maps|maps|map", "Google Maps", "https://www.google.com/maps/search/?api=1&query=")
+    ("youtube|yt", "YouTube", "https://www.youtube.com/results?search_query=")
+    ("wikipedia|wiki", "Wikipedia", "https://en.wikipedia.org/w/index.php?search=")
+    ("github|gh", "GitHub", "https://github.com/search?q=")
+    ("reddit", "Reddit", "https://www.reddit.com/search/?q=")
+    ("stack overflow|stackoverflow", "Stack Overflow", "https://stackoverflow.com/search?q=")
+    ("mdn", "MDN", "https://developer.mozilla.org/en-US/search?q=")
+    ("npm", "npm", "https://www.npmjs.com/search?q=")
+    ("imdb", "IMDb", "https://www.imdb.com/find/?q=")
+    ("openstreetmap|osm", "OpenStreetMap", "https://www.openstreetmap.org/search?query=")
+    ("google|google for", "Google", "https://www.google.com/search?q=")
+    ("duckduckgo|ddg", "DuckDuckGo", "https://duckduckgo.com/?q=")
+    ("bing", "Bing", "https://www.bing.com/search?q=")
+    ("ecosia", "Ecosia", "https://www.ecosia.org/search?q=")
+    ("kagi", "Kagi", "https://kagi.com/search?q=")
+]
+
+/// The languages that a text is translated to by name, and their codes.
+priv const LANGUAGES: str = "arabic=ar bulgarian=bg catalan=ca chinese=zh-CN croatian=hr czech=cs danish=da dutch=nl english=en estonian=et farsi=fa finnish=fi french=fr german=de greek=el hebrew=he hindi=hi hungarian=hu icelandic=is indonesian=id irish=ga italian=it japanese=ja korean=ko latin=la latvian=lv lithuanian=lt malay=ms norwegian=no persian=fa polish=pl portuguese=pt romanian=ro russian=ru serbian=sr slovak=sk slovenian=sl spanish=es swahili=sw swedish=sv thai=th turkish=tr ukrainian=uk vietnamese=vi welsh=cy"
+
+priv fn site_row(name: str, link: str, text: str) -> ResultItem {
+    ResultItem { kind: .Fallback, title: "Search $name for “${head_of(text, 40u64)}”", payload: "globe", action: .Open("$link${url_encode(text)}"), score: MEANT - 1 }
+}
+
+/// `translate good morning to german`, or without a language into the one of the browser.
+priv fn translation(words: Vec<str>) -> Option<ResultItem> {
+    let n = words.len()
+    if n < 2u64 || !among(words[0], "translate") { return .None }
+    let to = n
+    let code = ""
+    let named = ""
+    if n > 2u64 && among(words[n - 1u64], "to|into") {
+        to = n - 1u64
+    } else if n > 3u64 && among(words[n - 2u64], "to|into|in") {
+        for pair in LANGUAGES.split(" ") {
+            let parts = pair.split("=")
+            // A language that is still being typed is known by its first three letters.
+            if named.len() > 0u64 || words[n - 1u64].len() < 3u64 || find_ci(words[n - 1u64], parts[0], 0u64) != .Some(0u64) { continue }
+            code = parts[1].clone()
+            named = with_capitals(parts[0], true)
+            to = n - 2u64
+        }
+    }
+    let text = joined_words(words, 1u64, to)
+    let into = if code.len() > 0u64 { "&tl=$code" } else { "" }
+    .Some(ResultItem { kind: .Fallback, title: "Translate “${head_of(text, 40u64)}”${if named.len() > 0u64 { " to $named" } else { "" }}", note: "Google Translate", payload: "globe", action: .Open("https://translate.google.com/?sl=auto$into&op=translate&text=${url_encode(text)}"), score: MEANT - 1 })
+}
+
+/// Add the search of the site that `typed` names, if it names one.
+pub fn add_site(mut out: Vec<ResultItem>, s: State, typed: str) {
+    let words = said_words(typed)
+    let n = words.len()
+    if n < 2u64 || typed.len() > MAX_ASKED { return }
+    if translation(words) is .Some(r) {
+        out.push(r)
+        return
+    }
+    let from = led_by(words, 0u64, "search on|search in|search|look up on|look on|find on")
+    let mapped = if s.os is .Mac { led_by(words, 0u64, "maps|map|directions to") } else { 0u64 }
+    if mapped > 0u64 && mapped < n {
+        let place = joined_words(words, mapped, n)
+        out.push(ResultItem { kind: .Fallback, title: "Find “${head_of(place, 40u64)}” in Maps", payload: "globe", action: .Open("maps://?q=${url_encode(place)}"), score: MEANT - 1 })
+        return
+    }
+    for site in SITES {
+        let lead = led_by(words, from, site.0)
+        if lead > 0u64 && from + lead < n {
+            let at = from + lead + if from + lead + 1u64 < n && among(words[from + lead], "for") { 1u64 } else { 0u64 }
+            out.push(site_row(site.1, site.2, joined_words(words, at, n)))
+            return
+        }
+        // Cats on youtube
+        for name in site.0.split("|") {
+            let long = name.split(" ").len()
+            if n < from + long + 2u64 || !among(words[n - long - 1u64], "on|in") || led_by(words, n - long, name) == 0u64 { continue }
+            out.push(site_row(site.1, site.2, joined_words(words, from, n - long - 1u64)))
+            return
+        }
+    }
+    // Search for cats
+    let web = led_by(words, 0u64, "search the web for|search online for|search web for|search for|look up|web search")
+    if web > 0u64 && web < n {
+        let engine = engine_of(s.prefs)
+        out.push(site_row(engine.1, engine.2, joined_words(words, web, n)))
+    }
+}

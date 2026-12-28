@@ -27,7 +27,11 @@ test "a frame asks for the icons of its rows and controls" {
     let s = many(3u64)
     let wanted = wanted_art(s)
     assert wanted.contains(row_art(s.results[0u64])) && wanted.contains(key_art())
-    assert wanted.contains(lead_art(false)) && lead_art(false).name == "search" && lead_art(true).name == "back"
+    assert wanted.contains(lead_art(s)) && lead_art(s).name == "search"
+    update(mut s, .SetQuery("> df"))
+    assert wanted_art(s).contains(lead_art(s)) && lead_art(s).name == "terminal"
+    update(mut s, .SetMode(.Files))
+    assert lead_art(s).name == "back"
 }
 
 test "only rows near the viewport ask for icons" {

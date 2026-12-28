@@ -256,15 +256,51 @@ uint64_t bloodcast_found(uint8_t *out, size_t cap) {
     return n;
 }
 
+#pragma mark One folder
+
+// Apps, and documents that are folders inside. Only names with an ending are.
+static bool folder_is_file(const char *folder, const char *name) {
+    if (!strchr(name + 1, '.')) return false;
+    @autoreleasepool {
+        NSString *path = [@(folder) stringByAppendingPathComponent:@(name)];
+        NSNumber *package = nil;
+        [[NSURL fileURLWithPath:path isDirectory:YES] getResourceValue:&package forKey:NSURLIsPackageKey error:nil];
+        return package.boolValue;
+    }
+}
+#include "../folders.inc"
+
 #pragma mark The text in screenshots
 
 // Reading text takes a lot of memory for a while, so a second Bloodcast does it, and gives everything back when
 // it ends. It reads paths and answers each with the path, a tab and the text on one line.
 #define READER "--read-text"
+// The same for one picture, which comes as its input. It answers with the lines.
+#define READ_ONE "--read-picture"
+
+// The lines in a picture, or nil when it is none. With `correct` a word that makes no sense becomes a likely one.
+static NSArray<NSString *> *lines_in(VNImageRequestHandler *picture, BOOL correct) {
+    VNRecognizeTextRequest *ask = [VNRecognizeTextRequest new];
+    ask.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    ask.usesLanguageCorrection = correct;
+    ask.automaticallyDetectsLanguage = YES;
+    if (![picture performRequests:@[ask] error:nil]) return nil;
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    for (VNRecognizedTextObservation *o in ask.results) if ([o topCandidates:1].firstObject) [lines addObject:[o topCandidates:1].firstObject.string];
+    return lines;
+}
 
 uint64_t bloodcast_reader(void) {
     NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
-    if (arguments.count < 2 || ![arguments[1] isEqualToString:@READER]) return 0;
+    if (arguments.count < 2) return 0;
+    if ([arguments[1] isEqualToString:@READ_ONE]) {
+        NSData *d = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
+        NSArray<NSString *> *lines = d.length ? lines_in([[VNImageRequestHandler alloc] initWithData:d options:@{}], YES) : nil;
+        if (!lines) exit(1);
+        printf("%s\n", [lines componentsJoinedByString:@"\n"].UTF8String);
+        return 1;
+    }
+    if (![arguments[1] isEqualToString:@READER]) return 0;
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
@@ -272,14 +308,8 @@ uint64_t bloodcast_reader(void) {
         @autoreleasepool {
             NSString *path = [[NSString alloc] initWithBytes:line length:(NSUInteger)(line[n - 1] == '\n' ? n - 1 : n) encoding:NSUTF8StringEncoding];
             if (!path) continue;
-            VNRecognizeTextRequest *ask = [VNRecognizeTextRequest new];
-            ask.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-            ask.usesLanguageCorrection = NO;
-            ask.automaticallyDetectsLanguage = YES;
-            NSMutableArray<NSString *> *words = [NSMutableArray array];
-            if ([[[VNImageRequestHandler alloc] initWithURL:[NSURL fileURLWithPath:path] options:@{}] performRequests:@[ask] error:nil])
-                for (VNRecognizedTextObservation *o in ask.results) if ([o topCandidates:1].firstObject) [words addObject:[o topCandidates:1].firstObject.string];
-            NSString *text = [[words componentsJoinedByString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+            NSArray<NSString *> *words = lines_in([[VNImageRequestHandler alloc] initWithURL:[NSURL fileURLWithPath:path] options:@{}], NO);
+            NSString *text = [[words ?: @[] componentsJoinedByString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
             // Not in the middle of a character.
             if (text.length > 6000) text = [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:6000].location];
             printf("%s\t%s\n", path.UTF8String, text.UTF8String);
@@ -419,14 +449,20 @@ static uint64_t id_of(NSData *d) {
     return id_ ?: 1;
 }
 
+// Whether files are copied. Finder has their names as a text too. An app may add a file to a picture, but then there is no
+// text, and the file is soon gone.
+static BOOL has_files(NSPasteboard *pb) {
+    return [pb availableTypeFromArray:@[NSPasteboardTypeFileURL]] && ([pb availableTypeFromArray:@[NSPasteboardTypeString]] || ![pb availableTypeFromArray:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF]]);
+}
+
 // Keeps the picture on the clipboard, for a `stamp` just returned by `bloodcast_clipboard_stamp`, when it is at
 // most `most` bytes. Writes its number, width, height and bytes. Returns the length, 0 when there is none, or -1
-// when the clipboard changed meanwhile. A copied file is no picture, though Finder adds one of its icon.
+// when the clipboard changed meanwhile.
 int64_t bloodcast_clipboard_picture(int64_t stamp, uint64_t most, uint8_t *out, size_t cap) {
     @autoreleasepool {
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
         NSInteger count = pb.changeCount;
-        if ([pb availableTypeFromArray:@[NSPasteboardTypeFileURL]]) return 0;
+        if (has_files(pb)) return 0;
         NSData *d = [pb dataForType:NSPasteboardTypePNG];
         if (!d) {
             NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
@@ -460,6 +496,36 @@ void bloodcast_pictures_keep(const uint8_t *keep, size_t len) {
     for (NSNumber *n in g_pictures.allKeys) if (![names containsObject:n.stringValue]) [g_pictures removeObjectForKey:n];
 }
 
+// Reads the text in the picture at `path`, or with none in the copied picture `name`, for `bloodcast_run_read`. Returns
+// the number of the run, or 0 when the picture is gone.
+uint64_t bloodcast_read_picture(uint64_t name, const uint8_t *path, size_t len) {
+    const char *self = bloodcast_self_path();
+    NSData *d = len ? nil : g_pictures[@(name)];
+    int in = -1, to = -1, ends[2];
+    if (!self) return 0;
+    if (len) in = open(bloodcast_text_of(path, len).fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    else if (d && pipe(ends) == 0) {
+        in = ends[0];
+        to = ends[1];
+        fcntl(in, F_SETFD, FD_CLOEXEC);
+        fcntl(to, F_SETFD, FD_CLOEXEC);
+        fcntl(to, F_SETNOSIGPIPE, 1);
+    }
+    if (in < 0) return 0;
+    uint64_t run = bloodcast_spawn_kept(self, (char *[]){(char *)self, READ_ONE, NULL}, in);
+    close(in);
+    // What was copied never reaches the disk. A pipe only holds the start of it, so this waits for the reader.
+    if (to >= 0) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        for (size_t done = 0; run && done < d.length;) {
+            ssize_t n = write(to, (const char *)d.bytes + done, d.length - done);
+            if (n > 0) done += (size_t)n;
+            else if (errno != EINTR) break;
+        }
+        close(to);
+    });
+    return run;
+}
+
 // The pictures as one block of bytes and back, for the hand-over to a fresh Bloodcast: each with its length first.
 NSData *bloodcast_pictures_packed(void) {
     NSMutableData *all = [NSMutableData data];
@@ -486,25 +552,47 @@ void bloodcast_pictures_unpack(const uint8_t *bytes, size_t len) {
     }
 }
 
-// Puts a file on the clipboard, and for an image also what is in it, so that it can be pasted as either.
+// Reads the copied files, for a `stamp` just returned by `bloodcast_clipboard_stamp`: the path of each on a line. Returns
+// the length, 0 when there are none, or -1 when the clipboard changed meanwhile.
+int64_t bloodcast_clipboard_files(int64_t stamp, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        NSInteger count = pb.changeCount;
+        if (!has_files(pb)) return 0;
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        for (NSURL *url in [pb readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
+            NSString *path = url.filePathURL.path;
+            if (path.length && ![path containsString:@"\n"]) [paths addObject:path];
+        }
+        if (bloodcast_clipboard_stamp() != stamp || bloodcast_lent_stamp() || pb.changeCount != count) return -1;
+        return (int64_t)bloodcast_put_text([paths componentsJoinedByString:@"\n"], out, cap);
+    }
+}
+
+// Puts files on the clipboard, with the path of each on a line, and for a single image also what is in it, so that it can
+// be pasted as either. Returns 0, with nothing changed, when one is gone.
 uint64_t bloodcast_file_copy(const uint8_t *path, size_t len) {
     @autoreleasepool {
-        NSURL *url = [NSURL fileURLWithPath:bloodcast_text_of(path, len)];
-        if (![url checkResourceIsReachableAndReturnError:nil]) return 0;
-        NSPasteboardItem *item = [NSPasteboardItem new];
-        [item setString:url.absoluteString forType:NSPasteboardTypeFileURL];
+        NSMutableArray<NSPasteboardItem *> *items = [NSMutableArray array];
+        NSURL *url = nil;
+        for (NSString *one in [bloodcast_text_of(path, len) componentsSeparatedByString:@"\n"]) {
+            url = [NSURL fileURLWithPath:one];
+            if (![url checkResourceIsReachableAndReturnError:nil]) return 0;
+            [items addObject:[NSPasteboardItem new]];
+            [items.lastObject setString:url.absoluteString forType:NSPasteboardTypeFileURL];
+        }
         UTType *type = nil;
-        [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];
+        if (items.count == 1) [url getResourceValue:&type forKey:NSURLContentTypeKey error:nil];
         if ([type conformsToType:UTTypePNG]) {
             NSData *d = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
-            if (d) [item setData:d forType:NSPasteboardTypePNG];
+            if (d) [items[0] setData:d forType:NSPasteboardTypePNG];
         } else if ([type conformsToType:UTTypeImage]) {
             NSData *d = [[NSImage alloc] initWithContentsOfURL:url].TIFFRepresentation;
-            if (d) [item setData:d forType:NSPasteboardTypeTIFF];
+            if (d) [items[0] setData:d forType:NSPasteboardTypeTIFF];
         }
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
         [pb clearContents];
-        return [pb writeObjects:@[item]];
+        return [pb writeObjects:items];
     }
 }
 

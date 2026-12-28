@@ -20,8 +20,13 @@ pub enum Kind {
     Window
     MenuItem
     Bookmark
+    Project
     Process
+    /// What a word means.
+    Meaning
     Timer
+    /// One of the user's notes.
+    Note
 }
 
 /// The section of what `settings_panes` lists.
@@ -35,6 +40,8 @@ pub struct Shell {
     /// Whether it comes from the user's file. It then runs without Bloodcast's own macOS permissions.
     pub users: bool
     pub printed: Printed = .Dropped
+    /// Whether it was typed into the search, where it goes back to.
+    pub typed: bool = false
 }
 
 /// What activation does; the main loop carries it out.
@@ -51,8 +58,11 @@ pub enum Action {
     /// The same for a copied picture, by its number, and for a file.
     CopyPicture(u64)
     PastePicture(u64)
+    /// Files, with the path of each on a line.
     CopyFile(str)
     PasteFile(str)
+    /// Read the text in the picture at `path`, or with none in the copied picture `id`, and copy that.
+    CopyWords { id: u64, path: str }
     OpenWith { path: str, app: str }
     Trash(str)
     /// Have macOS ask the user to allow pasting.
@@ -61,10 +71,22 @@ pub enum Action {
     Plugin(str, str)
     SendSelection
     ReplaceSelection
+    /// Run a command line in a window of the terminal.
+    RunInTerminal(str)
+    /// Go back to what the command that was started with this number prints.
+    ShowRun(u64)
+    /// Have it end, and with `force` without letting it tidy up.
+    StopRun { run: u64, force: bool }
     /// Show a file in Finder.
     Reveal(str)
     /// Ask a running app, given by its bundle path, to quit.
     QuitApp(str)
+    /// Take the windows of a running app off the screen.
+    HideApp(str)
+    /// The same as quitting, and open it again once it has.
+    RestartApp(str)
+    /// End an app that nobody can ask to quit, and open it `anew`.
+    EndApp { path: str, anew: bool }
     /// End a process of the user's, and with `force` without letting it tidy up. The path tells it from another one that
     /// got its number since.
     Stop { pid: i64, path: str, force: bool }
@@ -96,6 +118,15 @@ pub enum Action {
     SaveSnippet { name: str, text: str }
     /// Add a line to the user's commands.
     SaveLink { name: str, link: str }
+    SaveCommand { name: str, line: str }
+    /// Begin a script with this name in the text editor.
+    MakeScript(str)
+    /// Keep a text as a note, or add it to the one in the file `to`, and with `stay` go on to show that.
+    SaveNote { text: str, to: str, stay: bool }
+    /// Tick the box in this line of the note in `file`, or take its tick away.
+    TickNote { file: str, line: str }
+    /// Rename, move or copy a file. Both are whole paths.
+    File { deal: Deal, from: str, to: str }
 }
 
 pub struct ResultItem {
@@ -128,6 +159,7 @@ pub fn action_of(s: State, item: ResultItem) -> Action {
     if item.kind is .Clipboard {
         if s.clipboard.get_view(item.source) is .Some(c) {
             if c.image.id != 0u64 { return if s.can_paste { .PastePicture(c.image.id) } else { .CopyPicture(c.image.id) } }
+            if c.files { return if s.can_paste { .PasteFile(c.text.clone()) } else { .CopyFile(c.text.clone()) } }
         }
     }
     if item.kind is .Snippet {
@@ -267,12 +299,13 @@ priv fn plugin_item(c: PluginCommand, score: i64, number: str) -> ResultItem {
     }
 }
 
-/// An address without what they all start with, unless that is typed too.
+/// An address without what they all start with, unless that is typed too, and without the part that no one reads.
 priv fn site_of(q: str, link: str) -> str {
     if find_ci("http", q, 0u64) == .Some(0u64) { return link.clone() }
     let from = if find_ci("://", link, 0u64) is .Some(p) { p + 3u64 } else { 0u64 }
     if find_ci("www.", link, from) == .Some(from) { from += 4u64 }
-    link[from..].clone()
+    let to = if q.contains("=") { link.len() } else { find_ci("?", link, from) ?? link.len() }
+    link[from..to].clone()
 }
 
 priv fn add_commands(mut out: Vec<ResultItem>, s: State, f: Search) {
@@ -289,7 +322,7 @@ priv fn add_commands(mut out: Vec<ResultItem>, s: State, f: Search) {
     }
 }
 
-priv fn view_named(kind: str) -> Option<Mode> {
+pub fn view_named(kind: str) -> Option<Mode> {
     match kind {
         "clipboard" => .Some(.Clipboard)
         "files" => .Some(.Files)
@@ -299,7 +332,10 @@ priv fn view_named(kind: str) -> Option<Mode> {
         "windows" => .Some(.Windows)
         "menus" => .Some(.Menus)
         "bookmarks" => .Some(.Bookmarks)
+        "projects" => .Some(.Projects)
         "processes" => .Some(.Processes)
+        "notes" => .Some(.Notes)
+        "examples" => .Some(.Examples)
         _ => .None
     }
 }
@@ -313,13 +349,20 @@ priv fn command_words(kind: str) -> str {
         "windows" => "Bloodcast, Switch Windows"
         "menus" => "Bloodcast, Menu Bar"
         "bookmarks" => "Bloodcast, Favorites"
-        "processes" => "Kill Force Quit Stop Activity Task Manager, CPU Memory RAM Usage"
+        "projects" => "Repositories Repos Workspaces Folders, Code Editor IDE, VS Code Cursor IntelliJ JetBrains"
+        "processes" => "Kill Force Quit Stop Activity Task Manager, CPU Memory RAM Usage, Listening Ports"
+        "downloads" => "Newest Recent Last Download, Files"
+        "command" => "Terminal, Shell, Console Prompt, Command Line, Execute Script, Bash Zsh Cmd >"
+        "notes" => "Bloodcast, Memo Jot Write Down Scratchpad"
+        "new-note" => "Create Add Save Write Jot, Quick Note, Memo"
         "new-snippet" => "Create Add Save"
-        "new-link" => "Create Add Save, Quicklink, Quick Link"
+        "new-link" => "Create Add Save, Quicklinks, Quick Link"
+        "new-script" => "Create Add Save, Script Commands, Shell Bash Python"
         "settings" => "Bloodcast, Preferences Prefs Options"
         "shortcuts" => "Bloodcast, Hotkeys Keyboard, Global Shortcuts, Settings"
         "import" => "Bloodcast, Snippets Quicklinks, Move Switch"
-        "guide" => "Help Manual Documentation Docs, How To"
+        "examples" => "Help ?, How To, Examples Tips Tricks"
+        "guide" => "Help Manual Documentation Docs ?, How To"
         "about" => "Version, Check for Updates, Updates Upgrade, Changelog"
         _ => "Bloodcast"
     }
@@ -328,20 +371,26 @@ priv fn command_words(kind: str) -> str {
 priv fn add_builtin(mut out: Vec<ResultItem>, s: State, f: Search) {
     for c in builtin_commands() {
         // What is made would not be found.
-        if (c.kind == "new-snippet" && !s.prefs.snippets) || (c.kind == "new-link" && !s.prefs.commands) { continue }
+        if (c.kind == "new-snippet" && !s.prefs.snippets) || (c.kind == "new-note" && !s.prefs.notes) || (c.kind == "new-link" || c.kind == "new-script") && !s.prefs.commands { continue }
         if c.kind == "windows" && s.windows.powers & CAN_LIST == 0u64 { continue }
         // Few apps on Linux let others see their menus.
         if c.kind == "menus" && s.os is .Linux { continue }
+        if c.kind == "downloads" && !(s.folders.any(|d| d.name == "Downloads" || d.words.starts_with("Downloads"))) { continue }
         // Only the views are worth remembering: the rest is housekeeping.
         let view = view_named(c.kind) is .Some(_)
-        let key = if view { "view:${c.kind}" } else { "" }
+        let key = if view || c.kind == "downloads" || c.kind == "command" { "view:${c.kind}" } else { "" }
         let .Some(score) = rank(f, fit_score(f, c.name, command_words(c.kind)), match c.kind {
-            "clipboard" | "files" | "screenshots" | "snippets" | "emoji" => 5
+            // On Linux most file managers are called that too, and are meant more often.
+            "files" => if s.os is .Linux && s.apps.any(|a| a.name == c.name) { -10 } else { 5 }
+            // So is a terminal there, whatever it is called.
+            "command" => if s.os is .Linux && find_ci(f.q, "terminal", 0u64) == .Some(0u64) { -200 } else { -10 }
+            "clipboard" | "screenshots" | "snippets" | "emoji" => 5
             // First of those that are called Bloodcast.
             "settings" => -5
             // An app whose name begins the same way is meant more often: Messages for "me", Books for "book".
             _ => -10
         }, key) else { continue }
+        if c.kind == "projects" && !has_editor(s.apps) { continue }
         let action: Action = if view_named(c.kind) is .Some(m) { .Go(m) } else {
             match c.kind {
                 "reload" => .Reload
@@ -349,8 +398,12 @@ priv fn add_builtin(mut out: Vec<ResultItem>, s: State, f: Search) {
                 "shortcuts" => .OpenPage(.Shortcuts)
                 "guide" => .Open(GUIDE_URL)
                 "about" => .OpenPage(.About)
+                "command" => .Look { mode: .All, text: "> " }
+                "downloads" => .Look { mode: .All, text: LATEST }
+                "new-note" => ask_note("", "")
                 "new-snippet" => ask_snippet()
                 "new-link" => ask_link("")
+                "new-script" => ask_script()
                 _ => .OpenSettings
             }
         }
@@ -358,6 +411,13 @@ priv fn add_builtin(mut out: Vec<ResultItem>, s: State, f: Search) {
             kind: .Command, title: c.name.clone(), payload: c.value.clone()
             action, score, key, section: "Commands"
         })
+    }
+    if notes_row(s) is .Some(r) {
+        if rank(f, fit_score(f, plain(r.title), "Bloodcast, Changelog, Release Notes"), -10, "") is .Some(score) {
+            let item = r.clone()
+            item.score = score
+            add(mut out, move item)
+        }
     }
 }
 
@@ -379,11 +439,11 @@ priv fn add_system(mut out: Vec<ResultItem>, s: State, f: Search, every: bool) {
         let key = "sys:${en.name}"
         // Whoever asks about that while the computer is kept awake wants it to end.
         let ends = en.deed == .Some(.LetSleep) && (find_ci("awa", f.q, 0u64) is .Some(_) || f.q.starts_with("caff"))
-        // "set" is for the settings.
-        let bias: i64 = if en.deed is .Some(.Volume(_)) { -180 } else if !ends { -30 } else if s.apps.any(|a| eq_ci(plain(a.name), f.q)) { 250 } else { 500 }
+        // "set" is for the settings, and "stop" for a timer that runs.
+        let bias: i64 = if en.deed is .Some(.Volume(_)) || (en.deed is .Some(.Stopwatch) && s.watch is .None && s.timers.len() > 0u64) { -180 } else if !ends { -30 } else if s.apps.any(|a| eq_ci(plain(a.name), f.q)) { 250 } else { 500 }
         let .Some(score) = rank(f, fit_score(f, en.name, en.words), bias, key) else { continue }
         add(mut out, ResultItem {
-            kind: .System, title: en.name.clone(), payload: en.symbol.clone(), confirm: en.confirm, note: if s.awake != 0 && en.deed == .Some(.LetSleep) { awake_line(s) } else { "" }
+            kind: .System, title: en.name.clone(), payload: en.symbol.clone(), confirm: en.confirm, note: if s.awake != 0 && en.deed == .Some(.LetSleep) { awake_line(s) } else if en.deed == .Some(.Stopwatch) { watch_note(s) } else { "" }
             action: if en.deed is .Some(d) { .Carry(d) } else if en.command == LOCK_COMMAND { .LockScreen } else { .RunShell(Shell { name: en.name.clone(), command: en.command.clone(), users: false }) }
             score, key, section: "System actions"
         })
@@ -394,7 +454,7 @@ priv fn add_system(mut out: Vec<ResultItem>, s: State, f: Search, every: bool) {
         // Third Fourth is no third. Those that fit about as well stay in their order: left before right.
         let fourth = c.1.ends_with("Fourth")
         let also = also_called(WINDOW_WORDS, c.1)
-        let fit = fit_score(f, c.1, if also.len() > 0u64 { "$also, Window Snap Tile Resize" } else { "Window Snap Tile Resize" })
+        let fit = fit_score(f, c.1, if also.len() > 0u64 { "Window Snap Tile Resize, $also" } else { "Window Snap Tile Resize" })
         let .Some(score) = rank(f, fit - fit % 10, if fourth { -180 } else { -30 }, key) else { continue }
         add(mut out, ResultItem { kind: .System, title: c.1.clone(), note: "Window", payload: c.2.clone(), action: .Arrange(c.0), score, key, section: "Windows" })
     }
@@ -431,7 +491,7 @@ priv const PIN_SCORE: i64 = 100000
 
 priv fn add_clipboard(mut out: Vec<ResultItem>, s: State, f: Search) {
     for i in 0..s.clipboard.len() {
-        let text = s.clipboard[i].text
+        let text = s.clipboard[i].title()
         let .Some(score) = rank(f, text_score(f.q, plain(text)), 0, "") else { continue }
         let kind = clip_kind(s.clipboard[i])
         if s.only.len() > 0u64 && kind != s.only { continue }
@@ -439,7 +499,7 @@ priv fn add_clipboard(mut out: Vec<ResultItem>, s: State, f: Search) {
         if pin > 0u64 { score = PIN_SCORE + if f.q.len() > 0u64 { score } else { -pin.to_i64() } }
         add(mut out, ResultItem {
             kind: .Clipboard, title: preview_of(text), note: if pin > 0u64 { "Pinned" } else { "" }
-            payload: if kind == "link" { "link" } else if kind == "image" { "image" } else { "align-left" }, source: i, score
+            payload: if kind == "link" { "link" } else if kind == "image" { "image" } else if kind == "file" { s.clipboard[i].text.lines()[0].clone() } else { "align-left" }, source: i, score
             section: if pin > 0u64 { "Pinned" } else if f.q.len() > 0u64 { "Results" } else { day_name(s.now, s.clipboard[i].at, s.utc_offset) }
         })
     }
@@ -462,7 +522,7 @@ priv fn add_fallbacks(mut out: Vec<ResultItem>, s: State, q: str) {
     let n: u64 = 0
     for c in s.commands {
         if !s.prefs.commands { break }
-        if c.kind != "url" || !c.value.contains("{") { continue }
+        if c.kind != "url" || !c.value.contains("{") || s.hidden.contains("cmd:${c.name}") { continue }
         let t = command_template(c)
         let asked = questions_of(pieces_of(t.text, s.snippets))
         // A choice of a few is not for any text.
@@ -483,7 +543,7 @@ priv fn add_fallbacks(mut out: Vec<ResultItem>, s: State, q: str) {
 /// The word that `q` asks the meaning of: `serendipity` for `define serendipity`, or `""`.
 priv fn defined_word(q: str) -> str {
     let words: Vec<str> = [w.clone() for w in q.split(" ") if w.len() > 0u64]
-    for ask in ["define", "definition of", "meaning of"] {
+    for ask in ["define", "definition of", "meaning of", "synonym of", "synonyms of", "synonym for", "synonyms for", "synonym", "synonyms", "antonym of", "antonym", "antonyms of", "opposite of", "thesaurus", "spelling of", "spell", "dictionary"] {
         let n = ask.split(" ").len()
         // An idiom may have a few words.
         if words.len() <= n || words.len() > n + 4u64 { continue }
@@ -520,7 +580,8 @@ fn restore_fallbacks(mut s: State) {
 priv fn lead_with_habits(mut out: Vec<ResultItem>, s: State, f: Search) {
     let warm: Vec<(u64, f64)> = []
     for i in 0..out.len() {
-        if out[i].key.len() == 0u64 { continue }
+        // Nobody opens those twice.
+        if out[i].key.len() == 0u64 || out[i].key.starts_with("news:") { continue }
         if s.favorites.find_index(|k| k == out[i].key) is .Some(at) {
             out[i].section = "Favorites"
             out[i].score = 1000000 - at.to_i64()
@@ -535,6 +596,8 @@ priv fn lead_with_habits(mut out: Vec<ResultItem>, s: State, f: Search) {
         if warm.len() >= MAX_SUGGESTIONS { break }
         if out[i].action is .Go(_) && out[i].section == "Commands" && warm.find_index(|w| w.0 == i) is .None { warm.push((i, 0.0)) }
     }
+    if has_news(s) { if out.find_index(|r| r.key.starts_with("news:")) is .Some(i) { warm.push((i, 0.0)) } }
+    if is_new_here(s) { if out.find_index(|r| r.key == "view:examples") is .Some(i) { if !warm.any(|w| w.0 == i) { warm.push((i, 0.0)) } } }
     for n in 0..warm.len() {
         out[warm[n].0].section = "Suggestions"
         out[warm[n].0].score = 1000 - n.to_i64()
@@ -558,12 +621,17 @@ priv fn add_folders(mut out: Vec<ResultItem>, s: State, f: Search) {
 /// Everything that the search covers, or with `every` also what it leaves out in the settings.
 priv fn add_all(mut out: Vec<ResultItem>, s: State, f: Search, every: bool) {
     add_apps(mut out, s, f)
-    if every || s.prefs.commands { add_commands(mut out, s, f) }
+    if every || s.prefs.commands {
+        add_commands(mut out, s, f)
+        add_scripts(mut out, s, f)
+    }
+    if every || s.prefs.shortcuts { add_shortcuts(mut out, s, f) }
     add_builtin(mut out, s, f)
     if every || s.prefs.snippets { add_snippets(mut out, s, f) }
     if every || s.prefs.panes { add_settings(mut out, s, f) }
     if every || s.prefs.system { add_system(mut out, s, f, every) }
     if every || s.prefs.files { add_folders(mut out, s, f) }
+    if !every && s.hidden.len() > 0u64 { out.retain(|r| !s.hidden.contains(r.key)) }
 }
 
 /// Everything that can have an alias or a shortcut and fits `query`, best first.
@@ -581,7 +649,7 @@ pub fn find_target(s: State, key: str) -> Option<ResultItem> {
     if key.len() == 0u64 { return .None }
     let matches: Vec<ResultItem> = []
     add_all(mut matches, s, Search { exact_key: key.clone() }, true)
-    matches.get_cloned(0u64)
+    if matches.len() == 0u64 { untold_shortcut(s, key) } else { matches.get_cloned(0u64) }
 }
 
 /// Add what the alias `typed` stands for when the settings leave its kind out of the search: whoever gave it
@@ -631,12 +699,17 @@ pub fn answer_row(a: Answer, score: i64, section: str) -> ResultItem {
     ResultItem { kind: .Calculator, title: a.text.clone(), note: a.note.clone(), payload: "equals", action: .Copy(if a.copy.len() > 0u64 { a.copy.clone() } else { a.text.clone() }), score, section: section.clone() }
 }
 
+priv fn starts_word(title: str, at: Option<u64>) -> bool { if at is .Some(i) { is_boundary(title, i) } else { false } }
+
 /// Recompute `results` from the current query, mode, and data sources.
 pub fn rebuild(mut s: State) {
     s.rows += 1
     let out: Vec<ResultItem> = []
+    // A folder that is walked through is all there is to see.
+    let walked = false
     let typed = s.query.trim()
     forget_wish(mut s, if s.mode is .All { typed } else { "" })
+    want_meaning(mut s, if s.mode is .All && !is_busy(s) { typed } else { "" })
     forget_fact(mut s, if s.mode is .All { typed } else { "" })
     let empty = typed.len() == 0u64
     let f = search_for(s, typed)
@@ -645,15 +718,21 @@ pub fn rebuild(mut s: State) {
             out = asking_rows(s, typed)
         } else if is_showing(s) {
             out = printed_rows(s, typed)
+        } else if shell_line(typed) is .Some(line) {
+            out = line_rows(s, line)
+        } else if walk_rows(s) is .Some(rows) {
+            out = rows
+            walked = true
         } else {
             add_all(mut out, s, f, false)
             if !empty { drop_scattered(mut out, false) }
             if empty {
                 lead_with_habits(mut out, s, f)
                 add_running(mut out, s)
+                add_jobs(mut out, s, "")
             } else {
                 add_aliased(mut out, s, typed)
-                let moment = Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }
+                let moment = moment_of(s)
                 let sum = answer(typed, moment)
                 if sum is .None { sum = answer_so_far(typed, moment) }
                 let row: Option<ResultItem> = if sum is .Some(a) {
@@ -661,16 +740,25 @@ pub fn rebuild(mut s: State) {
                 } else if wants_dice(typed) {
                     // 12d100 would be a color too.
                     made_row(mut s, typed, SUM_SCORE)
-                } else if color_row(typed, SUM_SCORE) is .Some(r) { .Some(r) } else if money_row(s, typed, SUM_SCORE) is .Some(r) { .Some(r) } else if made_row(mut s, typed, SUM_SCORE) is .Some(r) { .Some(r) } else if fact_row(mut s, typed, SUM_SCORE, moment) is .Some(r) { .Some(r) } else if link_row(typed) is .Some(r) { .Some(r) } else { aside(typed, moment).map { move a => answer_row(a, SCATTERED, "Results") } }
+                } else if color_row(typed, SUM_SCORE) is .Some(r) { .Some(r) } else if money_row(s, typed, SUM_SCORE) is .Some(r) { .Some(r) } else if made_row(mut s, typed, SUM_SCORE) is .Some(r) { .Some(r) } else if fact_row(mut s, typed, SUM_SCORE, moment) is .Some(r) { .Some(r) } else if text_answer(typed) is .Some(a) { .Some(answer_row(a, SUM_SCORE, "Answer")) } else if link_row(typed) is .Some(r) { .Some(r) } else { aside(typed, moment).map { move a => answer_row(a, SCATTERED, "Results") } }
                 // Return must not open Settings while a plugin can still answer the conversion.
                 if row is .Some(prompt) && prompt.action is .OpenPage(.Search) && (s.plugin_query.pending || s.plugin_query.rows.len() > 0u64) { row = .None }
                 let choices: Vec<ResultItem> = if row is .None { money_choices(s, typed, SUM_SCORE) } else { [] }
+                if row is .None && choices.len() == 0u64 { choices = lone_money(s, typed, SCATTERED) }
                 let timers: Vec<ResultItem> = []
-                let timed = add_timers(mut timers, s, f, typed, SUM_SCORE) && row is .None
+                let timed = add_timers(mut timers, s, f, typed, SUM_SCORE, moment) && row is .None
                 drop_scattered(mut out, row is .Some(_) || choices.len() > 0u64 || timers.any(|t| t.score >= MEANT))
                 if here_row(s, "Results") is .Some(r) { out.push(r) }
+                add_jobs(mut out, s, f.q)
                 add_volume(mut out, typed)
-                let found = out.len() > 0u64 || timers.len() > 0u64 || choices.len() > 0u64 || row is .Some(_)
+                add_found_notes(mut out, s, f, false)
+                add_noted(mut out, s, typed, MEANT)
+                add_ports(mut out, typed, MEANT)
+                add_hosts(mut out, s, typed, MEANT)
+                add_awake(mut out, s, typed)
+                // What is only told by the way leaves room for the rest: Tokyo is a tower among the emoji too.
+                let told = if row is .Some(r) { r.score == SCATTERED && r.kind is .Calculator } else { false }
+                let found = out.len() > 0u64 || timers.any(|t| t.score >= MEANT) || choices.len() > 0u64 || (row is .Some(_) && !told) || s.meaning.wanted || s.meaning.found.len() > 0u64
                 if !found {
                     add_asked(mut out, s, typed)
                     if out.len() == 0u64 { if bare_name(typed) is .Some(name) {
@@ -678,14 +766,16 @@ pub fn rebuild(mut s: State) {
                         add_all(mut out, s, f, false)
                         if asks_change(typed) { for r in mut out { if r.kind is .System { r.score += MEANT } } }
                     } }
-                    if out.len() == 0u64 { add_emoji_offer(mut out, typed) }
+                    if out.len() == 0u64 { add_site(mut out, s, typed) }
+                    if out.len() == 0u64 { add_emoji_offer(mut out, typed, if told { SCATTERED - 1 } else { MEANT - 1 }) }
                 }
-                if !found && out.len() == 0u64 {
+                if !found && !told && timers.len() == 0u64 && out.len() == 0u64 {
                     f = search_for(s, typed)
                     f.guess = true
                     add_all(mut out, s, f, false)
                 }
                 for r in mut out { r.section = if f.guess { "Did you mean" } else { "Results" } }
+                add_found_notes(mut out, s, f, true)
                 if row is .Some(_) || timed {
                     // Whoever types 8x8 and has an app of that name means the app, and a word such as "password" can be a part
                     // of what is looked for.
@@ -693,12 +783,13 @@ pub fn rebuild(mut s: State) {
                     for o in mut out {
                         let title = plain(o.title)
                         let at = find_ci(f.q, title, 0u64)
-                        if eq_ci(title, f.q) || (at == .Some(0u64) && (o.kind is .App || !sure)) || (at is .Some(_) && o.kind is .App && !sure) { o.score += SUM_SCORE }
+                        if eq_ci(title, f.q) || (at == .Some(0u64) && (o.kind is .App || !sure)) || (o.kind is .App && !sure && starts_word(title, at)) { o.score += SUM_SCORE }
                     }
                 }
                 if row is .Some(r) { out.push(r.clone()) }
                 for t in timers { out.push(t.clone()) }
                 for c in choices { out.push(c.clone()) }
+                add_meanings(mut out, s, SUM_SCORE)
                 if choices.len() > 0u64 || (row is .Some(r) && r.kind is .Calculator) {
                     s.plugin_query.pending = false
                 } else {
@@ -707,10 +798,13 @@ pub fn rebuild(mut s: State) {
             }
         }
         .Clipboard => add_clipboard(mut out, s, f),
-        .Files | .Screenshots => add_files(mut out, s, f.q),
+        .Files | .Screenshots => if walk_rows(s) is .Some(rows) { out = rows } else { add_files(mut out, s, f.q) },
         .Windows => add_windows(mut out, s, f),
         .Bookmarks => add_bookmark_rows(mut out, s, f),
+        .Projects => add_project_rows(mut out, s, f),
         .Processes => add_processes(mut out, s, f),
+        .Notes => add_note_rows(mut out, s, f, typed),
+        .Examples => add_examples(mut out, s, f),
         .Snippets => {
             add_snippets(mut out, s, f)
             if !empty { for r in mut out { r.section = "Results" } }
@@ -726,7 +820,7 @@ pub fn rebuild(mut s: State) {
         .Menus => add_app_menus(mut out, s, f),
     }
     sort_results(mut out)
-    if s.mode is .All && !empty && !is_busy(s) {
+    if s.mode is .All && !empty && !is_busy(s) && !is_typing_line(s) && !walked {
         if !s.plugin_query.pending { add_fallbacks(mut out, s, typed) }
         // Last, because they come a moment later: nothing above them moves.
         add_files(mut out, s, f.q)

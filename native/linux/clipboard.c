@@ -17,13 +17,17 @@
 #define LINKS "text/uri-list"
 // What Nautilus, and the file managers after it, look for.
 #define FILES "x-special/gnome-copied-files"
+// The key to files for an app in a sandbox, under its name and the one that GTK first gave it. Made when it is asked for.
+#define KEY "application/vnd.portal.filetransfer"
+#define OLD_KEY "application/vnd.portal.files"
 // Password managers set it, so that nobody keeps what they copy.
 #define SECRET "x-kde-passwordManagerHint"
 
 // --- What is ours
 
 typedef struct { char *kind; uint8_t *bytes; size_t len; } Part;
-static Part parts[6];
+#define PARTS 8
+static Part parts[PARTS];
 static size_t part_count;
 static bool ours;
 
@@ -38,7 +42,7 @@ static void drop_parts(void) {
 }
 
 static void add_part(const char *kind, const void *bytes, size_t len) {
-    uint8_t *copy = part_count < 6 ? malloc(len + 1) : NULL;
+    uint8_t *copy = part_count < PARTS ? malloc(len + 1) : NULL;
     if (!copy) return;
     if (len) memcpy(copy, bytes, len);
     parts[part_count++] = (Part){ strdup(kind), copy, len };
@@ -50,9 +54,34 @@ static bool is_text(const char *kind) {
     return false;
 }
 
+static bool is_key(const char *kind) { return !strcmp(kind, KEY) || !strcmp(kind, OLD_KEY); }
+
 static const Part *part_for(const char *kind) {
     for (size_t i = 0; i < part_count; i++) if (!strcmp(parts[i].kind, kind) || (is_text(kind) && is_text(parts[i].kind))) return &parts[i];
     return NULL;
+}
+
+// The part that an app asked for. Each app gets a key of its own.
+static const Part *part_to_give(const char *kind) {
+    Part *p = (Part *)part_for(kind);
+    const Part *paths = p && is_key(kind) ? part_for(TEXT) : NULL;
+    if (!paths) return p;
+    char *names = bloodcast_text_of(paths->bytes, paths->len), *key = bloodcast_transfer(names);
+    free(names);
+    if (!key) return NULL;
+    free(p->bytes);
+    // With its zero, the way GTK sends it.
+    p->bytes = (uint8_t *)key, p->len = strlen(key) + 1;
+    return p;
+}
+
+static void drop_keys(void) {
+    size_t left = 0;
+    for (size_t i = 0; i < part_count; i++) {
+        if (is_key(parts[i].kind)) free(parts[i].kind), free(parts[i].bytes);
+        else parts[left++] = parts[i];
+    }
+    part_count = left;
 }
 
 // --- X11
@@ -103,7 +132,7 @@ static void x_answer(xcb_selection_request_event_t *r) {
         ok = true;
     } else {
         const Part *p = NULL;
-        for (size_t i = 0; i < part_count && !p; i++) if (bloodcast_x_atom(parts[i].kind) == r->target) p = &parts[i];
+        for (size_t i = 0; i < part_count && !p; i++) if (bloodcast_x_atom(parts[i].kind) == r->target) p = part_to_give(parts[i].kind);
         static const char *const words[] = { "UTF8_STRING", "text/plain", "STRING", "TEXT", TEXT };
         for (int i = 0; i < 5 && !p; i++) if (bloodcast_x_atom(words[i]) == r->target) p = part_for(TEXT);
         if (p && p->len <= piece()) {
@@ -446,7 +475,7 @@ static void send_part(void *data) {
 
 static void on_send(void *data, struct zwlr_data_control_source_v1 *from, const char *kind, int32_t fd) {
     (void)data;
-    const Part *p = from == source ? part_for(kind) : NULL;
+    const Part *p = from == source ? part_to_give(kind) : NULL;
     Sent *s = p ? malloc(sizeof *s) : NULL;
     if (s) *s = (Sent){ fd, malloc(p->len + 1), p->len };
     if (!s || !s->bytes) {
@@ -587,6 +616,40 @@ int64_t bloodcast_clipboard_text(int64_t stamp, uint8_t *out, size_t cap) {
     return text ? (int64_t)len : 0;
 }
 
+// Whether files are copied. A file manager may add a picture to them. An app may add a file to a picture, but then there is
+// no text, and the file is soon gone.
+static bool has_files(char *const *all, size_t n) {
+    if (ours) return part_for(LINKS);
+    if (any_of(all, n, FILES)) return true;
+    bool text = false;
+    for (int i = 0; i < TEXTS; i++) text = text || any_of(all, n, text_kinds[i]);
+    return any_of(all, n, LINKS) && (text || !any_of(all, n, PNG));
+}
+
+// The same for copied files: the path of each on a line. 0 when there are none, or something else than files with them.
+int64_t bloodcast_clipboard_files(int64_t stamp, uint8_t *out, size_t cap) {
+    if (!open_any()) return 0;
+    char **all = NULL;
+    size_t n = ours ? 0 : kinds(&all), len = 0;
+    char *links = has_files(all, n) ? (char *)read_kind(LINKS, cap * 3, &len, NULL) : NULL;
+    free_kinds(all, n);
+    Text paths = {};
+    bool only = true;
+    for (size_t at = 0, end; links && at < len; at = end + 1) {
+        for (end = at; end < len && links[end] && links[end] != '\r' && links[end] != '\n';) end++;
+        if (end == at || links[at] == '#') continue;
+        char *path = bloodcast_path_of(links + at, end - at);
+        only = only && path && !strchr(path, '\n');
+        if (only) bloodcast_add(&paths, paths.len ? "\n" : ""), bloodcast_add(&paths, path);
+        free(path);
+    }
+    free(links);
+    int64_t size = bloodcast_clipboard_stamp() != stamp ? -1 : only && paths.len <= cap ? (int64_t)paths.len : 0;
+    if (size > 0) memcpy(out, paths.data, paths.len);
+    free(paths.data);
+    return size;
+}
+
 // Copies the text that is selected, which programs on Linux offer by itself, without a copy. Returns its byte count, 0
 // when there is none, or -2 when it is longer than `cap`.
 int64_t bloodcast_selected_text(uint8_t *out, size_t cap) {
@@ -660,8 +723,7 @@ int64_t bloodcast_clipboard_picture(int64_t stamp, uint64_t most, uint8_t *out, 
     if (!open_any()) return 0;
     char **all = NULL;
     size_t n = ours ? 0 : kinds(&all), len = 0;
-    // A copied file is no picture, though its file manager may add one.
-    uint8_t *png = any_of(all, n, LINKS) || any_of(all, n, FILES) || !(ours || any_of(all, n, PNG)) ? NULL : read_kind(PNG, most, &len, NULL);
+    uint8_t *png = has_files(all, n) || !(ours || any_of(all, n, PNG)) ? NULL : read_kind(PNG, most, &len, NULL);
     free_kinds(all, n);
     if (bloodcast_clipboard_stamp() != stamp) {
         free(png);
@@ -705,26 +767,38 @@ void bloodcast_pictures_keep(const uint8_t *keep, size_t len) {
     free(names);
 }
 
-// Puts a file on the clipboard, and for an image also what is in it, so that it can be pasted as either.
+// Puts files on the clipboard, with the path of each on a line, and for a single image also what is in it, so that it can
+// be pasted as either. Returns 0, with nothing changed, when one is gone.
 uint64_t bloodcast_file_copy(const uint8_t *path, size_t len) {
     char *name = bloodcast_text_of(path, len);
-    if (access(name, F_OK)) {
-        free(name);
+    Text links = {}, files = {};
+    bool there = *name;
+    bloodcast_add(&files, "copy");
+    for (char *at = name, *end; there && *at; at = *end ? end + 1 : end) {
+        end = strchrnul(at, '\n');
+        char *one = strndup(at, (size_t)(end - at)), *uri = bloodcast_uri_of(one);
+        there = access(one, F_OK) == 0;
+        bloodcast_add(&links, uri), bloodcast_add(&links, "\r\n");
+        bloodcast_add(&files, "\n"), bloodcast_add(&files, uri);
+        free(one), free(uri);
+    }
+    if (!there) {
+        free(name), free(links.data), free(files.data);
         return 0;
     }
-    char *uri = bloodcast_uri_of(name), *links = bloodcast_format("%s\r\n", uri), *files = bloodcast_format("copy\n%s", uri);
     drop_parts();
-    add_part(LINKS, links, strlen(links));
-    add_part(FILES, files, strlen(files));
+    add_part(LINKS, links.data, links.len);
+    add_part(FILES, files.data, files.len);
     add_part(TEXT, name, strlen(name));
-    if (!strcmp(bloodcast_kind_of(name), PNG)) {
+    if (bloodcast_can_transfer()) add_part(KEY, "", 0), add_part(OLD_KEY, "", 0);
+    if (!strchr(name, '\n') && !strcmp(bloodcast_kind_of(name), PNG)) {
         size_t size;
         struct stat st;
         char *png = stat(name, &st) == 0 && st.st_size <= 64000000 ? bloodcast_read_file(name, &size) : NULL;
         if (png) add_part(PNG, png, size);
         free(png);
     }
-    free(name), free(uri), free(links), free(files);
+    free(name), free(links.data), free(files.data);
     return own();
 }
 
@@ -797,7 +871,7 @@ void bloodcast_clipboard_unpack(const uint8_t *bytes, size_t len) {
     changes = llabs(changes);
     at += 16;
     drop_parts();
-    for (uint64_t i = 0; i < count && i < 6; i++) {
+    for (uint64_t i = 0; i < count && i < PARTS; i++) {
         const uint8_t *kind = cut(&at, end, &kind_len), *part = kind ? cut(&at, end, &part_len) : NULL;
         if (!part) return;
         char *name = bloodcast_text_of(kind, kind_len);
@@ -830,6 +904,8 @@ void bloodcast_clipboard_leave(void) {
     bool there = manager_is && manager_is->owner;
     free(manager_is);
     if (!there) return;
+    // A key that is kept for later opens nothing.
+    drop_keys();
     xcb_atom_t got, property = bloodcast_x_atom("BLOODCAST_SAVE");
     xcb_convert_selection(bloodcast_x(), bloodcast_x_helper(), bloodcast_x_atom("CLIPBOARD_MANAGER"), bloodcast_x_atom("SAVE_TARGETS"), property, bloodcast_x_time());
     xcb_flush(bloodcast_x());

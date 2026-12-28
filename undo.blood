@@ -418,14 +418,16 @@ pub fn look_back(mut p: Importing) needs { std.sys.Fs, std.sys.Env } {
 
 // Importing
 
-/// Where a new file is written before it gets its name. No snippet's name starts with a dot.
+/// Where a new file is written before it gets its name. Neither a snippet's name nor a script's starts with a dot.
 priv const HALF_FILE: str = ".import-half"
 
 /// Make a file that must not be there yet, for the user alone to read. It gets its name once it is whole, so
 /// that a full disk or a crash never leaves half a snippet that nobody can tell from one the user changed.
 fn make_file(name: str, text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    let half = own_path(if name.starts_with("snippets/") { "snippets/$HALF_FILE" } else { HALF_FILE })
-    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(half), .Truncate, 384u32)
+    let script = name.starts_with("scripts/")
+    let half = own_path(if name.starts_with("snippets/") { "snippets/$HALF_FILE" } else if name.starts_with("notes/") { "notes/$HALF_FILE" } else if script { "scripts/$HALF_FILE" } else { HALF_FILE })
+    // A script may be run.
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(half), .Truncate, if script { 448u32 } else { 384u32 })
     let whole = match move opened {
         .Err(_) => false
         .Ok(fd) => {

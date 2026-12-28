@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
+#include FT_COLOR_H
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
 #include FT_OUTLINE_H
@@ -262,7 +263,8 @@ static int32_t font_at(int32_t file, uint32_t px_4, float pt) {
         return -1;
     }
     f->hb = p_hb_ft_font_create_referenced(f->ft);
-    p_hb_ft_font_set_load_flags(f->hb, load_flags(f));
+    // To shape a line, a bitmap's size is enough.
+    p_hb_ft_font_set_load_flags(f->hb, load_flags(f) | (FT_HAS_FIXED_SIZES(f->ft) ? FT_LOAD_BITMAP_METRICS_ONLY : 0));
     const FT_Size_Metrics *m = &f->ft->size->metrics;
     f->ascent = m->ascender / 64.0f;
     f->descent = -m->descender / 64.0f;
@@ -353,13 +355,13 @@ static bool has_letter(int32_t file, uint32_t u) {
     return font >= 0 && p_FT_Get_Char_Index(g_fonts[font].ft, u);
 }
 
-// The font with colour pictures, or -1.
+// The font with the pictures, or -1. One without colours counts when it is made for them, as many others have a few faces.
 static int32_t picture_file(void) {
     static int32_t file = -2;
     if (file == -2) {
         file = find_file(FC_FAMILY, "emoji", FC_WEIGHT_REGULAR, false, 0x1F600);
         int32_t font = file < 0 ? -1 : font_at(file, 64, 16.0f);
-        if (font < 0 || !FT_HAS_COLOR(g_fonts[font].ft)) file = -1;
+        if (font < 0 || (!FT_HAS_COLOR(g_fonts[font].ft) && !strcasestr(g_files[file].path, "emoji"))) file = -1;
     }
     return file;
 }
@@ -589,6 +591,75 @@ static bool shrink(const FT_Bitmap *b, float zoom, Raster *out) {
     return true;
 }
 
+// The newest colour fonts, such as Fedora's, describe each picture as layers with gradients. FreeType only tells what they
+// are, and cairo draws them since 1.18.
+typedef struct { unsigned long gid; double x, y; } CairoGlyph;
+
+static struct {
+    void *(*surface)(uint8_t *, int, int, int, int), *(*create)(void *), *(*face)(FcPattern *);
+    void (*set_face)(void *, void *), (*set_size)(void *, double), (*show)(void *, const CairoGlyph *, int), (*finish)(void *), (*drop)(void *);
+    void (*drop_face)(void *), (*forget)(void);
+    int (*status)(void *), (*version)(void);
+    typeof(&FT_Get_Color_Glyph_Paint) layers;
+    void *font; // the font with the pictures
+} g_cairo;
+
+static bool open_cairo(void) {
+    static int ok = -1;
+    if (ok >= 0) return ok;
+    ok = 0;
+    void *ft = dlopen("libfreetype.so.6", RTLD_NOW | RTLD_LOCAL), *lib = dlopen("libcairo.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!ft || !lib) return false;
+#define FROM_CAIRO(member, name) if (!(g_cairo.member = (typeof(g_cairo.member))dlsym(lib, name))) return false;
+    FROM_CAIRO(version, "cairo_version") FROM_CAIRO(surface, "cairo_image_surface_create_for_data") FROM_CAIRO(create, "cairo_create")
+    FROM_CAIRO(face, "cairo_ft_font_face_create_for_pattern") FROM_CAIRO(set_face, "cairo_set_font_face") FROM_CAIRO(set_size, "cairo_set_font_size")
+    FROM_CAIRO(drop_face, "cairo_font_face_destroy") FROM_CAIRO(forget, "cairo_debug_reset_static_data")
+    FROM_CAIRO(show, "cairo_show_glyphs") FROM_CAIRO(finish, "cairo_destroy") FROM_CAIRO(drop, "cairo_surface_destroy") FROM_CAIRO(status, "cairo_status")
+    g_cairo.layers = (typeof(g_cairo.layers))dlsym(ft, "FT_Get_Color_Glyph_Paint");
+    return ok = g_cairo.layers && g_cairo.version() >= 11800;
+}
+
+static void *cairo_font(void) {
+    static int drawn;
+    // Cairo keeps all it ever drew, some 60 KB each. Nothing else here uses it, so it can be told to forget.
+    if (drawn++ % 32 == 0) {
+        const FontFile *file = &g_files[picture_file()];
+        if (g_cairo.font) g_cairo.drop_face(g_cairo.font), g_cairo.forget();
+        FcPattern *p = p_FcPatternCreate();
+        p_FcPatternAddString(p, FC_FILE, (const FcChar8 *)file->path);
+        p_FcPatternAddInteger(p, FC_INDEX, file->index);
+        g_cairo.font = g_cairo.face(p);
+        p_FcPatternDestroy(p);
+    }
+    return g_cairo.font;
+}
+
+static bool is_layered(const Font *f, uint32_t gid) {
+    if (!FT_HAS_COLOR(f->ft) || FT_HAS_FIXED_SIZES(f->ft) || (int32_t)f->file != picture_file() || !open_cairo()) return false;
+    FT_OpaquePaint paint = {0};
+    return g_cairo.layers(f->ft, gid, FT_COLOR_NO_ROOT_TRANSFORM, &paint);
+}
+
+// Draws such a picture `px` pixels large with its origin at `x`, `y`, into `w` x `h` pixels of g_room, as BGRA. At twice
+// the size first: where the edges of two layers meet, the lower one would shine through.
+static bool draw_layers(uint32_t gid, float px, float x, float y, uint32_t w, uint32_t h) {
+    if (!w || !h || w > 1000 || h > 1000 || !make_room((size_t)w * h * 16)) return false;
+    memset(g_room, 0, (size_t)w * h * 16);
+    void *font = cairo_font(), *surface = g_cairo.surface(g_room, 0, (int)w * 2, (int)h * 2, (int)w * 8), *c = g_cairo.create(surface);
+    g_cairo.set_face(c, font);
+    g_cairo.set_size(c, px * 2.0f);
+    g_cairo.show(c, &(CairoGlyph){gid, x * 2.0f, y * 2.0f}, 1);
+    bool ok = g_cairo.status(c) == 0;
+    g_cairo.finish(c);
+    g_cairo.drop(surface);
+    size_t row = (size_t)w * 8;
+    for (uint32_t v = 0; v < h; v++) for (uint32_t u = 0; u < w * 4; u++) {
+        const uint8_t *from = g_room + v * 2 * row + (u & ~3u) * 2 + (u & 3u);
+        g_room[(size_t)v * w * 4 + u] = (uint8_t)((from[0] + from[4] + from[row] + from[row + 4] + 2) / 4);
+    }
+    return ok;
+}
+
 // How much wider and higher heavy strokes are, in 64ths of a pixel.
 #define WIDER  34
 #define HIGHER 14
@@ -596,6 +667,16 @@ static bool shrink(const FT_Bitmap *b, float zoom, Raster *out) {
 bool bloodcast_text_raster(uint16_t font, uint32_t gid, uint32_t quarter, bool heavy, Raster *out) {
     Font *f = &g_fonts[font];
     *out = (Raster){0};
+    if (is_layered(f, gid)) {
+        // They may reach a little beyond their line.
+        float px = f->px_4 / 4.0f, edge = ceilf(px / 16.0f) + 1.0f, up = ceilf(f->ascent) + edge;
+        float wide = fmaxf(1.0f, (float)f->ft->max_advance_width / (float)f->ft->units_per_EM);
+        uint32_t w = (uint32_t)(ceilf(px * wide) + edge * 2.0f), h = (uint32_t)(up + ceilf(f->descent) + edge);
+        if (!draw_layers(gid, px, edge + quarter / 4.0f, up, w, h)) return true;
+        for (uint8_t *at = g_room, *end = at + (size_t)w * h * 4; at < end; at += 4) { uint8_t blue = at[0]; at[0] = at[2], at[2] = blue; }
+        *out = (Raster){.w = w, .h = h, .left = -(int32_t)edge, .top = (int32_t)up, .color = true, .pixels = g_room};
+        return true;
+    }
     FT_Vector by = {(FT_Pos)(quarter * 16), 0};
     p_FT_Set_Transform(f->ft, NULL, &by);
     FT_Error bad = p_FT_Load_Glyph(f->ft, gid, load_flags(f));
@@ -629,6 +710,12 @@ bool bloodcast_text_has(const uint8_t *text, uint32_t len) {
     return true;
 }
 
+// One pixel whose colours are not multiplied by its alpha, from one whose colours are, and stand in this order.
+static void straight(const uint8_t *from, const int order[3], uint8_t *to) {
+    to[3] = from[3];
+    for (int c = 0; c < 3; c++) to[c] = !from[3] ? 0 : from[order[c]] >= from[3] ? 255 : (uint8_t)((from[order[c]] * 255 + from[3] / 2) / from[3]);
+}
+
 bool bloodcast_text_emoji(const uint8_t *text, uint32_t len, uint32_t px, uint8_t *out) {
     if (!text || !len || (out && (px < 1 || px > 1000)) || !open_libraries() || picture_file() < 0) return false;
     int32_t font = font_at(picture_file(), 64, 16.0f);
@@ -642,29 +729,37 @@ bool bloodcast_text_emoji(const uint8_t *text, uint32_t len, uint32_t px, uint8_
     }
     if (!g) return false;
     Font *f = &g_fonts[font];
-    if (!out && FT_HAS_FIXED_SIZES(f->ft)) return true;
+    bool layered = is_layered(f, g->gid);
+    if (!out && (layered || FT_HAS_FIXED_SIZES(f->ft) || !FT_HAS_COLOR(f->ft))) return true;
+    if (layered) {
+        // The picture with the room around it that the font gives it, as in the fonts whose pictures are bitmaps.
+        float em = f->px_4 / 4.0f, wide = g->adv / em, up = f->ascent / em, down = f->descent / em, size = (float)px / fmaxf(wide, up + down);
+        if (!draw_layers(g->gid, size, ((float)px - wide * size) / 2.0f, ((float)px + (up - down) * size) / 2.0f, px, px)) return false;
+        for (size_t i = 0; i < (size_t)px * px; i++) straight(g_room + i * 4, (const int[]){2, 1, 0}, out + i * 4);
+        return true;
+    }
     if (p_FT_Load_Glyph(f->ft, g->gid, FT_LOAD_COLOR) != 0) return false;
     FT_GlyphSlot slot = f->ft->glyph;
     if (slot->format != FT_GLYPH_FORMAT_BITMAP && FT_IS_SCALABLE(f->ft)) {
-        // Layers of flat colours: drawn at the size asked for. Newer outlines with gradients draw nothing.
+        // Layers of flat colours, or none at all: drawn at the size asked for.
         if (p_FT_Set_Char_Size(f->ft, 0, (FT_F26Dot6)((out ? px : 16) * 64 * 4 / 5), 72, 72) != 0) return false;
         bool drawn = p_FT_Load_Glyph(f->ft, g->gid, FT_LOAD_COLOR) == 0 && p_FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL) == 0;
         p_FT_Set_Char_Size(f->ft, 0, (FT_F26Dot6)(f->px_4 * 16), 72, 72);
         if (!drawn) return false;
     }
     const FT_Bitmap *b = &slot->bitmap;
-    if (b->pixel_mode != FT_PIXEL_MODE_BGRA || !b->width || !b->rows || !b->buffer || b->pitch < 0) return false;
+    bool plain = b->pixel_mode == FT_PIXEL_MODE_GRAY && !FT_HAS_COLOR(f->ft);
+    if ((!plain && b->pixel_mode != FT_PIXEL_MODE_BGRA) || !b->width || !b->rows || !b->buffer || b->pitch < 0) return false;
     if (!out) return true;
-    Raster r = {0};
+    Raster r = {.w = b->width, .h = b->rows};
     uint32_t most = b->width > b->rows ? b->width : b->rows;
-    if (!shrink(b, fminf((float)px / (float)most, 1.0f), &r)) return false;
+    if (!plain && !shrink(b, fminf((float)px / (float)most, 1.0f), &r)) return false;
     memset(out, 0, (size_t)px * px * 4);
     uint32_t w = r.w < px ? r.w : px, h = r.h < px ? r.h : px, x0 = (px - w) / 2, y0 = (px - h) / 2;
     for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {
-        const uint8_t *from = r.pixels + ((size_t)y * r.w + x) * 4;
         uint8_t *to = out + ((size_t)(y0 + y) * px + x0 + x) * 4;
-        to[3] = from[3];
-        for (int c = 0; c < 3 && from[3]; c++) to[c] = (uint8_t)(from[c] >= from[3] ? 255 : (from[c] * 255 + from[3] / 2) / from[3]);
+        if (plain) memset(to, 230, 3), to[3] = b->buffer[(ptrdiff_t)y * b->pitch + x]; // the palette's own ink
+        else straight(r.pixels + ((size_t)y * r.w + x) * 4, (const int[]){0, 1, 2}, to);
     }
     return true;
 }

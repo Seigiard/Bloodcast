@@ -2,7 +2,7 @@
 /// single lines of it, so comments and order survive.
 namespace bloodcast
 
-priv const SETTINGS: str = "# Bloodcast settings. Change them in the settings window (Cmd+,), or here and then press Cmd+R.\n#\n# The shortcut that shows and hides Bloodcast: one or more of cmd, option, ctrl and shift, then a\n# letter, a digit, space, or f1 to f12, joined by +\nhotkey = option+space\n#\n# Clipboard history, and how many hours to keep a copy. 0 keeps it until Bloodcast quits.\nclipboard = on\nclipboard_hours = 0\n#\n# Keep copied images too, and the apps whose copies are never kept, separated by commas.\nclipboard_images = on\nclipboard_skip = Passwords, Keychain Access\n#\n# What the search looks through, besides apps.\ncommands = on\nsnippets = on\nsystem_settings = on\nsystem_actions = on\nfiles = on\n#\n# Where files are looked for: home, documents (Desktop, Documents and Downloads) or mac.\nfiles_in = home\n#\n# Read the text in screenshots on this Mac, so that they can be found by what they say.\nscreenshot_text = on\n#\n# Where Search the web goes: google, duckduckgo, bing, ecosia or kagi.\nweb = google\n#\n# Paste a chosen copy or snippet into the app you came from, instead of only copying it.\npaste = on\n#\n# The icon in the menu bar.\nmenu_bar = on\n#\n# The skin tone of emoji, from 1 for light to 5 for dark. 0 leaves them yellow.\nskin_tone = 0\n#\n# Ask GitHub every four hours whether a newer version is out.\nupdates = on\n#\n# Convert currencies in the calculator. This gets exchange rates from Frankfurter once a day.\n# Turning it off deletes them.\ncurrency = off\n"
+priv const SETTINGS: str = "# Bloodcast settings. Change them in the settings window (Cmd+,), or here and then press Cmd+R.\n#\n# The shortcut that shows and hides Bloodcast: one or more of cmd, option, ctrl and shift, then a\n# letter, a digit, space, or f1 to f12, joined by +\nhotkey = option+space\n#\n# Clipboard history, and how many hours to keep a copy. 0 keeps it until Bloodcast quits.\nclipboard = on\nclipboard_hours = 0\n#\n# Keep copied images too, and the apps whose copies are never kept, separated by commas.\nclipboard_images = on\nclipboard_skip = Passwords, Keychain Access\n#\n# What the search looks through, besides apps.\ncommands = on\nsnippets = on\nnotes = on\nsystem_settings = on\nsystem_actions = on\nfiles = on\n#\n# Where files are looked for: home, documents (Desktop, Documents and Downloads) or mac.\nfiles_in = home\n#\n# Read the text in screenshots on this Mac, so that they can be found by what they say.\nscreenshot_text = on\n#\n# Where Search the web goes: google, duckduckgo, bing, ecosia or kagi.\nweb = google\n#\n# Paste a chosen copy or snippet into the app you came from, instead of only copying it.\npaste = on\n#\n# The icon in the menu bar.\nmenu_bar = on\n#\n# The skin tone of emoji, from 1 for light to 5 for dark. 0 leaves them yellow.\nskin_tone = 0\n#\n# Ask GitHub every four hours whether a newer version is out.\nupdates = on\n#\n# Convert currencies in the calculator. This gets exchange rates from Frankfurter once a day.\n# Turning it off deletes them.\ncurrency = off\n"
 
 pub const DEFAULT_HOTKEY: str = "option+space"
 
@@ -28,7 +28,10 @@ pub struct Prefs {
     pub clip_hours: i64 = 0
     pub commands: bool = true
     pub snippets: bool = true
+    pub notes: bool = true
     pub panes: bool = true
+    /// Those of Apple's Shortcuts app.
+    pub shortcuts: bool = true
     pub system: bool = true
     pub paste: bool = true
     pub menu_bar: bool = true
@@ -90,7 +93,9 @@ pub enum Switch {
     Clipboard
     Commands
     Snippets
+    Notes
     Panes
+    Shortcuts
     System
     Paste
     MenuBar
@@ -107,7 +112,9 @@ pub fn Switch.name(w: Switch) -> str {
         .Clipboard => "clipboard"
         .Commands => "commands"
         .Snippets => "snippets"
+        .Notes => "notes"
         .Panes => "system_settings"
+        .Shortcuts => "apple_shortcuts"
         .System => "system_actions"
         .Paste => "paste"
         .MenuBar => "menu_bar"
@@ -124,7 +131,9 @@ pub fn Prefs.is_on(p: Prefs, w: Switch) -> bool {
         .Clipboard => p.clipboard
         .Commands => p.commands
         .Snippets => p.snippets
+        .Notes => p.notes
         .Panes => p.panes
+        .Shortcuts => p.shortcuts
         .System => p.system
         .Paste => p.paste
         .MenuBar => p.menu_bar
@@ -141,7 +150,9 @@ pub fn Prefs.set(mut p: Prefs, w: Switch, on: bool) {
         .Clipboard => p.clipboard = on,
         .Commands => p.commands = on,
         .Snippets => p.snippets = on,
+        .Notes => p.notes = on,
         .Panes => p.panes = on,
+        .Shortcuts => p.shortcuts = on,
         .System => p.system = on,
         .Paste => p.paste = on,
         .MenuBar => p.menu_bar = on,
@@ -359,7 +370,7 @@ pub fn parse_prefs(text: str, mut problems: Vec<str>) -> Prefs {
     } else if hotkey.len() > 0u64 {
         problems.push("settings.txt: hotkey should be like option+space, which is used for now")
     }
-    let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Panes, .System, .Paste, .MenuBar, .Updates, .Currency, .Images, .Files, .ReadScreenshots]
+    let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Notes, .Panes, .Shortcuts, .System, .Paste, .MenuBar, .Updates, .Currency, .Images, .Files, .ReadScreenshots]
     for w in all {
         let v = setting(text, w.name())
         if v.len() == 0u64 { continue }

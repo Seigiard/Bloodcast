@@ -3,6 +3,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 #import <IOKit/hidsystem/ev_keymap.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <libproc.h>
 #include <mach/mach_time.h>
@@ -134,8 +135,26 @@ int64_t bloodcast_picked_color(void) {
     return rgb;
 }
 
+// The ports where process `pid` waits for others, with commas in between, or nil.
+static NSString *ports_of(pid_t pid) {
+    int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (size <= 0) return nil;
+    NSMutableData *fds = [NSMutableData dataWithLength:(NSUInteger)size];
+    size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.mutableBytes, size);
+    NSMutableArray<NSString *> *ports = [NSMutableArray array];
+    const struct proc_fdinfo *all = fds.bytes;
+    for (int i = 0; i < size / (int)sizeof *all; i++) {
+        struct socket_fdinfo at;
+        if (all[i].proc_fdtype != PROX_FDTYPE_SOCKET || proc_pidfdinfo(pid, all[i].proc_fd, PROC_PIDFDSOCKETINFO, &at, sizeof at) != sizeof at) continue;
+        if (at.psi.soi_kind != SOCKINFO_TCP || at.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_LISTEN) continue;
+        [ports addObject:@(ntohs((uint16_t)at.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport)).stringValue];
+    }
+    return ports.count ? [ports componentsJoinedByString:@","] : nil;
+}
+
 // Writes the user's own processes, one per line: its number, its parent's, nanoseconds on a processor, bytes of memory
-// as Activity Monitor counts them, and the file it runs. Bloodcast itself is left out.
+// as Activity Monitor counts them, the file it runs, and the ports where it waits for others, if any. Bloodcast itself is
+// left out.
 uint64_t bloodcast_processes(uint8_t *out, size_t cap) {
     @autoreleasepool {
         mach_timebase_info_data_t base;
@@ -153,7 +172,10 @@ uint64_t bloodcast_processes(uint8_t *out, size_t cap) {
             if (pid <= 1 || pid == getpid() || proc_pidpath(pid, path, sizeof path) <= 0 || strpbrk(path, "\t\n")) continue;
             if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info || proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&used)) continue;
             NSString *file = @(path);
-            if (file) [all appendFormat:@"%d\t%u\t%llu\t%llu\t%@\n", pid, info.pbsi_ppid, (used.ri_user_time + used.ri_system_time) * base.numer / base.denom, used.ri_phys_footprint, file];
+            if (!file) continue;
+            [all appendFormat:@"%d\t%u\t%llu\t%llu\t%@", pid, info.pbsi_ppid, (used.ri_user_time + used.ri_system_time) * base.numer / base.denom, used.ri_phys_footprint, file];
+            NSString *ports = ports_of(pid);
+            [all appendString:ports ? [NSString stringWithFormat:@"\t%@\n", ports] : @"\n"];
         }
         return bloodcast_put_text(all, out, cap);
     }

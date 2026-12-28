@@ -1,0 +1,144 @@
+namespace bloodcast
+
+priv const MORNING: str = "0D2F1B62-6A8C-4F0E-9B53-3A1C5E7D9F10"
+priv const RESIZE: str = "7E1A4C35-52B9-4D6F-8E21-C4B7A9D30F58"
+priv const LIST: str = "Good Morning ($MORNING)\nResize Images (small) ($RESIZE)\n"
+
+/// A Mac with two shortcuts, a few apps and nothing typed.
+priv fn shortcut_desk() -> State {
+    let s = State { os: .Mac, home: "/Users/me", now: 1700000000 }
+    s.prefs.files = false
+    s.apps = [AppEntry { name: "Good Notes", path: "/Applications/Good Notes.app" }, AppEntry { name: "Shortcuts", path: SHORTCUTS_APP }]
+    s.shortcuts_at = 1699999999
+    take_shortcuts(mut s, LIST, false)
+    s
+}
+
+priv fn row_named(s: State, title: str) -> Option<ResultItem> { s.results.get_cloned(s.results.find_index(|r| r.title == title)?) }
+
+test "what macOS prints becomes a list of shortcuts" {
+    assert read_shortcuts(LIST) == [AppleShortcut { name: "Good Morning", id: MORNING }, AppleShortcut { name: "Resize Images (small)", id: RESIZE }]
+    // Without an identifier, or with something that only looks like one, the name has to do.
+    for line in ["Good Morning", "Call (home)", "Ünïcödé ☀️", "x (0D2F1B62-6A8C-4F0E-9B53-3A1C5E7D9F1G)", "x (0D2F1B62x6A8C-4F0E-9B53-3A1C5E7D9F10)", "(0D2F1B62-6A8C-4F0E-9B53-3A1C5E7D9F10)", "é0D2F1B62-6A8C-4F0E-9B53-3A1C5E7D9F10)"] {
+        assert read_shortcuts("$line\r\n\n") == [AppleShortcut { name: line.clone(), id: line.clone() }]
+    }
+    assert read_shortcuts("☀️ (${MORNING.lower()})")[0].name == "☀️"
+    assert read_shortcuts("One ($MORNING)\nTwo ($MORNING)").len() == 1u64 && read_shortcuts(" \n\n").len() == 0u64
+    assert shortcuts_text(read_shortcuts("$LIST\nBare")) == "$LIST${"Bare"}"
+}
+
+test "a shortcut is found by its name and runs by its identifier" {
+    let s = shortcut_desk()
+    assert row_named(s, "Good Morning") is .Some(r) && r.section == "Shortcuts"
+    update(mut s, .SetQuery("good m"))
+    assert s.results[0].title == "Good Morning" && s.results[0].note == "Shortcut" && s.results[0].kind is .Command
+    assert primary_label(s, s.results[0]) == "Run" && second_label(s, s.results[0]) == "Open in Shortcuts" && kind_name(s.results[0]) == "Shortcut"
+    assert row_art(s.results[0]).kind is .File && row_art(s.results[0]).name == SHORTCUTS_APP
+    update(mut s, .ActivateSelected)
+    let .RunShell(sh) = s.action.clone() else { return assert false }
+    assert sh.command == "/usr/bin/shortcuts run '$MORNING'" && sh.name == "Good Morning" && sh.users && runs_shortcut(sh)
+    // What is used comes back at the top, and under its identifier it does so with another name too.
+    update(mut s, .SetQuery(""))
+    assert row_named(s, "Good Morning") is .Some(r) && r.section == "Suggestions"
+    take_shortcuts(mut s, "Hello Day ($MORNING)", false)
+    assert row_named(s, "Good Morning") is .None && row_named(s, "Hello Day") is .Some(_)
+}
+
+test "the word brings all of them, and two letters of it do not" {
+    let s = shortcut_desk()
+    for q in ["shortcut", "shortcuts", "short"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0].title == "Shortcuts" && row_named(s, "Good Morning") is .Some(_) && row_named(s, "Resize Images (small)") is .Some(_)
+    }
+    update(mut s, .SetQuery("sho"))
+    assert row_named(s, "Good Morning") is .None
+    for q in ["run good morning", "good morning shortcut", "resize images"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0].note == "Shortcut"
+    }
+    s.prefs.shortcuts = false
+    update(mut s, .SetQuery("good morning"))
+    assert row_named(s, "Good Morning") is .None
+}
+
+test "a shortcut can be changed, and what it hands back shown or copied" {
+    let s = shortcut_desk()
+    update(mut s, .SetQuery("resize"))
+    open_actions(mut s, .None)
+    assert [m.label.clone() for m in s.menu.items] == ["Run", "Open in Shortcuts", "Run and Show Output", "Run and Copy Output", "Add to Favorites", "Hide from Search"]
+    assert s.menu.items[1].act == MenuAct.Run(.Open("shortcuts://open-shortcut?name=Resize%20Images%20%28small%29"))
+    let .Run(shows) = s.menu.items[2].act.clone() else { return assert false }
+    let .RunShell(sh) = shows else { return assert false }
+    // The tool says nothing unless another program listens, and `cat` never fails.
+    assert sh.printed is .Shown && sh.command == "set -o pipefail; /usr/bin/shortcuts run '$RESIZE' | /bin/cat" && runs_shortcut(sh)
+    update(mut s, .CloseMenu)
+    update(mut s, .SecondAction)
+    assert s.action is .Open(link) && link.starts_with("shortcuts://open-shortcut")
+    // A command of the user's that runs one is a command.
+    assert !runs_shortcut(Shell { name: "x", command: "/usr/bin/shortcuts run x", users: true, typed: true }) && !runs_shortcut(Shell { name: "x", command: "ls", users: true })
+}
+
+test "a shortcut that fails or is cancelled says where to look" {
+    let s = shortcut_desk()
+    started(mut s, 7, "Good Morning", .Shortcut)
+    update(mut s, .CommandFailed { run: 7, code: 1, visible: true })
+    assert s.status == "“Good Morning” did not finish. Open it in Shortcuts to see why" && s.status_bad
+}
+
+test "macOS is asked now and then, and after a visit to the app" {
+    let s = State { os: .Mac, now: 1700000000 }
+    assert wants_shortcuts(s, 1700000000)
+    s.listing = 3
+    assert !wants_shortcuts(s, 1700000000) && !may_rest(s)
+    s.shortcuts_at = 1700000000
+    take_shortcuts(mut s, LIST, false)
+    assert s.listing == 0u64 && s.shortcuts.len() == 2u64 && s.dirty
+    assert !wants_shortcuts(s, 1700000500) && wants_shortcuts(s, 1700000600) && wants_shortcuts(s, 1600000000)
+    // The same again changes nothing, and neither does a failure.
+    s.dirty = false
+    take_shortcuts(mut s, LIST, false)
+    take_shortcuts(mut s, "error", true)
+    assert !s.dirty && s.shortcuts.len() == 2u64
+    s.apps = [AppEntry { name: "Kurzbefehle", path: SHORTCUTS_APP }, AppEntry { name: "Notes", path: "/Applications/Notes.app" }]
+    s.front_app = "Notes"
+    assert !came_from_shortcuts(s)
+    s.front_app = "Kurzbefehle"
+    assert came_from_shortcuts(s)
+    distrust_shortcuts(mut s)
+    assert wants_shortcuts(s, 1700000001)
+    assert !wants_shortcuts(State { os: .Linux }, 1700000000) && !wants_shortcuts(State { os: .Mac, sandbox: true }, 1700000000)
+}
+
+test "a keyboard shortcut runs one before macOS has told what there is" {
+    let s = shortcut_desk()
+    let key = "$SHORTCUT_KEY$MORNING"
+    assert find_target(s, key) is .Some(r) && r.title == "Good Morning"
+    s.shortcuts.clear()
+    assert find_target(s, key) is .None
+    s.shortcuts_at = 0
+    assert find_target(s, key) is .Some(r) && r.action is .RunShell(sh) && sh.command.contains(MORNING)
+    assert find_target(s, "app:/Applications/Gone.app") is .None
+    s.os = .Linux
+    assert find_target(s, key) is .None
+}
+
+test "the shortcuts are there after a rest" {
+    let s = shortcut_desk()
+    s.shortcuts_at = 1699999990
+    s.lines = ["git status"]
+    let next = State { os: .Mac }
+    assert unpack(mut next, pack(s)) && next.shortcuts == s.shortcuts && next.shortcuts_at == 1699999990 && next.lines == s.lines
+    // From the version before, which knew none.
+    let old = State { os: .Mac }
+    assert unpack(mut old, "5\t0\t0\t\t0\t0\t\t0\t\t\t0\t1\t2\nls") && old.lines == ["ls"] && old.shortcuts.len() == 0u64 && old.shortcuts_at == 0
+    assert !unpack(mut old, "5\t0\t0\t\t0\t0\t\t0\t\t\t0\t1\t2\t9\nls") && !unpack(mut old, "5\t0\t0\t\t0\t0\t\t0\t\t\t0\t1\t2\t9\t9\nls")
+}
+
+test "Settings can leave them out on a Mac" {
+    let s = shortcut_desk()
+    s.pane.page = .Search
+    assert form(s).contains("2 from the Shortcuts app")
+    s.os = .Linux
+    assert !form(s).contains("Shortcuts app")
+    assert Prefs {}.shortcuts && Switch.Shortcuts.name() == "apple_shortcuts"
+}

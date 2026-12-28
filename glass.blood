@@ -42,7 +42,8 @@ pub struct Tones {
     pub page: ui.Color
     pub card: ui.Color
     pub line: ui.Color
-    /// The page that is shown, in the sidebar.
+    /// Laid over the glass of the sidebar, on the page that is shown. A color of its own could be that of the glass, and
+    /// its round corners would shine.
     pub chosen: ui.Color
     pub button: ui.Color
     pub button_down: ui.Color
@@ -85,7 +86,7 @@ pub fn tones(s: State) -> Tones {
         page: grey(30u32)
         card: grey(38u32)
         line: grey(if more { 140u32 } else { 62u32 })
-        chosen: grey(75u32)
+        chosen: ui.Color.srgb(255u8, 255u8, 255u8, if more { 0.05 } else { 0.016 })
         button: grey(if more { 74u32 } else { 57u32 })
         button_down: grey(80u32)
         track: grey(if more { 90u32 } else { 58u32 })
@@ -104,7 +105,7 @@ pub fn tones(s: State) -> Tones {
         page: grey(255u32)
         card: grey(248u32)
         line: grey(if more { 120u32 } else { 226u32 })
-        chosen: grey(232u32)
+        chosen: ui.Color.srgb(0u8, 0u8, 0u8, if more { 0.15 } else { 0.055 })
         button: grey(if more { 210u32 } else { 229u32 })
         button_down: grey(206u32)
         track: grey(if more { 165u32 } else { 217u32 })

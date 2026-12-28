@@ -53,6 +53,32 @@ pub fn newer_version(s: State) -> str {
     if s.prefs.updates && is_newer(s.news.latest, s.news.own) { s.news.latest.clone() } else { "" }
 }
 
+/// What tells in the habits whether the notes about this version were read.
+priv fn notes_key(s: State) -> str { if s.news.own.len() > 0u64 { "news:${s.news.own}" } else { "" } }
+
+/// How long the empty search offers them, in seconds.
+priv const NEW_FOR_S: i64 = 259200
+
+/// Remember when this version was started first. Whoever has never used another one has read nothing about it to miss.
+pub fn greet(mut s: State) {
+    let key = notes_key(s)
+    if key.len() == 0u64 || s.habits.any(|h| h.key == key) { return }
+    s.habits.push(Habit { key, heat: if s.habits.len() == 0u64 { 1.0 } else { 0.001 }, at: s.now })
+    s.habits_dirty = true
+}
+
+/// Whether this version is new here, and the notes about it were not opened yet.
+pub fn has_news(s: State) -> bool {
+    let key = notes_key(s)
+    key.len() > 0u64 && s.habits.any(|h| h.key == key && h.heat < 0.5 && s.now - h.at < NEW_FOR_S)
+}
+
+/// The row that opens the notes about this version in the browser, or `None` where it has no number.
+pub fn notes_row(s: State) -> Option<ResultItem> {
+    if s.news.own.len() == 0u64 { return .None }
+    .Some(ResultItem { kind: .Command, title: "What’s New in ${s.news.own}", payload: "out", action: .Open("$RELEASES_URL/tag/v${s.news.own}"), key: notes_key(s), section: "Commands" })
+}
+
 /// Whether to ask now. A clock that was set back must not put it off for longer than that.
 pub fn time_to_ask(s: State, now: i64) -> bool {
     s.prefs.updates && s.news.own.len() > 0u64 && !s.news.asking && (now >= s.news.ask_at || s.news.ask_at - now > ASK_EVERY_S)

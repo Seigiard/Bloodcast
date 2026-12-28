@@ -10,6 +10,9 @@ const MAX_ART: u64 = 200
 /// before it opens, so that it appears complete.
 const ART_PER_TURN: u64 = 5
 const ART_TO_OPEN: u64 = 28
+/// How long a turn waits, for all of them together, until macOS has the icons in view. It nearly always takes a few
+/// milliseconds. Those that take longer come in as they are done.
+const ICON_WAIT_NS: u64 = 80000000
 /// Emoji are drawn quickly, and a fast scroll needs whole lines of them.
 const EMOJI_PER_TURN: u64 = 48
 /// Pictures are large, so only a few more than fit on screen are kept.
@@ -78,9 +81,16 @@ pub fn glyph(name: str, pt: f32, ink: u32) -> ArtSpec {
 
 /// A command can share an installed app's cached image without taking its launch action.
 pub fn row_art(item: ResultItem) -> ArtSpec {
-    if item.payload.starts_with("/") || item.kind is .App | .Setting | .File | .Window { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
-    ArtSpec { size: ROW_ICON, ..glyph(item.payload, ROW_GLYPH, INK_GLYPH) }
+    if is_script(item) {
+        if is_picture(item.payload) { return ArtSpec { kind: .Thumb, name: item.payload.clone(), size: ROW_ICON, tall: ROW_ICON } }
+        if item.payload.byte(0u64) >= 128u8 { return ArtSpec { kind: .Emoji, name: item.payload.clone(), size: ROW_ICON, pt: ROW_GLYPH } }
+    }
+    if item.kind is .App | .Setting | .File | .Window | .Project { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
+    if item.kind is .Process | .Command | .Clipboard && item.payload.starts_with("/") { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
+    glyph_row(item.payload)
 }
+
+pub fn glyph_row(name: str) -> ArtSpec { ArtSpec { size: ROW_ICON, ..glyph(name, ROW_GLYPH, INK_GLYPH) } }
 
 /// The arrow on the Return key.
 pub fn key_art() -> ArtSpec { glyph("return", 14.0, 0xFFFFFFu32) }
@@ -88,15 +98,15 @@ pub fn key_art() -> ArtSpec { glyph("return", 14.0, 0xFFFFFFu32) }
 pub fn more_art() -> ArtSpec { glyph("more", 16.0, INK_GLYPH) }
 /// On the pill that tells of a newer version: it leads out of the app.
 pub fn update_art() -> ArtSpec { ArtSpec { size: 12.0, ..glyph("out", 16.0, INK_GLYPH) } }
-/// At the start of the search field: a lens, or the way back out of a view.
-pub fn lead_art(inside: bool) -> ArtSpec { ArtSpec { size: 24.0, ..glyph(if !inside { "search" } else { "back" }, 20.0, INK_SOFT) } }
+/// At the start of the search field: the way back out of a view, or a lens, which gives way to a terminal for a command.
+pub fn lead_art(s: State) -> ArtSpec { ArtSpec { size: 24.0, ..glyph(if is_inside(s) { "back" } else if is_typing_line(s) { "terminal" } else { "search" }, 20.0, INK_SOFT) } }
 pub fn empty_art(s: State) -> ArtSpec { ArtSpec { size: 40.0, ..glyph(what_symbol(s), 32.0, INK_FAINT) } }
 
 /// The sign of the view, or of what has taken its place.
 pub fn what_symbol(s: State) -> str {
-    if is_showing(s) { return "terminal" }
+    if is_showing(s) || is_typing_line(s) { return "terminal" }
     if !is_asking(s) { return s.mode.symbol() }
-    match s.asking.what.then { .Open => "search", .Run => "terminal", .SaveLink => "link", _ => "file-text" }
+    match s.asking.what.then { .Open => "search", .Run | .SaveCommand | .MakeScript => "terminal", .SaveLink => "link", .SaveNote => "note", .MoveTo | .CopyTo => "folder", _ => "file-text" }
 }
 
 /// On the button of a view.
@@ -106,7 +116,7 @@ pub fn filter_art() -> ArtSpec { ArtSpec { size: 12.0, ..glyph("choose", 9.0, IN
 /// The picture in a tile, and the large one beside the list.
 pub fn tile_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .Thumb, name: item.payload.clone(), size: TILE_W - 2.0 * TILE_PAD, tall: TILE_PIC_H } }
 pub fn look_art(s: State, item: ResultItem) -> ArtSpec {
-    ArtSpec { kind: .Thumb, name: if item.kind is .File { item.payload.clone() } else { "#${s.clipboard[item.source].image.id}" }, size: LOOK_W, tall: LOOK_H }
+    ArtSpec { kind: .Thumb, name: if item.kind is .File || item.payload.starts_with("/") { item.payload.clone() } else { "#${s.clipboard[item.source].image.id}" }, size: LOOK_W, tall: LOOK_H }
 }
 /// Instead of a picture while there is none.
 pub fn large_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .File, name: item.payload.clone(), size: 96.0 } }
@@ -118,7 +128,7 @@ pub fn wanted_art(s: State) -> Vec<ArtSpec> { art_of(s, drawn_rows(s)) }
 pub fn seen_art(s: State) -> Vec<ArtSpec> { art_of(s, rows_within(s, 0.0)) }
 
 priv fn art_of(s: State, span: (u64, u64)) -> Vec<ArtSpec> {
-    let out: Vec<ArtSpec> = [lead_art(is_inside(s)), key_art(), more_art()]
+    let out: Vec<ArtSpec> = [lead_art(s), key_art(), more_art()]
     if newer_version(s).len() > 0u64 { out.push(update_art()) }
     if s.results.len() == 0u64 { out.push(empty_art(s)) }
     for m in MODES { out.push(view_art(m, m == s.mode)) }
@@ -137,8 +147,8 @@ priv fn art_of(s: State, span: (u64, u64)) -> Vec<ArtSpec> {
         out.push(peek_art(item))
     }
     if s.mode.has_preview() && s.results.get_view(s.sel) is .Some(item) {
-        if item.kind is .File { out.push(large_art(item)) }
-        if item.kind is .File || (item.kind is .Clipboard && s.clipboard[item.source].image.id != 0u64) { out.push(look_art(s, item)) }
+        if selected_file(s).len() > 0u64 { out.push(large_art(item)) }
+        if selected_file(s).len() > 0u64 || (item.kind is .Clipboard && s.clipboard[item.source].image.id != 0u64) { out.push(look_art(s, item)) }
     }
     out
 }
@@ -196,7 +206,7 @@ fn Shelf.drop_files(mut h: Shelf, mut sh: ui.Window) needs { ui.WindowHost } {
 /// Draw and upload the icons in `wanted` that are missing, at most `limit`; the rest follow on the next turn.
 /// Returns whether one of the new ones is in `seen`, so that the palette has to be drawn again. Only for those it waits
 /// for macOS.
-fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, seen: Vec<ArtSpec>, scale: f32, limit: u64) -> bool needs { ui.WindowHost, Native } {
+fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, seen: Vec<ArtSpec>, scale: f32, limit: u64) -> bool needs { ui.WindowHost, Native, std.sys.Clock } {
     if scale != h.scale {
         h.drop_all_but(mut sh, [])
         h.scale = scale
@@ -210,6 +220,7 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, seen: Ve
     let made: u64 = 0
     let emoji: u64 = 0
     let shows = false
+    let until = std.sys.Clock.now() + ICON_WAIT_NS
     let bytes: Vec<u8> = []
     for spec in wanted {
         if h.has(spec) { continue }
@@ -234,7 +245,9 @@ fn Shelf.prepare(mut h: Shelf, mut sh: ui.Window, wanted: Vec<ArtSpec>, seen: Ve
         let need = std.num.max<u64>(262144, std.f32.round(spec.size * scale * spec.size * scale * 4.0).to_u64())
         if bytes.len() < need { bytes = Vec.filled<u8>(need, 0u8) }
         let in_view = seen.contains(spec)
-        let side = Native.draw_icon(spec.native_kind(), if in_view { 1u64 } else { 0u64 }, spec.size, spec.pt, scale, spec.ink, spec.name, mut bytes)
+        let now = std.sys.Clock.now()
+        let wait = if in_view && now < until { (until - now) / 1000000u64 } else { 0u64 }
+        let side = Native.draw_icon(spec.native_kind(), wait, spec.size, spec.pt, scale, spec.ink, spec.name, mut bytes)
         // It is being made, and wakes the loop when it is there.
         if side == ICON_LATER { continue }
         if !(spec.kind is .Emoji) { made += 1u64 }
