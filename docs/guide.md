@@ -49,6 +49,8 @@ Press Cmd+, or click Settings. Changes apply at once.
 
 In Settings, Shortcuts, find an app, a command, a view, a snippet, a settings pane or a system action. Then type an alias, or click Record and press the keys. To take a shortcut away, click it and press Delete.
 
+Search results show your alias beside the name and the shortcut on the right. If another app keeps the shortcut or the system refuses it, the alias still appears.
+
 A shortcut works from any app and does what Return does. A view opens in Bloodcast, and the same keys hide it again. Actions you can't undo still ask first. You can have 31 shortcuts besides the one for Bloodcast.
 
 ## Windows

@@ -1082,6 +1082,49 @@ priv fn key_on(w: ui.Scene<Msg>, place: ui.Id, i: u64) -> bool {
     k.w == 24.0 && k.h == 22.0 && k.x >= r.x && k.x + k.w <= r.x + r.w && k.y >= r.y && k.y + k.h <= r.y + r.h
 }
 
+test "a result shows its alias and only a working shortcut" {
+    // #given
+    let s = fixture()
+    s.os = .Linux
+    s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "web", shortcut: "shift+super+s" }]
+    update(mut s, .SetQuery("safari"))
+    let row = list_id().index(0u64)
+    let alias = row.child("alias").child("text")
+    let keys = row.child("shortcut")
+    // #when
+    let working = drawn(s)
+    s.bindings[0].refused = true
+    let refused = drawn(s)
+    // #then
+    assert working.a11y.speak(alias) == "web, text"
+    assert working.a11y.speak(keys.index(0u64).child("ch")) == "Shift, text"
+    assert working.a11y.speak(keys.index(1u64).child("ch")) == "Super, text"
+    assert working.a11y.speak(keys.index(2u64).child("ch")) == "S, text"
+    assert working.rect_of(keys.index(3u64)) is .None
+    assert refused.a11y.speak(alias) == "web, text" && refused.rect_of(keys) is .None
+}
+
+test "a long title leaves its alias beside it and its shortcut on the right before Return" {
+    // #given
+    let s = fixture()
+    s.apps[1].name = "Safari with a very long name that would otherwise crowd the alias and push every shortcut out of the window"
+    s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "a very long alias for a web browser", shortcut: "ctrl+option+shift+cmd+s" }]
+    update(mut s, .SetQuery("safari"))
+    // #when
+    let w = drawn(s)
+    let row = list_id().index(0u64)
+    let bounds = w.rect_of(row) ?? ui.Rect.zero()
+    let title = w.rect_of(row.child("title")) ?? ui.Rect.zero()
+    let alias = w.rect_of(row.child("alias")) ?? ui.Rect.zero()
+    let keys = w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
+    let enter = w.rect_of(key_in(list_id())) ?? ui.Rect.zero()
+    // #then
+    assert title.w > 0.0 && alias.w > 0.0 && keys.w > 0.0
+    assert title.x + title.w < alias.x && alias.x + alias.w < keys.x
+    assert keys.x > bounds.x + bounds.w / 2.0 && keys.x + keys.w < enter.x
+    assert key_on(w, list_id(), 0u64)
+}
+
 test "one Return key is on screen, on what Return would act on" {
     let s = fixture()
     let w = drawn(s)

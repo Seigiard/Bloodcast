@@ -210,6 +210,9 @@ priv fn spoken_selection(s: State) -> str {
     if s.results.get_view(s.sel) is .Some(item) {
         let kind = if item.kind is .Calculator { if item.note.len() > 0u64 { item.note.clone() } else { "answer" } } else if item.kind is .MenuItem { spoken_menu_item(s, item) } else if item.kind is .Timer { spoken_left(s, item) } else { row_note(item) }
         let about = if kind.len() > 0u64 { ", $kind" } else { "" }
+        let hints = binding_hints(s, item.key)
+        if hints.0.len() > 0u64 { about = "$about, alias ${hints.0}" }
+        if hints.1.len() > 0u64 { about = "$about, shortcut ${spoken_keys(s.os.caps(hints.1))}" }
         return "${item.title}$about, ${s.sel + 1u64} of ${s.results.len()}, ${primary_label(s, item)}"
     }
     if coming(s) { return "" }
@@ -314,6 +317,16 @@ fn caps_room(mut v: ui.View<Msg>, caps: Vec<str>) -> f32 {
     room
 }
 
+fn binding_hints(s: State, target: str) -> (str, str) {
+    if target.len() == 0u64 || s.bindings.len() == 0u64 { return ("", "") }
+    for b in s.bindings {
+        if b.target != target { continue }
+        let shortcut = if s.by_hand || b.refused || b.kept { "" } else { b.shortcut.clone() }
+        return (b.alias.clone(), shortcut)
+    }
+    ("", "")
+}
+
 /// A shortcut as small keys.
 fn keycaps(mut v: ui.View<Msg>, key: str, caps: Vec<str>, cap: ui.StyleId, ink: ui.StyleId) {
     v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
@@ -364,6 +377,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let word_font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let quiet_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet) })
     let word_st = v.style(ui.Style { font: word_font, color: .Some(ink_title) })
+    let alias_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let alias_ink = v.style(ui.Style { font: alias_font, color: .Some(ink_soft) })
+    let alias_bg = v.style(ui.Style { bg: .Some(wash(0.095)), radius: 5.0, corners: .Squircle })
     let command_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft), pad: ui.Insets { left: 4.0 } })
     // Behind an open menu everything but the row it is about steps back.
     let faded: f32 = if menu { 0.45 } else { 1.0 }
@@ -649,11 +665,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     v.text("title", fit_title(mut v, item, title_font, room - KEY_ROOM), if on { title_sel_st } else { title_st })
                                     v.space()
                                 } else {
+                                    let hints = binding_hints(s, item.key)
+                                    let alias = fit(mut v, hints.0, alias_font, 90.0)
+                                    let alias_w = if alias.len() > 0u64 { std.f32.ceil(v.measure_text(alias, alias_font)) + 12.0 } else { 0.0 }
+                                    let keys: Vec<str> = if hints.1.len() > 0u64 { s.os.caps(hints.1) } else { [] }
+                                    let bound = alias_w > 0.0 || keys.len() > 0u64
                                     let word = row_word(mut v, s, item, on, word_font)
+                                    // Keep the hints still as the highlight brings the action and command preview.
+                                    let action = if bound && !on { row_word(mut v, s, item, true, word_font) } else { word }
+                                    let action_w = v.measure_text(action, word_font)
                                     let caps: Vec<str> = if item.kind is .MenuItem { menu_item_keys(s, item) } else { [] }
-                                    let left = room - KEY_ROOM - v.measure_text(word, word_font) - 16.0
+                                    let left = room - KEY_ROOM - action_w - 16.0 - caps_room(mut v, keys)
+                                    if alias_w > 0.0 { left -= alias_w + 8.0 }
                                     for cap in caps { left -= cap_width(mut v, cap) + 3.0 }
-                                    let command = if item.kind is .MenuItem { menu_place(s, item) } else if on { shown_command(item) } else { "" }
+                                    let command = if item.kind is .MenuItem { menu_place(s, item) } else if on || bound { shown_command(item) } else { "" }
                                     if item.kind is .Calculator {
                                         v.col("sum", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
                                             v.text("asked", fit(mut v, asked_line(s.query.trim(), item.note), sum_font, left), sum_st)
@@ -664,7 +689,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     } else {
                                         let title = fit_title(mut v, item, title_font, if command.len() > 0u64 { left / 2.0 } else { left })
                                         v.text("title", title, if on { title_sel_st } else { title_st })
-                                        if command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
+                                        if alias_w > 0.0 {
+                                            v.row("alias", ui.Box { w: .Fixed { pt: alias_w }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: alias_bg }) { mut v =>
+                                                v.text("text", alias, alias_ink)
+                                            }
+                                        }
+                                        if (on || item.kind is .MenuItem) && command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
                                     }
                                     v.space()
                                     if caps.len() > 0u64 {
@@ -673,13 +703,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         keycaps(mut v, "caps", caps, cap_st, cap_ink)
                                         if !on { v.spacer("keep", .Fixed { pt: 53.0 }, .Fixed { pt: 1.0 }) } else if menu { v.spacer("keep", .Fixed { pt: 24.0 }, .Fixed { pt: 1.0 }) }
                                     }
-                                    // An open menu says it all, so the row says nothing.
-                                    if word.len() > 0u64 && !menu {
-                                        // The highlight carries the word, over the room kept for it here.
-                                        if on { v.spacer("word", .Fixed { pt: v.measure_text(word, word_font) }, .Fixed { pt: 1.0 }) } else {
+                                    if !on && !menu && word.len() > 0u64 {
+                                        let spare = if bound { left - v.measure_text(item.title, title_font) - 8.0 } else { WORD_ROOM }
+                                        if spare > 16.0 {
                                             let clear_of = note_shown(sel_y + sel_h / 2.0, top + head + (tall - ROW_GAP) / 2.0)
-                                            v.text("note", word, if clear_of < 1.0 { v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet), opacity: clear_of }) } else { quiet_st })
+                                            v.text("note", if bound { fit(mut v, word, quiet_font, spare) } else { word }, if clear_of < 1.0 { v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet), opacity: clear_of }) } else { quiet_st })
                                         }
+                                    }
+                                    if keys.len() > 0u64 { keycaps(mut v, "shortcut", keys, cap_st, cap_ink) }
+                                    // The highlight carries the action and key over this space.
+                                    if on && !menu && word.len() > 0u64 {
+                                        v.spacer("word", .Fixed { pt: action_w }, .Fixed { pt: 1.0 })
+                                    } else if keys.len() > 0u64 {
+                                        let reserve = action_w + 8.0 + 24.0 + if on { 0.0 } else { MORE_W + 8.0 - 11.0 }
+                                        v.spacer("action_room", .Fixed { pt: reserve }, .Fixed { pt: 1.0 })
                                     }
                                 }
                                 if on {
