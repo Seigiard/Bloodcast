@@ -1,6 +1,6 @@
 # Bloodcast plugins
 
-The plugin manager and the six packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
+The plugin manager and the five packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
 
 ## Manage packages
 
@@ -63,54 +63,11 @@ Bloodcast excludes the secret from its own history and Universal Clipboard. Othe
 
 If you installed the former Windows package, run `scripts/plugin disable windows` and reload with **Cmd+R**. Existing window aliases and shortcuts resolve to the built-in commands. New bindings use `sys:Left Half`, `sys:Right Half`, `sys:Center Half`, `sys:Maximize` and `sys:Restore`.
 
-## Currency
+## Moving from the Currency plugin
 
-The plugin adds UAH, favorite currencies and a list of possible targets. When built-in conversion has a rate, its answer wins. Otherwise Bloodcast waits for the plugin before offering to turn on built-in conversion.
+Turn on **Settings → Search → Convert currencies**. Bloodcast downloads daily Frankfurter rates and converts locally. Type `200 uah in` to browse destinations. Select a result to copy it and move that currency up in later searches.
 
-Type a conversion directly in the main search. Press **Return** to copy just the number.
-
-| Search | Results |
-| --- | --- |
-| `200 uah` | Favorites in your preferred order |
-| `200 uah in` | All available target currencies sorted by code |
-| `200 uah in e` | Target codes starting with E |
-| `200 uah in eur` | One amount in EUR |
-| `12.50 EUR to USD` | One amount in USD |
-
-Lists omit the source currency. Codes are case insensitive. The [manifest](currency/plugin.json) lists the 166 supported codes. Each conversion uses the intersection of those codes and the provider's table.
-
-### Installation
-
-From the repository root, run these commands to install and inspect the plugin.
-
-```sh
-scripts/plugin install plugins/currency
-scripts/plugin inspect currency
-```
-
-Review the installed files under `~/.bloodcast/plugins/currency/`. Run `scripts/plugin enable currency <digest> convert` with the printed digest. Press **Cmd+R** in Bloodcast. The `convert` permission lets the plugin handle matching queries. To turn it off, run `scripts/plugin disable currency` and press **Cmd+R**.
-
-### Settings and rates
-
-Open **Settings → Plugins** and select **Currency**. Choose favorite currencies, decimal places and the refresh interval. Click **Save**. The next query uses them.
-
-You can also edit `~/.bloodcast/plugin-data/currency/settings.json` directly. Missing fields use these defaults.
-
-```json
-{
-  "favorites": ["EUR", "USD", "UAH", "CZK", "PLN"],
-  "precision": 2,
-  "refreshHours": 24
-}
-```
-
-Use uppercase codes in favorites. Set precision to an integer from 0 to 8. The plugin rounds ties away from zero. Set refreshHours to an integer from 1 to 168.
-
-[Rates By Exchange Rate API](https://www.exchangerate-api.com). The provider updates daily. The plugin requests a USD table on the first query and after the cache interval. It computes the answer locally. Neither the amount nor the currency pair goes to the provider.
-
-Results show the UTC date of the rates. **Cached** marks rates older than a day or a failed refresh. A failed download leaves the last valid table intact. The plugin waits a minute before it retries. Without a usable table, it reports an error.
-
-Run `/usr/bin/ruby tests/currency/currency_test.rb` for offline tests.
+If you installed the former package, run `scripts/plugin disable currency` and reload with **Cmd+R**. You can then remove `~/.bloodcast/plugins/currency` and its old cache in `~/.bloodcast/plugin-data/currency`. The built-in converter uses its own cache and learns destinations from selections.
 
 ## Spotify
 

@@ -45,7 +45,7 @@ came after these measurements.
 
 ## Workload
 
-The runner instruments disposable Git archives and signs the apps ad hoc. It leaves the running launcher alone. An upstream build and three profiles of the same fork binary use the built-in self-check data. Each profile has a separate temporary home. The fork loads either zero packages, the two binding decorators, or those decorators plus Spotify, Currency, Password and Writing. The manager approves the shipped packages only in the temporary profiles. Bloodcast loads their catalogues and preferences. It does not execute external commands, poll the clipboard or register global shortcuts.
+The runner instruments disposable Git archives and signs the apps ad hoc. It leaves the running launcher alone. An upstream build and three profiles of the same fork binary use the built-in self-check data. Each profile has a separate temporary home. The fork loads either zero packages, the two binding decorators, or those decorators plus Spotify, Password and Writing. The manager approves the shipped packages only in the temporary profiles. Bloodcast loads their catalogues and preferences. It does not execute external commands, poll the clipboard or register global shortcuts.
 
 Each profile gets one discarded warm-up process. Each block of four rounds balances each position and each adjacent pair of profiles within a round. The default is eight measured rounds. Each measured process renders an initial frame, waits hidden, then performs 100 open/search/hide cycles with ten fixed prefixes. Metal completes rendering offscreen. The benchmark excludes focus changes, hotkey delivery, compositor delay, scanning personal apps and background plugin activity.
 

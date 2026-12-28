@@ -17,7 +17,6 @@ PROFILES = ("upstream", "bare", "hints", "full")
 HINTS = {"aliases": "alias", "shortcuts": "shortcut"}
 FULL = {
     **HINTS,
-    "currency": "convert",
     "password": "--secret",
     "spotify": "track",
     "writing": "--selection",

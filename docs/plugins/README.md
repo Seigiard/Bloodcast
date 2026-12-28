@@ -1,6 +1,6 @@
 # Bloodcast plugins
 
-**Local protocol 1.** This fork runs commands, shows bindings on search results, displays status on existing app rows and returns copyable results for matching queries. See the [currency plugin](../../plugins/currency/plugin.json) for a complete query manifest.
+**Local protocol 1.** This fork runs commands, shows bindings on search results, displays status on existing app rows and returns copyable results for matching queries. See the [query example](examples/currency.json).
 
 See the [plugin guide](../../plugins/README.md) for installation and use. The manager is a local command-line tool. It uses the Xcode command line tools to compile the same package reader as the launcher. Settings → Shortcuts edits aliases and hotkeys for enabled commands. Settings → Plugins shows the preferences declared by enabled plugins.
 
@@ -87,7 +87,7 @@ A renamed title keeps its identity. An unresolved binding follows the existing d
 
 ## Plugin preferences
 
-Add an optional `preferences` array to `plugin.json`. Bloodcast renders the fields in manifest order without running the plugin. The [Spotify manifest](../../plugins/spotify/plugin.json) and [currency manifest](../../plugins/currency/plugin.json) use the same schema.
+Add an optional `preferences` array to `plugin.json`. Bloodcast renders the fields in manifest order without running the plugin. See the [Spotify manifest](../../plugins/spotify/plugin.json).
 
 ```json
 {
@@ -169,7 +169,7 @@ For the pattern `<decimal> <code3> in|to <code3>`, an optional `currencies` list
 
 A query manifest can declare a `source` with a title and an HTTPS URL. The action menu can open this link on explicit selection. Child responses cannot supply links or actions. The host rejects credentials, explicit ports and non-domain hosts.
 
-The currency plugin owns its rates, rounding and source timestamp. Fetch rates independently of the typed amount. Use a dated local cache and label stale quotes. Unsupported pairs return an empty list. With no usable rate show an error. The fixture uses a fictional rate.
+A currency query plugin owns its rates, rounding and source timestamp. Fetch rates independently of the typed amount. Use a dated local cache and label stale quotes. Unsupported pairs return an empty list. With no usable rate show an error. The fixture uses a fictional rate.
 
 **Live app decorators.** Resolve the manifest bundle ID against indexed apps locally. Scope output to the matching `app:<path>` row. For Spotify, poll only while its row is visible and the app is running. A status read must never launch Spotify. Run at most one poll per entry at its declared interval. Skip missed ticks. Stop on hide, target exit or removal. Use a monotonic clock for expiry and deadlines. Drop expired data even after errors. Discard replies for retired targets or generations.
 

@@ -50,7 +50,6 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y ruby ruby-minitest
           fi
-          /usr/bin/ruby tests/currency/currency_test.rb
           /usr/bin/ruby tests/password/password_test.rb
           /usr/bin/ruby tests/writing/writing_test.rb
       - run: ./scripts/make-linux.sh
