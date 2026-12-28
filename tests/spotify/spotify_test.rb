@@ -192,3 +192,57 @@ class SpotifyTest < Minitest::Test
     check_request('toggle', {kind: 'error', message: 'Invalid Spotify request'}, op: 'decorate')
   end
 end
+
+class SpotifyScriptsTest < Minitest::Test
+  def test_installed_scripts_use_the_shared_controller_without_plugin_host
+    Dir.mktmpdir("Spotify user's home") do |home|
+      installer = File.expand_path('../../scripts/install-spotify', __dir__)
+      env = { 'HOME' => home }
+      _, error, result = Open3.capture3(env, installer)
+      assert result.success?, error
+      dir = File.join(home, '.bloodcast/scripts/spotify')
+      controller = File.join(dir, '.controller/main.js')
+      File.open(controller, 'a') do |file|
+        file.write <<~JXA
+          function run(args) {
+            const events = []
+            const apps = {count: 1, firstObject: {processIdentifier: 89}}
+            const mac = {NSRunningApplication: {runningApplicationsWithBundleIdentifier: () => apps}}
+            const app = {
+              playerState: () => 'playing',
+              currentTrack: () => ({name: () => 'Midnight City', artist: () => 'M83'}),
+              playpause: () => events.push('toggle'),
+              nextTrack: () => events.push('next'),
+              previousTrack: () => events.push('previous'),
+              get soundVolume() { return () => 40 },
+              set soundVolume(value) { events.push(value) }
+            }
+            const result = scriptCommand(args[0], mac, () => app)
+            return JSON.stringify([result, events])
+          }
+        JXA
+      end
+      data = File.join(home, '.bloodcast/plugin-data/spotify')
+      FileUtils.mkdir_p(data)
+      File.write(File.join(data, 'settings.json'), JSON.generate(volumeStep: 7))
+      expected = {
+        'toggle' => ['', ['toggle']], 'next' => ['', ['next']], 'previous' => ['', ['previous']],
+        'louder' => ['Spotify volume: 47%', [47]], 'quieter' => ['Spotify volume: 33%', [33]],
+        'now' => ['Playing · Midnight City · M83', []]
+      }
+      assert_equal expected.keys.sort, Dir.glob("#{dir}/*.sh").map { |file| File.basename(file, '.sh') }.sort
+      expected.each do |name, reply|
+        file = File.join(dir, "#{name}.sh")
+        mode = name == 'now' ? 'inline' : 'silent'
+        assert_includes File.readlines(file, chomp: true), "# @raycast.mode #{mode}"
+        out, error, result = Open3.capture3(env, '/bin/sh', file)
+        assert result.success?, error
+        assert_equal reply, JSON.parse(out)
+      end
+      before = File.read(controller)
+      _, _, result = Open3.capture3(env, installer)
+      refute result.success?
+      assert_equal before, File.read(controller)
+    end
+  end
+end

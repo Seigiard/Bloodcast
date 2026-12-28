@@ -205,13 +205,12 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         76 | 114 | 115 => s.showing.over
         113 => s.results.len() > 0u64 && listens_there(s)
         // It counts only what is in sight: the app once it was opened, and again after its restart.
-        // A slow Mac needs a moment more before the app hides for good: asked too early, it stays in sight.
-        119 => now > c.due + 5000000000u64 && Native.hide_app(OTHER_APP) > 0u64
-        121 => Native.hide_app(OTHER_APP) > 0u64
+        119 | 121 => Native.hide_app(OTHER_APP) > 0u64
         120 => Native.hide_app(OTHER_APP) == 0u64
         118 => s.showing.over
         117 => s.listing == 0u64
         122 => spoken(s).contains("All checks passed")
+        123 => spoken(s).contains("Playing · Midnight City · M83")
         _ => true
     }
     if !there && now < c.due + (if c.step > 107u64 { 30000000000u64 } else { 5000000000u64 }) { return }
@@ -857,7 +856,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             save_palette(mut c, s, p, "53-timer")
             // #given
             update(mut s, .SetMode(.All))
-            s.decorators = RowDecorators { live_status: true, binding_alias: true, binding_shortcut: true }
+            s.decorators = RowDecorators { live_status: true }
             let notes = "app:${sample_app(s.os, "Notes")}"
             s.bindings = [Binding { target: notes.clone(), alias: "nt", shortcut: "ctrl+shift+cmd+n" }]
             // #when
@@ -987,6 +986,22 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         122 => {
             expect(mut c, "the inline result is visible beside its script", there && p.w.rect_of(list_id().index(0u64).child("accessories")) is .Some(_))
             save_palette(mut c, s, p, "63-inline")
+            // A fixed response exercises the row without opening or controlling a music player.
+            s.scripts = [Script { name: "Now Playing", note: "Spotify", file: "spotify/now.sh", icon: "🎵", command: "printf 'Playing · Midnight City · M83'", printed: .Inline }]
+            s.bindings = [Binding { target: "script:spotify/now.sh", alias: "np" }]
+            plugin_catalog(mut s, "")
+            update(mut s, .SetQuery("np"))
+            expect(mut c, "the native alias selects Now Playing", s.results[0].key == "script:spotify/now.sh")
+            if s.results[0].action.clone() is .RunShell(sh) {
+                let run = Native.run(1u64, 1u64, sh.command)
+                expect(mut c, "the sample player starts", run > 0u64)
+                shell_started(mut s, sh, run)
+            }
+        }
+        123 => {
+            let row = list_id().index(0u64)
+            expect(mut c, "the alias and track render without plugins", there && p.w.rect_of(row.child("alias")) is .Some(_) && p.w.rect_of(row.child("accessories")) is .Some(_))
+            save_palette(mut c, s, p, "64-now-playing")
             end_check(mut c, p)
             return
         }
@@ -1009,8 +1024,9 @@ fn filing_trial(os: Os, dir: str) -> str {
 
 fn listens_there(s: State) -> bool needs { Native } { s.os is .Linux || text_from(524288u64) { mut out => Native.processes(mut out) }.contains("\t$TEST_PORT\n") }
 
-/// One that every Mac has, and that asks nothing when it quits.
-priv const OTHER_APP: str = "/System/Applications/TextEdit.app"
+/// One that every Mac has, and that asks nothing when it quits. Not TextEdit: on GitHub's Intel Macs with macOS 26 it
+/// stays in sight, even when System Events hides it.
+priv const OTHER_APP: str = "/System/Applications/Calculator.app"
 
 fn end_check(mut c: SelfCheck, p: PaletteWindow) needs { ui.WindowHost } {
     c.failed -= 1u64

@@ -366,9 +366,8 @@ static int checkMode(int argc, char **argv) {
             bloodcast_plugins_stop();
             return 0;
         }
-        if ([mode isEqual:@"hints"] || [mode isEqual:@"shortcuts"]) {
-            NSString *keys = @"@binding\tbinding.shortcut\n";
-            expect(catalog,[mode isEqual:@"hints"] ? [@"@binding\tbinding.alias\n" stringByAppendingString:keys] : keys);
+        if ([mode isEqual:@"hints"] || [mode isEqual:@"paused-hints"]) {
+            expect(catalog,[mode isEqual:@"hints"] ? @"" : @"@hidden\tbinding.alias\n@hidden\tbinding.shortcut\n");
             assert(invoke(@"plugin:aliases:alias") == 0);
             assert(invoke(@"plugin:shortcuts:shortcut") == 0);
             expect(exchange(@"/System/Library/CoreServices/Finder.app",NO),@"");

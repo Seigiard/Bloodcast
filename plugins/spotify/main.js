@@ -117,6 +117,18 @@ function processRequest(mac, application) {
   }
 }
 
-function run() {
-  return processRequest($, Application)
+function scriptCommand(entry, mac, application) {
+  if (!['toggle', 'next', 'previous', 'louder', 'quieter', 'now'].includes(entry)) {
+    throw new Error('Unknown Spotify command')
+  }
+  const config = settings()
+  if (!config) throw new Error('Check Spotify settings.json')
+  const result = control(entry, config, mac, application)
+  if (result.kind === 'error') throw new Error(result.message)
+  return result.message || ''
+}
+
+function run(args) {
+  if (args.length === 0) return processRequest($, Application)
+  return scriptCommand(args[0], $, Application)
 }
