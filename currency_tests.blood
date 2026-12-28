@@ -267,3 +267,30 @@ test "only the user can read the file" {
         assert closed
     }
 }
+
+test "currency suggestions learn only the destination chosen for copying" {
+    // #given
+    let s = with_rates()
+    update(mut s, .SetQuery("200 uah"))
+    assert s.results.find_index(|r| r.kind is .Calculator) is .None
+    update(mut s, .SetQuery("200 uah in"))
+    assert s.results[0].key == "currency:chf" && s.results[1].key == "currency:eur"
+    assert s.results[5].key == "currency:usd" && s.results[6].kind is .Fallback
+    update(mut s, .SetQuery("200 uah in e"))
+    assert s.results[0].title == "€4.00" && s.results[1].kind is .Fallback
+    assert s.habits.len() == 0u64
+    // #when
+    update(mut s, .SetQuery("200 uah in usd"))
+    update(mut s, .ToggleFavorite)
+    update(mut s, .ActivateSelected)
+    // #then
+    assert s.action == Action.Copy("$4.28") && s.favorites.len() == 0u64
+    assert s.habits.len() == 1u64 && s.habits[0].key == "currency:usd"
+    update(mut s, .SetQuery("50 eur in"))
+    assert s.results[0].key == "currency:usd" && s.results[1].key == "currency:chf"
+    update(mut s, .SetQuery("50 eur in u"))
+    assert s.results[0].key == "currency:usd" && s.results[1].key == "currency:uah"
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Copy("2500.00 UAH")
+}

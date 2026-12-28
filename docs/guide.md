@@ -25,7 +25,7 @@ With a mouse, the highlight follows the pointer. Click to open. The button at th
 - **An alias.** A short name of your own, such as `dc` for Discord. It puts that result first.
 - **A sum.** `1,000 x 3`, `100 + 10%`, `sqrt(81)`, `255 in hex`. Start with `=` when it could be something else, as in `=24/7`.
 - **A conversion.** `500 km to mi`, `5'11" in cm`, `100 c to f`, `100 Mbps to MB/s`.
-- **A currency.** `100 usd to eur`, `200 uah in eur`, `$20 + 15% in pounds`, once you turn it on in Settings, Search. The rates are for information: a bank or a card uses its own.
+- **A currency.** `100 usd to eur`, `200 uah in eur`, `$20 + 15% in pounds`, once you turn it on in Settings, Search. Type `200 uah in` to see destinations, or `200 uah in e` to filter by code. Bloodcast ranks currencies you select above unused ones, which appear alphabetically. Only the destination code goes into your usage history. Banks and card issuers may use different rates.
 - **A date or a time.** `days until march 3`, `3 weeks from today`, `9am to 5:30pm`, `time in tokyo`, `3pm london in new york`.
 - **A bill.** `20% tip on $45`, `$120 split 4 ways`, `15% off $80`.
 - **A window command,** such as `left half` or its initials, `lh`.

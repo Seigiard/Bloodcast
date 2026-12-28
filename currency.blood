@@ -438,12 +438,37 @@ pub fn rates_line(s: State) -> str {
     if from.len() > 0u64 { from } else { "Getting the rates…" }
 }
 
+priv fn conversion(s: State, x: Exchange, score: i64) -> Option<ResultItem> {
+    let .Some(a) = exchanged(x, s.rates, Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }) else { return .None }
+    let key = "currency:${std.text.ascii_lower_str(x.to)}"
+    .Some(ResultItem { kind: .Calculator, title: a.text.clone(), note: a.note.clone(), payload: "equals", action: .Copy(a.copy.clone()), score, key, section: "Answer" })
+}
+
+/// Wait for a separator so that a bare amount leaves ordinary searches alone.
+pub fn money_choices(s: State, typed: str, score: i64) -> Vec<ResultItem> {
+    let rows: Vec<ResultItem> = []
+    if !s.prefs.currency || s.rates.each.len() == 0u64 || typed.len() > MAX_ASKED { return rows }
+    let r = read(unasked(typed))
+    if r.tokens.len() < 3u64 { return rows }
+    let .Some(have) = r.money() else { return rows }
+    if !r.any("in|to") || r.at + 1u64 < r.tokens.len() { return rows }
+    let prefix = std.text.ascii_upper_str(r.peek(0u64))
+    if prefix.len() > 2u64 || s.rates.of(have.1) is .None { return rows }
+    for line in MONEY_CODES.lines() {
+        for code in line.split(" ") {
+            if code == have.1 || !code.starts_with(prefix) { continue }
+            let x = Exchange { amount: have.0, from: have.1.clone(), to: code.clone() }
+            if conversion(s, x, score) is .Some(row) { rows.push(row.clone()) }
+        }
+    }
+    rows
+}
+
 /// The row for a question about currencies: its answer, or how to get one.
 pub fn money_row(s: State, typed: str, score: i64) -> Option<ResultItem> {
     let .Some(x) = asked_money(typed) else { return .None }
     if s.prefs.currency && s.rates.each.len() > 0u64 {
-        let .Some(a) = exchanged(x, s.rates, Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }) else { return .None }
-        return .Some(ResultItem { kind: .Calculator, title: a.text.clone(), note: a.note.clone(), payload: "equals", action: .Copy(a.copy.clone()), score, section: "Answer" })
+        return conversion(s, x, score)
     }
     let (title, note) = if !s.prefs.currency { ("Turn On Currency Conversion…", "Gets rates from Frankfurter once a day") } else if s.rates.failed > 0 { ("No Exchange Rates Yet", "Could not get them. Trying again later") } else { ("No Exchange Rates Yet", "Getting them now") }
     .Some(ResultItem { kind: .Command, title, note, payload: "sliders", action: .OpenPage(.Search), score, section: "Answer" })

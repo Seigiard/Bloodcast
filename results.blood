@@ -554,7 +554,8 @@ pub fn rebuild(mut s: State) {
                 } else { money_row(s, typed, SUM_SCORE) }
                 // Return must not open Settings while a plugin can still answer the conversion.
                 if row is .Some(prompt) && prompt.kind is .Command && (s.plugin_query.pending || s.plugin_query.rows.len() > 0u64) { row = .None }
-                if out.len() == 0u64 && row is .None {
+                let choices: Vec<ResultItem> = if row is .None { money_choices(s, typed, SUM_SCORE) } else { [] }
+                if out.len() == 0u64 && row is .None && choices.len() == 0u64 {
                     f.guess = true
                     add_all(mut out, s, f, false)
                 }
@@ -564,6 +565,12 @@ pub fn rebuild(mut s: State) {
                     // Whoever types 8x8 and has an app of that name means the app.
                     for o in mut out { if o.kind is .App && find_ci(f.q, plain(o.title), 0u64) == .Some(0u64) { o.score += SUM_SCORE } }
                     out.push(r.clone())
+                } else if choices.len() > 0u64 {
+                    s.plugin_query.pending = false
+                    for choice in mut choices {
+                        choice.score += habit_points(f.heats.lookup_str(choice.key) ?? 0.0)
+                        add(mut out, choice.clone())
+                    }
                 } else {
                     for result in s.plugin_query.rows { add(mut out, result.clone()) }
                 }
