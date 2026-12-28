@@ -7,6 +7,7 @@
 | `palette.blood` | `State`, `Msg`, the list layout and the pure `update` function |
 | `results.blood` | What matches a query, in which order |
 | `view.blood` | Drawing the palette |
+| `row_slots.blood` | Aliases, status items and shortcuts for a result row |
 | `menus.blood` | The rows of the menus macOS draws |
 | `settings.blood` | The settings window's state, update function and what each page holds |
 | `main.blood`, `settings_window.blood` | The two windows and the event loop |
@@ -66,6 +67,29 @@ everything around the controls swallows clicks, so that a near miss opens nothin
 
 Colour alphas in `view.blood` look tiny because Blood blends in linear light. Judge them on screen, not
 by their numbers.
+
+## Result rows
+
+A source can supply optional status items with its result. For example, a source with
+three pending tasks could set `accessories` on its `ResultItem` like this.
+
+```blood
+accessories: [
+    Accessory { kind: .Counter, text: "3", priority: 10 }
+    Accessory { kind: .Text, text: "Due today" }
+]
+```
+
+These values belong to the result. Supply them again when rebuilding the list.
+They have no actions and do not affect matching or rank. The palette resolves
+the alias and usable shortcut from current bindings at draw time. Menu keys
+come from the application menu.
+
+In full-width list rows the palette reserves space for the action, keys and
+alias. Status items can use up to half the remaining width, highest priority
+first. Text can shorten. A badge, counter or icon (a text glyph) must fit
+whole. The selection announcement includes status text even when the row
+has no room to draw it. Grid tiles and split previews keep their own layout.
 
 ## Releasing
 

@@ -1125,6 +1125,77 @@ test "a long title leaves its alias beside it and its shortcut on the right befo
     assert key_on(w, list_id(), 0u64)
 }
 
+test "the result and VoiceOver put the higher priority badge before the counter" {
+    // #given
+    let s = fixture()
+    s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "web", shortcut: "shift+cmd+s" }]
+    update(mut s, .SetQuery("safari"))
+    s.results[0].accessories = [
+        Accessory { kind: .Counter, text: "17", priority: 1 }
+        Accessory { kind: .Badge, text: "Playing", priority: 10 }
+    ]
+    // #when
+    let w = drawn(s)
+    let slots = list_id().index(0u64).child("accessories")
+    // #then
+    assert w.a11y.speak(slots.index(0u64).child("text")) == "Playing, text"
+    assert w.a11y.speak(slots.index(1u64).child("text")) == "17, text"
+    assert spoken(s) == "Safari, App, alias web, Playing, 17, shortcut Shift Command S, 1 of ${s.results.len()}, Open"
+}
+
+test "a long status leaves room for the badge, the alias, the shortcut and Return" {
+    // #given
+    let s = fixture()
+    s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "web", shortcut: "ctrl+option+shift+cmd+s" }]
+    update(mut s, .SetQuery("safari"))
+    let track = "An exceptionally long track title by an artist whose name alone would take up the entire width of the launcher"
+    s.results[0].accessories = [
+        Accessory { kind: .Text, text: track.clone() }
+        Accessory { kind: .Badge, text: "Playing", priority: 10 }
+    ]
+    // #when
+    let w = drawn(s)
+    let row = list_id().index(0u64)
+    let slots = row.child("accessories")
+    let alias = w.rect_of(row.child("alias")) ?? ui.Rect.zero()
+    let badge = w.rect_of(slots.index(0u64)) ?? ui.Rect.zero()
+    let text = w.rect_of(slots.index(1u64)) ?? ui.Rect.zero()
+    let keys = w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
+    let enter = w.rect_of(key_in(list_id())) ?? ui.Rect.zero()
+    // #then
+    assert w.a11y.speak(slots.index(0u64).child("text")) == "Playing, text"
+    assert alias.w > 0.0 && badge.w > 0.0 && text.w > 0.0 && keys.w > 0.0
+    assert alias.x + alias.w < badge.x && badge.x + badge.w < text.x
+    assert text.x + text.w < keys.x && keys.x + keys.w < enter.x
+    assert key_on(w, list_id(), 0u64)
+    assert spoken(s) == "Safari, App, alias web, Playing, $track, shortcut Control Option Shift Command S, 1 of ${s.results.len()}, Open"
+}
+
+test "an unselected row keeps its badge when a long title displaces the note" {
+    // #given
+    let s = fixture()
+    s.results[1].title = "Inbox"
+    s.results[1].note = "A description longer than the available width of the entire result row, even without the title or the badge"
+    s.results[1].accessories = [Accessory { kind: .Badge, text: "Unread" }]
+    let row = list_id().index(1u64)
+    let badge = row.child("accessories").index(0u64)
+    // #when
+    let short = drawn(s)
+    s.results[1].title = "An extremely long inbox name that would normally push both the badge and the note beyond the right edge of the launcher"
+    let long = drawn(s)
+    // #then
+    let bounds = short.rect_of(row) ?? ui.Rect.zero()
+    let mark = short.rect_of(badge) ?? ui.Rect.zero()
+    let note = short.rect_of(row.child("note")) ?? ui.Rect.zero()
+    assert short.a11y.speak(badge.child("text")) == "Unread, text"
+    assert note.w > 0.0 && mark.x + mark.w < note.x && note.x + note.w <= bounds.x + bounds.w
+    let title = long.rect_of(row.child("title")) ?? ui.Rect.zero()
+    let kept = long.rect_of(badge) ?? ui.Rect.zero()
+    assert long.rect_of(row.child("note")) is .None
+    assert long.a11y.speak(badge.child("text")) == "Unread, text"
+    assert title.w > 0.0 && title.x + title.w < kept.x && kept.x + kept.w <= bounds.x + bounds.w
+}
+
 test "one Return key is on screen, on what Return would act on" {
     let s = fixture()
     let w = drawn(s)

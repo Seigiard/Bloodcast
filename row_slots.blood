@@ -1,0 +1,40 @@
+/// Result sources supply data. Only the palette chooses widths, fonts and controls.
+namespace bloodcast
+
+@derive(Copy)
+pub enum AccessoryKind { Text, Badge, Counter, Icon }
+
+pub struct Accessory {
+    pub kind: AccessoryKind
+    pub text: str
+    pub priority: i64 = 0
+}
+
+struct RowSlots {
+    alias: str = ""
+    shortcut: Vec<str> = []
+    menu_keys: Vec<str> = []
+    status: Vec<Accessory> = []
+}
+
+/// Drawing and speech share the same order. Only drawing drops items to fit.
+fn row_slots(s: State, item: ResultItem) -> RowSlots {
+    let slots = RowSlots {}
+    if item.kind is .MenuItem { slots.menu_keys = menu_item_keys(s, item) }
+    if item.key.len() > 0u64 {
+        for b in s.bindings {
+            if b.target != item.key { continue }
+            slots.alias = b.alias.clone()
+            if !s.by_hand && !b.refused && !b.kept && b.shortcut.len() > 0u64 {
+                slots.shortcut = s.os.caps(b.shortcut)
+            }
+            break
+        }
+    }
+    for a in item.accessories {
+        let text = one_line(a.text, 256u64)
+        if text.len() > 0u64 { slots.status.push(Accessory { kind: a.kind, text, priority: a.priority }) }
+    }
+    if slots.status.len() > 1u64 { slots.status.sort_by { a, b => b.priority.cmp(a.priority) } }
+    slots
+}
