@@ -93,6 +93,10 @@ The [window cycling example](https://github.com/Seigiard/Bloodcast/pull/24)
 shows the built-in layout change on the fixed upstream base `ddbc93c`.
 The working branch also maps former Windows package bindings to built-in commands.
 
+The [built-in currency converter](https://github.com/Seigiard/Bloodcast/pull/26)
+uses Frankfurter and ranks destinations by past use. It replaces the Currency
+package. See [migration instructions](plugins/README.md#moving-from-the-currency-plugin).
+
 ## Plugin manager integration
 
 The [upstream sync and row slots](https://github.com/Seigiard/Bloodcast/pull/15)

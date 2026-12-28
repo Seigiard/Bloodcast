@@ -690,7 +690,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             expect(mut c, "currencies are off until they are turned on", !s.prefs.currency && s.results.len() > 0u64 && s.results[0].action is .OpenPage(_))
             save_palette(mut c, s, p, "42-currency-off")
             update(mut s, .Pane(.Flip(.Currency)))
-            heard_rates(mut s, "<Cube time='2026-12-24'><Cube currency='USD' rate='1.0695'/></Cube></Envelope>", s.now)
+            heard_rates(mut s, "[{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":1.0695}]", s.now)
             s.dirty = true
         }
         88 => {

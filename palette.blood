@@ -861,7 +861,7 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
 
     let own: Vec<MenuItem> = []
     if item.key.len() > 0u64 {
-        own.push(MenuItem { label: if s.favorites.contains(item.key) { "Remove from Favorites" } else { "Add to Favorites" }, act: .ToggleFavorite, hint: "⌘F" })
+        if !(item.kind is .Calculator) { own.push(MenuItem { label: if s.favorites.contains(item.key) { "Remove from Favorites" } else { "Add to Favorites" }, act: .ToggleFavorite, hint: "⌘F" }) }
         if heat_of(s.habits, item.key, s.now) > 0.0 { own.push(MenuItem { label: "Forget Past Use", act: .Forget }) }
     }
     if clip {
@@ -965,7 +965,7 @@ priv fn toggle_favorite(mut s: State, item: ResultItem) {
         let _ = follow(mut s, item)
         return
     }
-    if item.key.len() == 0u64 { return }
+    if item.key.len() == 0u64 || item.kind is .Calculator { return }
     if s.favorites.contains(item.key) {
         s.favorites.retain(|k| k != item.key)
         say(mut s, "Removed from Favorites")
