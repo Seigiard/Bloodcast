@@ -205,9 +205,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         76 | 114 | 115 => s.showing.over
         113 => s.results.len() > 0u64 && listens_there(s)
         // It counts only what is in sight: the app once it was opened, and again after its restart.
-        // A slow Mac needs a moment more before the app hides for good: asked too early, it stays in sight.
-        119 => now > c.due + 5000000000u64 && Native.hide_app(OTHER_APP) > 0u64
-        121 => Native.hide_app(OTHER_APP) > 0u64
+        119 | 121 => Native.hide_app(OTHER_APP) > 0u64
         120 => Native.hide_app(OTHER_APP) == 0u64
         118 => s.showing.over
         117 => s.listing == 0u64
@@ -1009,8 +1007,9 @@ fn filing_trial(os: Os, dir: str) -> str {
 
 fn listens_there(s: State) -> bool needs { Native } { s.os is .Linux || text_from(524288u64) { mut out => Native.processes(mut out) }.contains("\t$TEST_PORT\n") }
 
-/// One that every Mac has, and that asks nothing when it quits.
-priv const OTHER_APP: str = "/System/Applications/TextEdit.app"
+/// One that every Mac has, and that asks nothing when it quits. Not TextEdit: on GitHub's Intel Macs with macOS 26 it
+/// stays in sight, even when System Events hides it.
+priv const OTHER_APP: str = "/System/Applications/Calculator.app"
 
 fn end_check(mut c: SelfCheck, p: PaletteWindow) needs { ui.WindowHost } {
     c.failed -= 1u64
