@@ -1,0 +1,39 @@
+#!/usr/bin/ruby
+require 'fileutils'
+require 'json'
+require 'tmpdir'
+
+abort 'Usage: scripts/install-spotify' unless ARGV.empty?
+source = File.expand_path('../plugins/spotify', __dir__)
+commands = JSON.parse(File.read(File.join(source, 'plugin.json'))).fetch('commands')
+root = File.join(Dir.home, '.bloodcast', 'scripts')
+target = File.join(root, 'spotify')
+abort "Already exists: #{target}" if File.exist?(target) || File.symlink?(target)
+FileUtils.mkdir_p(root, mode: 0700)
+stage = Dir.mktmpdir('.spotify-', root)
+begin
+  controller = File.join(stage, '.controller')
+  Dir.mkdir(controller, 0700)
+  %w[plugin.json main.js].each { |name| FileUtils.cp(File.join(source, name), controller) }
+  commands.each do |command|
+    id = command.fetch('id')
+    title = command.fetch('title')
+    abort 'Invalid Spotify command' unless id.match?(/\A[a-z]+\z/) && !title.match?(/[[:cntrl:]]/)
+    File.write(File.join(stage, "#{id}.sh"), <<~SH)
+      #!/bin/sh
+      # @raycast.schemaVersion 1
+      # @raycast.title #{title}
+      # @raycast.packageName Spotify
+      # @raycast.icon /Applications/Spotify.app
+      # @raycast.mode #{id == 'now' ? 'inline' : 'silent'}
+      set -eu
+      cd "$(dirname "$0")/.controller"
+      export BLOODCAST_PLUGIN_DATA="$HOME/.bloodcast/plugin-data/spotify"
+      exec /usr/bin/osascript -l JavaScript main.js #{id}
+    SH
+  end
+  File.rename(stage, target)
+ensure
+  FileUtils.remove_entry(stage) if File.directory?(stage)
+end
+puts "Installed #{commands.size} Script Commands in #{target}"

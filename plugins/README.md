@@ -12,20 +12,7 @@ Install and approve packages with `scripts/plugin`. A changed package needs a ne
 
 ## Alias and shortcut hints
 
-[Aliases](aliases/plugin.json) shows your assigned alias beside each title. [Shortcuts](shortcuts/plugin.json) shows keycaps on the right. Each package contains only a manifest. Bloodcast uses the bindings from **Settings → Shortcuts** and runs no extra process.
-
-Install either package or both from the repository root.
-
-```sh
-scripts/plugin install plugins/aliases
-scripts/plugin install plugins/shortcuts
-```
-
-Review each manifest and run its printed enable command. The command for Aliases ends in `alias`, and the one for Shortcuts ends in `shortcut`. Press **Cmd+R** in Bloodcast. If you already installed a package, use `scripts/plugin inspect aliases` or `scripts/plugin inspect shortcuts` to see its enable command again.
-
-To hide only the shortcut hints, run `scripts/plugin pause shortcuts` and press **Cmd+R**. Use `scripts/plugin pause aliases` to hide the alias badges. Your aliases and global shortcuts continue to work in either case.
-
-Use `scripts/plugin resume shortcuts` to show the hints again. A pause keeps the approval and settings. Use `scripts/plugin disable shortcuts` to revoke approval. After CLI changes, press **Cmd+R**. If a package changed, inspect it and approve the new digest before resuming.
+Bloodcast shows aliases and active shortcuts directly from **Settings → Shortcuts**. No packages are required. The optional [Aliases](aliases/plugin.json) and [Shortcuts](shortcuts/plugin.json) packages still support users who paused a hint. Pausing an approved package hides that hint without disabling the binding. Resuming it or removing its approval restores the default display.
 
 ## Writing
 
@@ -71,11 +58,24 @@ If you installed the former package, run `scripts/plugin disable currency` and r
 
 ## Spotify
 
-The built-in media keys control the active player and system volume. Use this plugin to launch Spotify, change its own volume or show the current track.
+### Script Commands
 
-Control the Spotify desktop app on macOS with six commands. An optional status adds the track, artist and playback state to the Spotify application row. Bloodcast runs one JavaScript for Automation (JXA) script through the macOS osascript tool. The plugin reads JSON from standard input and writes its reply to standard output. It needs no Spotify API credentials.
+Run `scripts/install-spotify` from the repository root on macOS. This creates six Script Commands in `~/.bloodcast/scripts/spotify` and refuses to overwrite an existing folder. The hidden controller uses macOS JavaScript for Automation. You can use these commands without a plugin manager, a Spotify API key or a background process.
 
-### Install
+Press **Cmd+R**. Assign aliases in **Settings → Shortcuts**. For example, these entries in `~/.bloodcast/bindings.tsv` use tab separators.
+
+```tsv
+script:spotify/toggle.sh	sp
+script:spotify/next.sh	spn
+script:spotify/previous.sh	spp
+script:spotify/now.sh	np
+```
+
+**Now Playing** shows the last requested track beside the command until you run it again or reload. The other five commands close the palette. Running a command can open Spotify and macOS may ask for Automation access. The commands share the optional settings file in `~/.bloodcast/plugin-data/spotify/settings.json`.
+
+If you already use the plugin, replace the `plugin:spotify:<id>` targets with `script:spotify/<id>.sh` and retain the other columns. Pause its six commands under **Settings → Plugins → Spotify** to avoid duplicates. Keep the approved track decorator for live updates on the application row. To switch back, move the script folder out of the search path, restore the binding targets and resume those commands.
+
+### Optional plugin and live updates
 
 From the repository root, copy the plugin and inspect it before enabling it.
 
