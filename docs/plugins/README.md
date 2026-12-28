@@ -4,7 +4,9 @@
 
 See the [plugin guide](../../plugins/README.md) for installation and use. The manager is a local command-line tool. It uses the Xcode command line tools to compile the same package reader as the launcher. Settings → Shortcuts edits aliases and hotkeys for enabled commands. Settings → Plugins shows the preferences declared by enabled plugins.
 
-## How it feels
+## Protocol examples
+
+The table illustrates the historical example manifests. The [current Spotify commands](../../plugins/README.md#spotify) use inline scripts.
 
 | User action | What runs | What changes |
 | --- | --- | --- |
@@ -87,7 +89,7 @@ A renamed title keeps its identity. An unresolved binding follows the existing d
 
 ## Plugin preferences
 
-Add an optional `preferences` array to `plugin.json`. Bloodcast renders the fields in manifest order without running the plugin. See the [Spotify manifest](../../plugins/spotify/plugin.json).
+Add an optional `preferences` array to `plugin.json`. Bloodcast renders the fields in manifest order without running the plugin. See the [Spotify manifest](examples/spotify.json).
 
 ```json
 {

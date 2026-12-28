@@ -1,12 +1,12 @@
 # Bloodcast plugins
 
-The plugin manager and the five packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
+The plugin manager and the packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
 
 ## Manage packages
 
 Open **Settings → Plugins** to see installed packages, including those without preferences. Use the arrow beside an approved package to see its commands and fields. The package switch pauses the whole package. The switch beside a command pauses just that command. Bloodcast reloads automatically. Save or reset edited fields before switching.
 
-Search Settings for `volume` to see Spotify commands and the volume step together. The search also matches assigned aliases. Use **Settings → Shortcuts** to change bindings. Pausing a command leaves its binding on disk and releases its shortcut until you resume it.
+Settings search includes assigned aliases. Use **Settings → Shortcuts** to change bindings. Pausing a command leaves its binding on disk and releases its shortcut until you resume it.
 
 Install and approve packages with `scripts/plugin`. A changed package needs a new review. The switches cannot grant permissions. Use `scripts/plugin disable ID` to revoke approval.
 
@@ -73,49 +73,24 @@ script:spotify/now.sh	np
 
 **Now Playing** shows the last requested track beside the command until you run it again or reload. The other five commands close the palette. Running a command can open Spotify and macOS may ask for Automation access. The commands share the optional settings file in `~/.bloodcast/plugin-data/spotify/settings.json`.
 
-If you already use the plugin, replace the `plugin:spotify:<id>` targets with `script:spotify/<id>.sh` and retain the other columns. Pause its six commands under **Settings → Plugins → Spotify** to avoid duplicates. Keep the approved track decorator for live updates on the application row. To switch back, move the script folder out of the search path, restore the binding targets and resume those commands.
+### Live track on the Spotify application row
 
-### Optional plugin and live updates
-
-From the repository root, copy the plugin and inspect it before enabling it.
+Inspect `~/.bloodcast/scripts/spotify/now.sh` before allowing it to run automatically. The script contains its own JXA controller. On macOS, use these commands from the repository root. Replace SHA256 with the digest printed by the first command after reviewing the file.
 
 ```sh
-scripts/plugin install plugins/spotify
-scripts/plugin inspect spotify
+scripts/approve-refresh spotify/now.sh
+scripts/approve-refresh spotify/now.sh --enable SHA256
 ```
 
-Review the installed code in `~/.bloodcast/plugins/spotify/`. Replace `<digest>` with the digest from the inspection. Choose one command.
+Press **Cmd+R**. While Spotify is running and its application row is visible, the row can update every five seconds. Automatic refresh never launches Spotify. Run `scripts/approve-refresh spotify/now.sh --disable` and reload to return to manual updates. Editing the script invalidates approval.
 
-- Enable only the six commands with `scripts/plugin enable spotify <digest>`.
-- Also enable automatic track updates with `scripts/plugin enable spotify <digest> track`.
+### Upgrade from the old Spotify package
 
-Press **Cmd+R** in Bloodcast to reload. With Spotify open, run **Now Playing**. Allow macOS Automation access to Spotify if prompted. If access fails, check **System Settings → Privacy & Security → Automation**.
-
-### Use
-
-Search by title. Under **Settings → Shortcuts**, accept the suggested aliases `sp`, `spn` and `spp` or assign your own aliases and hotkeys. You can also add the desired lines to `~/.bloodcast/bindings.tsv`. Each alias below is optional. Separate fields with a tab. Reload with **Cmd+R** after editing.
-
-```tsv
-plugin:spotify:toggle	sp
-plugin:spotify:next	spn
-plugin:spotify:previous	spp
-plugin:spotify:louder	spu
-plugin:spotify:quieter	spd
-plugin:spotify:now	spnow
-```
-
-| Command | Effect |
-| --- | --- |
-| Play or Pause | Toggle playback once. |
-| Next Track | Skip to the next track. |
-| Previous Track | Send Spotify its previous track command. |
-| Volume Up | Raise Spotify volume by one step, up to 100. |
-| Volume Down | Lower Spotify volume by one step, down to 0. |
-| Now Playing | Show playback state and track details. |
+Move any previous `~/.bloodcast/scripts/spotify` directory outside the scripts folder before installing. Disable the old package with `scripts/plugin disable spotify` and move `~/.bloodcast/plugins/spotify` outside the plugins folder. Replace any remaining `plugin:spotify:<id>` targets with `script:spotify/<id>.sh` in bindings.tsv, keeping the other columns. Reload with **Cmd+R**. Only grant refresh to the new script after review.
 
 ### Settings
 
-Open **Settings → Plugins** and select **Spotify**. Change the fields and click **Save**. You can also edit `~/.bloodcast/plugin-data/spotify/settings.json` directly. Missing fields use these defaults.
+The scripts retain the previous settings file at `~/.bloodcast/plugin-data/spotify/settings.json`. To override the defaults, create the directory and edit the file directly.
 
 ```json
 {
@@ -129,11 +104,7 @@ Set `volumeStep` to an integer from 1 to 100. Choose `Title only` to hide the ar
 
 Playback and volume commands close the palette immediately. **Now Playing** shows the current track in the palette. If a command fails, the palette shows the error.
 
-By default, all six commands open Spotify if it is closed. Set `autoLaunch` to `false` to leave it closed. Play or Pause requests playback on launch. Automatic track updates never open the app. The optional track display requests an update every five seconds while the Spotify row is visible and Spotify is running. The manifest sets a 15-second expiry for stale data.
-
-Run `scripts/plugin list` to see each package and its permitted decorators. If the state is `changed`, inspect the files and approve the new digest before reloading.
-
-To turn off the plugin, run `scripts/plugin disable spotify` and press **Cmd+R**.
+By default, all six commands open Spotify if it is closed. Set `autoLaunch` to `false` to leave it closed. Play or Pause requests playback on launch. Automatic track updates never open the app. The optional track display requests an update every five seconds while the Spotify row is visible and Spotify is running.
 
 ### Test
 
