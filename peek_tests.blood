@@ -1,0 +1,52 @@
+namespace bloodcast
+
+priv fn two_files(os: Os) -> State {
+    let s = State { os }
+    update(mut s, .SetMode(.Files))
+    s.look.asked = wanted_files(s)
+    take_found(mut s, "${s.look.asked.replace("\n", "\t")}\n/a/one.txt\tt\t100\t2000\t9:41\tToday\n/a/two.png\ti\t100\t2000\t9:41\tToday")
+    s
+}
+
+priv fn peek_part(w: ui.Scene<Msg>, part: str) -> ui.Rect {
+    w.rect_of(main_id().child("peek").child("sheet").child(part)) ?? ui.Rect.zero()
+}
+
+test "the preview takes the room of the list, and goes with the arrows" {
+    let s = two_files(.Linux)
+    assert !previewing(s) && row_at(s, 100.0, HEADER_H + 40.0) == .Some(0u64)
+    update(mut s, .Peek)
+    assert previewing(s) && row_at(s, 100.0, HEADER_H + 40.0) is .None
+    s.look.words = "First line"
+    let w = drawn(s)
+    let (head, text) = (peek_part(w, "head"), peek_part(w, "words_0"))
+    assert w.rect_of(list_id()) is .None && head.y == HEADER_H && head.h == PEEK_HEAD_H
+    assert text.y == head.y + head.h && text.y + text.h == WIN_H - FOOTER_H
+    update(mut s, .Move(1))
+    s.look.words = ""
+    assert previewing(s) && peek_part(drawn(s), "room").h == text.h
+    assert wanted_art(s).contains(peek_art(s.results[1]))
+    update(mut s, .Hide)
+    assert !previewing(s) && s.mode is .Files && !s.want_hide && !wanted_art(s).contains(peek_art(s.results[1]))
+}
+
+test "on a Mac Quick Look shows the file, and the list stays" {
+    let s = two_files(.Mac)
+    update(mut s, .Peek)
+    assert s.look.peek && !previewing(s) && drawn(s).rect_of(list_id()) is .Some(_)
+}
+
+test "only the start of a text is shown, and nothing of what is no text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a")?
+        std.sys.Fs.write("/a/plain", std.bytes.of_str("one\r\ntwo"))?
+        std.sys.Fs.write("/a/long", std.bytes.of_str("é".repeat(PEEK_BYTES)))?
+        // Two bytes to a letter, so an odd start leaves half of one at the end.
+        std.sys.Fs.write("/a/odd", std.bytes.of_str("a${"é".repeat(PEEK_BYTES)}"))?
+        let binary: Vec<u8> = [0x61u8, 0x00u8, 0x62u8]
+        std.sys.Fs.write("/a/binary", binary)?
+        assert text_head("/a/plain") == "one\ntwo"
+        assert text_head("/a/long").len() == PEEK_BYTES && text_head("/a/odd").len() == PEEK_BYTES - 1u64
+        assert text_head("/a/binary") == "" && text_head("/a") == "" && text_head("/a/none") == ""
+    }
+}

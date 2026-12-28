@@ -95,6 +95,8 @@ pub struct Pane {
     pub login: u64 = 0
     /// macOS keeps Bloodcast from reading the clipboard.
     pub denied: bool = false
+    /// Whether a Linux desktop has no place for the icon.
+    pub no_tray: bool = false
     /// Where macOS lets Bloodcast press Cmd+V: 0 nowhere, 1 in some apps, 2 in all.
     pub rights: u64 = 0
     /// The user was sent to System Settings to allow it. True when they find Bloodcast behind its + button.
@@ -109,6 +111,16 @@ pub struct Pane {
     /// The result of the last change.
     pub note: str = ""
     pub note_bad: bool = false
+    /// On Linux Bloodcast draws this window itself. The desktop says whether it is light, and its accent color, or 0.
+    pub light: bool = false
+    pub accent: u32 = 0
+    /// Another window has the keyboard. Nothing in this one is colored then, as on a Mac.
+    pub behind: bool = false
+    pub touch: Touch = Touch {}
+    /// How far the table of shortcuts is scrolled, as rows out of sight are not drawn.
+    pub scroll: f32 = 0.0
+    /// The icons in that table. A window can only show the ones it uploaded itself.
+    pub art: Shelf = Shelf {}
 }
 
 @derive(Eq)
@@ -132,6 +144,9 @@ pub enum PaneMsg {
     KeepHours(i64)
     LookIn(str)
     SearchWith(str)
+    /// How much shows through the glass, and whether the settings window is light, on Linux.
+    SeeThrough(i64)
+    Appear(str)
     ChooseApp
     SkipApp(str)
     KeepApp(str)
@@ -146,6 +161,8 @@ pub enum PaneMsg {
     Suggestion(str)
     Import(ImportMsg)
     Do(Action)
+    /// The pointer or a key did something in a window that Bloodcast draws itself, but chose nothing yet.
+    Touch(TouchMsg)
 }
 
 pub fn pane_note(mut s: State, text: str, bad: bool) {
@@ -167,6 +184,18 @@ pub fn leave_pane(mut s: State) {
 
 /// Apply one message from the settings window. Pure, like `update`.
 pub fn update_pane(mut s: State, move msg: PaneMsg) {
+    if msg is .Touch(t) {
+        touch(mut s.pane.touch, t.clone())
+        return
+    }
+    // Doing anything else ends the typing of an alias.
+    let (named, alias) = (s.pane.touch.alias_of.clone(), s.pane.touch.alias.clone())
+    s.pane.touch = Touch {}
+    apply_pane(mut s, move msg)
+    if named.len() > 0u64 { apply_pane(mut s, .SetAlias { target: named, text: alias }) }
+}
+
+priv fn apply_pane(mut s: State, move msg: PaneMsg) {
     let sure = s.pane.sure
     s.pane.sure = .None
     if msg is .Recorded(_) {
@@ -270,6 +299,14 @@ pub fn update_pane(mut s: State, move msg: PaneMsg) {
             s.changed.push(("web", engine))
             rebuild(mut s)
         }
+        .SeeThrough(n) => {
+            s.prefs.glass = n
+            s.changed.push(("glass", "$n"))
+        }
+        .Appear(how) => {
+            s.prefs.appearance = how.clone()
+            s.changed.push(("appearance", how))
+        }
         .ChooseApp => s.pane.want_app = true,
         .SkipApp(name) => {
             let plain_name = skip_name(name)
@@ -332,6 +369,7 @@ pub fn update_pane(mut s: State, move msg: PaneMsg) {
             update_import(mut s.pane.importing, move m)
         }
         .Do(act) => s.pane.action = act,
+        .Touch(_) => {}
     }
 }
 
@@ -375,6 +413,11 @@ pub enum Control {
     Push { key: str, label: str, danger: bool }
     /// One of several, as pairs of a value and its words.
     Choose { key: str, value: str, choices: Vec<(str, str)> }
+    /// A button that opens a menu of what it can add, the first `split` of them above a line.
+    Add { key: str, label: str, choices: Vec<(str, str)>, split: u64 }
+    /// A slider from 0 to 100, and choices side by side. Only a window that Bloodcast draws itself has them.
+    Slide { key: str, value: i64 }
+    Parts { key: str, value: str, choices: Vec<(str, str)> }
     /// A shortcut that a click records anew. `""` is the one that opens Bloodcast.
     Keys { target: str, caps: str }
 }
@@ -414,18 +457,38 @@ priv fn general_groups(s: State) -> Vec<FormGroup> {
         3 => "Only when Bloodcast runs as an app"
         _ => "Starts hidden, ready for the shortcut"
     }
-    [
+    let out: Vec<FormGroup> = [
         FormGroup { rows: [
-            FormRow { key: "hotkey", title: "Open Bloodcast", sub: if recording { "Esc cancels" } else { "Shows and hides it from any app" }, also: "shortcut hotkey keyboard", controls: [Control.Keys { target: "", caps: std.text.join(s.os.caps(s.prefs.hotkey), " ") }] }
+            FormRow { key: "hotkey", title: "Open Bloodcast", sub: if s.by_hand { "In your desktop’s settings, add a shortcut that runs “bloodcast toggle”" } else if recording { "Esc cancels" } else { "Shows and hides it from any app" }, also: "shortcut hotkey keyboard", controls: if s.by_hand { [] } else { [Control.Keys { target: "", caps: std.text.join(s.os.caps(s.prefs.hotkey), " ") }] } }
         ] }
         FormGroup { rows: [
             FormRow { key: "login", title: "Open at login", sub: login, bad: s.pane.login == 2u64, also: "start startup launch", controls: if s.pane.login == 3u64 { [] } else { [Control.Toggle { key: "login", on: s.pane.login != 0u64 }] } }
-            FormRow { key: "menu_bar", title: s.os.pick("Show in the menu bar", "Show in the system tray"), sub: "A bolt that opens Bloodcast, a view or Settings", also: "icon", controls: [switch_of(s.prefs, .MenuBar)] }
+            FormRow { key: "menu_bar", title: s.os.pick("Show in the menu bar", "Show in the system tray"), sub: if s.pane.no_tray { "This desktop has none. On GNOME, the AppIndicator extension adds one" } else { "A bolt that opens Bloodcast, a view or Settings" }, also: "icon", controls: [switch_of(s.prefs, .MenuBar)] }
         ] }
         FormGroup { rows: [
             FormRow { key: "paste", title: "Paste into other apps", sub: paste_line(s), also: "permission accessibility windows media keys", controls: [Control.Toggle { key: "switch:paste", on: pastes(s) }] }
         ] }
     ]
+    if s.os is .Linux { out.push(FormGroup { rows: [
+        FormRow { key: "glass", title: "See-through glass", sub: "How much of the desktop shows through the search window", also: "transparency opacity transparent look", controls: [Control.Slide { key: "glass", value: s.prefs.glass }] }
+        FormRow { key: "appearance", title: "Settings window", also: "dark light mode theme look", controls: [Control.Parts { key: "appearance", value: s.prefs.appearance.clone(), choices: [(a.0.clone(), a.1.clone()) for a in APPEARANCES] }] }
+    ] }) }
+    out
+}
+
+/// The apps whose copies may be left out from now on, the running ones first. Linux has no panel to choose one in.
+priv fn add_app(s: State) -> Control {
+    let choices: Vec<(str, str)> = []
+    let split: u64 = 0
+    for running in [true, false] {
+        for a in s.apps {
+            let name = skip_name(a.name)
+            if is_running(s.running, a.path, false) != running || s.prefs.skip.contains(name) || choices.find_index(|c| c.0 == name) is .Some(_) { continue }
+            choices.push((name.clone(), a.name.clone()))
+        }
+        if running { split = choices.len() }
+    }
+    .Add { key: "skipped", label: "Add App…", choices, split }
 }
 
 priv fn clipboard_groups(s: State) -> Vec<FormGroup> {
@@ -437,7 +500,7 @@ priv fn clipboard_groups(s: State) -> Vec<FormGroup> {
     if hours.find_index(|h| h.0 == "${s.prefs.clip_hours}") is .None { hours.push(("${s.prefs.clip_hours}", keep_label(s.prefs.clip_hours))) }
     first.push(FormRow { key: "keep", title: "Forget each copy", also: "expire delete hours", controls: [Control.Choose { key: "keep", value: "${s.prefs.clip_hours}", choices: hours }] })
     let skipped = [FormRow { key: "skip:$name", title: name.clone(), also: "ignored disabled apps", controls: [button("unskip:$name", "Remove")] } for name in s.prefs.skip]
-    skipped.push(FormRow { key: "skip_add", title: if s.prefs.skip.len() == 0u64 { "No apps" } else { "" }, also: "ignored disabled apps", controls: [button("skip_add", "Add App…")] })
+    skipped.push(FormRow { key: "skip_add", title: if s.prefs.skip.len() == 0u64 { "No apps" } else { "" }, also: "ignored disabled apps", controls: [if s.os is .Linux { add_app(s) } else { button("skip_add", "Add App…") }] })
     let pins = pin_count(s.clipboard)
     let loose = s.clipboard.len() - pins
     [
@@ -457,7 +520,7 @@ priv fn files_groups(s: State) -> Vec<FormGroup> {
             ]
             foot: s.os.pick("Bloodcast asks Spotlight, which keeps its list on this Mac. Folders you hide from Spotlight stay hidden here.", "Bloodcast looks through your folders itself, and keeps no list. Hidden folders and what Git ignores are left out.")
         }
-        FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Read on this computer by Tesseract, and kept in a private file. Turning this off deletes it"), also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
+        FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Tesseract reads them here, into a private file. Turning this off deletes it"), also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
         if s.os is .Linux { FormGroup { rows: [] } } else { FormGroup { rows: [FormRow { key: "access", title: "Something missing?", sub: "macOS may keep some folders from Bloodcast", also: "permission full disk access privacy", controls: [button("access", "Open System Settings…")] }] } }
     ]
 }
@@ -605,7 +668,7 @@ pub fn binding_rows(s: State) -> Vec<BindingRow> {
     for i in 0..out.len() {
         let target = out[i].target.clone()
         if s.bindings.find_index(|b| b.target == target && (b.refused || b.kept)) is .Some(at) {
-            out[i].about = if s.bindings[at].kept { "Another app keeps this shortcut" } else { s.os.pick("macOS refused this shortcut", "Your desktop refused this shortcut") }
+            out[i].about = if s.bindings[at].kept { "Another app keeps this shortcut" } else if s.by_hand { "This desktop lets no app have shortcuts" } else { s.os.pick("macOS refused this shortcut", "Your desktop refused this shortcut") }
             out[i].bad = true
         }
         if s.pane.recording && s.pane.record_for == target {
@@ -685,6 +748,9 @@ pub fn form(s: State) -> str {
                         put(mut out, fields)
                     }
                     .Keys { target, caps } => put(mut out, ["C", "keys", target.clone(), caps.clone()])
+                    .Add { key, label, choices: _, split: _ } => put(mut out, ["C", "add", key.clone(), label.clone()])
+                    .Slide { key, value } => put(mut out, ["C", "slide", key.clone(), "$value"])
+                    .Parts { key, value, choices: _ } => put(mut out, ["C", "parts", key.clone(), value.clone()])
                 }
             }
         }
@@ -729,6 +795,8 @@ pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
         "keep" => .Some(.KeepHours(std.num.parse_i64(value) ?? 0))
         "files_in" => .Some(.LookIn(value.clone()))
         "web" => .Some(.SearchWith(value.clone()))
+        "glass" => .Some(.SeeThrough(std.num.parse_i64(value) ?? 25))
+        "appearance" => .Some(.Appear(value.clone()))
         "skip_add" => .Some(.ChooseApp)
         "skipped" => .Some(.SkipApp(value.clone()))
         "unskip" => .Some(.KeepApp(rest))

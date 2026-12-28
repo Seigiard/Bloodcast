@@ -17,19 +17,26 @@ concurrency:
 
 jobs:
   linux:
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select Clang 18 and get Blood
+      - name: Get Blood, and what the app is built with
         run: |
-          if ! test -x /usr/lib/llvm-18/bin/clang; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends clang-18
-          fi
+          sudo apt-get update
+          # Blood wants Clang 18, and native/linux 19.
+          sudo apt-get install -y --no-install-recommends clang-18 clang-19 llvm-18 pkg-config wayland-protocols libwayland-bin \
+            libdbus-1-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libwayland-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-xfixes0-dev \
+            libxcb-xinput-dev libxcb-xkb-dev libxcb-xtest0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxext-dev libegl-dev libgles-dev \
+            libegl1 libgles2 libgl1-mesa-dri libfontconfig1 libgdk-pixbuf-2.0-0 librsvg2-2 fonts-noto-color-emoji
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          echo "BLOOD_CC=$PWD/scripts/cc-linux.sh" >> "$GITHUB_ENV"
           ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood pkg fetch
       - run: blood check
@@ -47,3 +54,16 @@ jobs:
           /usr/bin/ruby tests/windows/windows_test.rb
           /usr/bin/ruby tests/password/password_test.rb
           /usr/bin/ruby tests/writing/writing_test.rb
+      - run: ./scripts/make-linux.sh
+      - name: Run the self-check without a window
+        run: |
+          mkdir home frames
+          HOME=$PWD/home BLOODCAST_HEADLESS=1 BLOODCAST_VERIFY_DIR=$PWD/frames timeout 120 ./bloodcast
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: linux-${{ matrix.os }}
+          path: |
+            dist
+            frames
+          retention-days: 7

@@ -1,0 +1,81 @@
+/// The settings window that Bloodcast draws itself, on Linux. What it holds is in `settings_view.blood`.
+namespace bloodcast
+
+struct SettingsWindow {
+    sh: ui.Window
+    w: ui.Scene<Msg>
+    ev: buf<ui.engine.HostEvent>
+    /// What the glass was made for last.
+    light: bool
+    contrast: bool
+}
+
+/// The desktop says whether it is light, and which color its controls have.
+priv fn take_colors(mut s: State) needs { Native } {
+    let said = Native.desktop_colors()
+    let light = said >= 0x1000000u64
+    let accent = (said % 0x1000000u64).to_u32()
+    let contrast = Native.more_contrast() == 1u64
+    if light == s.pane.light && accent == s.pane.accent && contrast == s.more_contrast { return }
+    s.pane.light = light
+    s.pane.accent = accent
+    s.more_contrast = contrast
+    s.dirty = true
+}
+
+priv fn theme_of(s: State) -> ui.tokens.Theme { if pane_light(s) { .Light } else { .Dark } }
+
+fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.WindowHost, Native } {
+    take_colors(mut s)
+    let sh = ui.Window.open(SETTINGS_W, SETTINGS_H, "Bloodcast Settings", theme_of(s), ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: SETTINGS_W, min_h_pt: SETTINGS_H })
+    if !sh.is_open() { return .None }
+    let _ = sh.set_glass(settings_glass(s))
+    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048u64, SETTINGS_W, SETTINGS_H)
+    w.prefer(motion_pref())
+    let q = SettingsWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), light: pane_light(s), contrast: s.more_contrast }
+    q.frame(mut s, true)
+    q.sh.set_visible(true)
+    .Some(q)
+}
+
+/// Draw what changed.
+fn SettingsWindow.frame(mut q: SettingsWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native } {
+    take_colors(mut s)
+    if q.light != pane_light(s) || q.contrast != s.more_contrast {
+        q.light = pane_light(s)
+        q.contrast = s.more_contrast
+        let _ = q.sh.set_theme(theme_of(s))
+        let _ = q.sh.set_glass(settings_glass(s))
+        q.w.invalidate()
+    }
+    let fresh = s.pane.art.prepare(mut q.sh, settings_art(s), Native.scale(1u64), 6u64)
+    if dirty || fresh { q.w.invalidate() }
+    if !(dirty || fresh || q.w.wants_frame() || q.sh.has_pending_submit()) { return }
+    let kind = q.w.step_host_with(s, mut q.sh, draw_settings)
+    if kind is .Idle && !q.sh.has_pending_submit() { return }
+    let _ = q.sh.present(mut q.w, kind, q.w.wants_frame())
+}
+
+/// Take the window's input. Returns false when it was closed from outside.
+fn SettingsWindow.listen(mut q: SettingsWindow, mut s: State) -> bool needs { ui.WindowHost, Native } {
+    std.buf.fill(mut q.ev, no_event())
+    let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut q.ev, 0u64, 32u64)
+    if !q.sh.poll_inputs_with(0u64, mut ev, mut q.w, mut s, ui.OutlineText {}, draw_settings, on_msg) { return false }
+    for i in 0..32u64 {
+        let e = q.ev.get(i)
+        if e.kind == ui.engine.EV_FOCUS || e.kind == ui.engine.EV_BLUR {
+            s.pane.behind = e.kind == ui.engine.EV_BLUR
+            // The user may come back from the desktop's settings.
+            if !s.pane.behind { refresh_pane(mut s) }
+            s.dirty = true
+        } else if e.kind == ui.engine.EV_DOWN && s.pane.touch.popup.key.len() == 0u64 && settings_grip(q.w, e.a.to_f32() / 16.0, e.b.to_f32() / 16.0) {
+            Native.drag_window()
+        }
+    }
+    let y = q.w.scroll_of(settings_scroll_id(s))
+    if y != s.pane.scroll {
+        s.pane.scroll = y
+        q.w.invalidate()
+    }
+    true
+}

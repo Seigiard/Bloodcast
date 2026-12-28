@@ -33,6 +33,8 @@ pub struct Look {
     /// Quick Look is open, and what it shows.
     pub peek: bool = false
     pub peeked: str = ""
+    /// The start of that file where the palette shows it itself, if it is text.
+    pub words: str = ""
     /// It has the keyboard, and not the palette.
     pub away: bool = false
     /// The file whose apps are wanted for the "Open With" menu.
@@ -224,9 +226,10 @@ fn read_facts(told: str) -> Vec<(str, str)> {
 }
 
 /// Keep what is shown beside the list, and Quick Look, on the selected file.
-fn follow_file(mut s: State) needs { Native } {
+fn follow_file(mut s: State) needs { Native, std.sys.Fs } {
     let path = selected_file(s)
-    let about = if s.mode is .Files { path.clone() } else { "" }
+    let own = s.os is .Linux
+    let about = if s.mode is .Files || previewing(s) { path.clone() } else { "" }
     if about != s.look.facts_of {
         s.look.facts.clear()
         if about.len() > 0u64 {
@@ -236,10 +239,13 @@ fn follow_file(mut s: State) needs { Native } {
         s.dirty = true
     }
     // It was closed with its own button.
-    if s.look.peek && s.look.peeked.len() > 0u64 && Native.looking() == 0u64 { s.look.peek = false }
+    if s.look.peek && !own && s.look.peeked.len() > 0u64 && Native.looking() == 0u64 { s.look.peek = false }
     let show = if s.look.peek { path } else { "" }
     if show != s.look.peeked {
-        Native.look(show)
+        if own {
+            s.look.words = if show.len() > 0u64 { head_of(text_head(show), PEEK_CHARS) } else { "" }
+            s.dirty = true
+        } else { Native.look(show) }
         s.look.peeked = show
     }
     if s.look.open_with.len() > 0u64 {

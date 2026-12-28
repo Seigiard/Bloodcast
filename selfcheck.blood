@@ -23,10 +23,17 @@ struct SelfCheck {
     pressed: u64 = 0
 }
 
+/// Where the app `name` is, for the made-up data. On Linux it need not be there.
+priv fn sample_app(os: Os, name: str) -> str { os.pick("/System/Applications/$name.app", "/usr/share/applications/$name.desktop") }
+
 /// Made-up data for the sandbox, with the apps that come with every Mac.
 fn load_fixture(mut s: State) needs { std.sys.Fs } {
     s.home = "/Users/you"
-    add_apps_from(mut s.apps, "/System/Applications", 1u64)
+    if s.os is .Linux {
+        for name in ["Books", "Calendar", "Clock", "Contacts", "Files", "Mail", "Maps", "Music", "Notes", "Photos", "Terminal", "Text Editor", "Videos", "Weather"] { s.apps.push(AppEntry { name: name.clone(), path: sample_app(s.os, name) }) }
+    } else {
+        add_apps_from(mut s.apps, "/System/Applications", 1u64)
+    }
     settle_apps(mut s.apps, s.home)
     s.system = builtin_system(s.os, Desk { tools: TOOLS.clone() })
     s.settings = settings_panes(s.os)
@@ -37,15 +44,15 @@ fn load_fixture(mut s: State) needs { std.sys.Fs } {
     for t in texts { s.snippets.push(SnippetEntry { name: t.0.clone(), preview: preview_of(t.1), body: t.1.clone() }) }
     let clips: Vec<(str, str)> = [("#FF4D63", "Preview"), ("https://github.com/ChloeVPin/Bloodcast", "Safari"), ("Bloodcast is a launcher for macOS, written in Blood.", "Notes")]
     for i in 0..clips.len() { s.clipboard.push(Clip { text: clips[i].0.clone(), at: s.now - 90 * (i.to_i64() + 1), from: clips[i].1.clone() }) }
-    for name in ["Notes", "Calendar"] { s.habits.push(Habit { key: "app:/System/Applications/$name.app", heat: 3.0, at: s.now }) }
-    s.bindings = [Binding { target: "view:clipboard", alias: "cb", shortcut: "shift+cmd+v" }, Binding { target: "app:/System/Applications/Notes.app", alias: "nt" }]
+    for name in ["Notes", "Calendar"] { s.habits.push(Habit { key: "app:${sample_app(s.os, name)}", heat: 3.0, at: s.now }) }
+    s.bindings = [Binding { target: "view:clipboard", alias: "cb", shortcut: "shift+cmd+v" }, Binding { target: "app:${sample_app(s.os, "Notes")}", alias: "nt" }]
     settle_snippets(mut s.snippets)
     s.can_paste = true
     s.front_app = "Notes"
     rebuild(mut s)
 }
 
-/// What Spotlight would say, about files that every Mac has.
+/// What Spotlight would say, about files that every Mac has, or every Linux.
 fn made_up_files(mut s: State) {
     let lines: Vec<str> = [s.look.asked.replace("\n", "\t")]
     let q = s.query.trim()
@@ -55,7 +62,8 @@ fn made_up_files(mut s: State) {
             lines.push("/System/Library/PreferencePanes/$name.prefPane\ti\t${s.now}\t1200\t${9u64 + i}:41\t${if i < 5u64 { "Today" } else { "Yesterday" }}")
         }
     } else {
-        for f in [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] {
+        let there: Vec<(str, str)> = if s.os is .Linux { [("/etc/os-release", "t"), ("/etc/hostname", "t"), ("/usr/share", "d"), ("/usr/share/fonts/Helvetica.ttc", "o")] } else { [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] }
+        for f in there {
             if q.len() == 0u64 || has_words(plain(q), file_name(f.0)) { lines.push("${f.0}\t${f.1}\t${s.now}\t1200\t9:41\tToday") }
         }
     }
@@ -553,6 +561,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         68 => {
             expect(mut c, "and Return narrows the view to that", !s.menu.open && s.mode is .Files && s.only == "t" && c.dropped == 3u64)
             s.prefs.clipboard = true
+            s.clipboard.clear()
             for t in ["third", "second", "first"] { clipboard_push(mut s.clipboard, Clip { text: t.clone(), at: s.now, from: "Notes" }) }
             update(mut s, .SetMode(.Clipboard))
             update(mut s, .Move(1))
@@ -612,8 +621,9 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             expect(mut c, "what a command prints is shown, and that it failed", s.showing.over && s.showing.code == 3u64 && s.results.len() == 3u64 && s.results[1].title == "460G   212G   231G" && s.status_bad)
             save_palette(mut c, s, p, "32-printed")
             let mine = words_of("")
-            let french = words_of("fr-FR") ?? DateWords {}
-            expect(mut c, "macOS says how dates are written", mine is .Some(_) && french.days[0] == "lundi" && french.months[11] == "décembre" && words_of("xx-XX") is .None && words_of("tlh") is .None)
+            // A Linux only knows the languages that were installed.
+            let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { s.os is .Linux }
+            expect(mut c, "the system says how dates are written", mine is .Some(_) && french && words_of("xx-XX") is .None && words_of("tlh") is .None)
             update(mut s, .SetMode(.Emoji))
             // A view keeps what was typed in the one before.
             update(mut s, .SetQuery(""))
@@ -744,10 +754,11 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             // #given
             update(mut s, .SetMode(.All))
             s.decorators = RowDecorators { live_status: true, binding_alias: true, binding_shortcut: true }
-            s.bindings = [Binding { target: "app:/System/Applications/Notes.app", alias: "nt", shortcut: "ctrl+shift+cmd+n" }]
+            let notes = "app:${sample_app(s.os, "Notes")}"
+            s.bindings = [Binding { target: notes.clone(), alias: "nt", shortcut: "ctrl+shift+cmd+n" }]
             // #when
             update(mut s, .SetQuery("nt"))
-            set_accessories(mut s, "app:/System/Applications/Notes.app", [Accessory { kind: .Text, text: "Draft" }])
+            set_accessories(mut s, notes, [Accessory { kind: .Text, text: "Draft" }])
             present_feedback(mut s, .AccessDenied, true)
         }
         97 => {

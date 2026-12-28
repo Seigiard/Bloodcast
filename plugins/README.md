@@ -1,5 +1,7 @@
 # Bloodcast plugins
 
+The plugin manager and the seven packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
+
 ## Manage packages
 
 Open **Settings → Plugins** to see installed packages, including those without preferences. Use the arrow beside an approved package to see its commands and fields. The package switch pauses the whole package. The switch beside a command pauses just that command. Bloodcast reloads automatically. Save or reset edited fields before switching.

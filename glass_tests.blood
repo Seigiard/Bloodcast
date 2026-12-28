@@ -1,0 +1,309 @@
+namespace bloodcast
+
+/// The settings window on Linux, on one page.
+priv fn pane_on(page: Page) -> State {
+    let s = State { os: .Linux }
+    s.home = "/home/me"
+    s.pane.open = true
+    s.pane.page = page
+    s.pane.login = 1
+    s.commands = builtin_commands()
+    s.apps = [AppEntry { name: "App $i", path: "/usr/share/applications/app$i.desktop" } for i in 0..60u64]
+    rebuild(mut s)
+    settle_bindings(mut s)
+    s
+}
+
+priv fn pane_scene(mut s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(2048u64, SETTINGS_W, SETTINGS_H)
+    w.prefer(.Instant)
+    settle_pane(mut s, mut w)
+    w
+}
+
+priv fn settle_pane(mut s: State, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+}
+
+priv fn send_pane(mut s: State, mut w: ui.Scene<Msg>, e: ui.Input) {
+    w.input_with(mut s, e, draw_settings, on_msg)
+    settle_pane(mut s, mut w)
+}
+
+/// Where a control of a page is, by its path under the cards.
+priv fn control_at(w: ui.Scene<Msg>, s: State, card: u64, row: str, key: str) -> ui.Rect {
+    let cards = settings_scroll_id(s).index(card).child("card")
+    w.rect_of(cards.child("row_$row").child(key)) ?? ui.Rect.zero()
+}
+
+test "every page of the settings window draws in light, dark and more contrast" {
+    for light in [false, true] {
+        for more in [false, true] {
+            for i in 0..PAGE_COUNT {
+                let s = pane_on(page_at(i))
+                s.pane.light = light
+                s.more_contrast = more
+                s.pane.note = "Saved"
+                let w = pane_scene(mut s)
+                assert w.node_count() > 40u64 && w.node_count() < 1024u64
+                assert tones(s).light == light && settings_glass(s).tint_alpha == (if more { 1.0 } else { SETTINGS_TINT_ALPHA })
+            }
+        }
+    }
+}
+
+test "the settings window is light or dark after the desktop, unless the user says" {
+    let s = pane_on(.General)
+    assert !pane_light(s)
+    s.pane.light = true
+    assert pane_light(s)
+    update(mut s, .Pane(.Appear("dark")))
+    assert !pane_light(s) && s.changed == [("appearance", "dark")]
+    s.pane.light = false
+    update(mut s, .Pane(.Appear("light")))
+    assert pane_light(s)
+}
+
+test "the color that the desktop asks for is used, except in a window at the back" {
+    let s = pane_on(.General)
+    s.pane.accent = 0xE5A50Au32
+    assert tones(s).accent == ui.Color.from_rgb(0xE5A50Au32, 1.0) && tones(s).on_accent != ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+    // Orange, green and blue keep white words, as on a Mac.
+    for rgb in [0xF7821Bu32, 0x62BA46, 0x007AFF] {
+        s.pane.accent = rgb
+        assert tones(s).on_accent == ui.Color.from_rgb(0xFFFFFFu32, 1.0)
+    }
+    s.pane.behind = true
+    assert tones(s).accent == ui.Color.from_rgb(0x3D3D3Du32, 1.0) && tones(s).lit != tones(s).accent
+}
+
+test "a switch follows the pointer, and turns where it is let go" {
+    let s = pane_on(.General)
+    let w = pane_scene(mut s)
+    let r = control_at(w, s, 1u64, "menu_bar", "switch:menu_bar")
+    assert r.w == SWITCH_W && r.h == SWITCH_H
+    let y = r.y + 10.0
+    let on = s.prefs.menu_bar
+    // A click turns it.
+    send_pane(mut s, mut w, .Down { x: r.x + 30.0, y })
+    send_pane(mut s, mut w, .Up { x: r.x + 30.0, y })
+    assert s.prefs.menu_bar != on && s.pane.touch.held.key == ""
+    // Dragged there and back, nothing changes.
+    let from = if s.prefs.menu_bar { r.x + 40.0 } else { r.x + 4.0 }
+    let far = if s.prefs.menu_bar { r.x + 2.0 } else { r.x + 42.0 }
+    send_pane(mut s, mut w, .Down { x: from, y })
+    send_pane(mut s, mut w, .Move { x: far, y })
+    assert s.pane.touch.held.key == "switch:menu_bar" && s.prefs.menu_bar != on
+    send_pane(mut s, mut w, .Move { x: from, y })
+    send_pane(mut s, mut w, .Up { x: from, y })
+    assert s.prefs.menu_bar != on && s.pane.touch.held.key == ""
+    // Dragged there, it turns.
+    send_pane(mut s, mut w, .Down { x: from, y })
+    send_pane(mut s, mut w, .Move { x: far, y })
+    send_pane(mut s, mut w, .Up { x: far, y })
+    assert s.prefs.menu_bar == on
+}
+
+test "the glass follows its slider, which is saved once" {
+    let s = pane_on(.General)
+    assert scrim_alpha(s) == 0.8
+    let w = pane_scene(mut s)
+    let r = control_at(w, s, 3u64, "glass", "glass")
+    let y = r.y + 12.0
+    send_pane(mut s, mut w, .Down { x: r.x + 47.5, y })
+    send_pane(mut s, mut w, .Move { x: r.x + 85.0, y })
+    assert slid(s, "glass", s.prefs.glass) == 50 && s.prefs.glass == 25 && scrim_alpha(s) == 0.6 && s.changed.len() == 0u64
+    send_pane(mut s, mut w, .Move { x: r.x + 500.0, y })
+    send_pane(mut s, mut w, .Up { x: r.x + 500.0, y })
+    assert s.prefs.glass == 100 && s.changed == [("glass", "100")]
+    s.more_contrast = true
+    assert scrim_alpha(s) > 0.9
+    s.os = .Mac
+    s.more_contrast = false
+    assert scrim_alpha(s) == SCRIM_ALPHA
+}
+
+test "the parts beside each other are chosen by a click and by dragging" {
+    let s = pane_on(.General)
+    let w = pane_scene(mut s)
+    let r = control_at(w, s, 3u64, "appearance", "appearance")
+    let each = r.w / 3.0
+    let y = r.y + 12.0
+    send_pane(mut s, mut w, .Down { x: r.x + each * 2.5, y })
+    send_pane(mut s, mut w, .Up { x: r.x + each * 2.5, y })
+    assert s.prefs.appearance == "dark"
+    send_pane(mut s, mut w, .Down { x: r.x + each * 2.5, y })
+    send_pane(mut s, mut w, .Move { x: r.x + each * 1.4, y })
+    assert s.prefs.appearance == "dark" && s.pane.touch.held.key == "appearance"
+    send_pane(mut s, mut w, .Up { x: r.x + each * 1.4, y })
+    assert s.prefs.appearance == "light" && s.pane.touch.held.key == ""
+}
+
+priv fn hours_menu() -> Popup {
+    Popup { key: "keep", choices: [("$i", "Choice $i") for i in 0..5u64], now: 2, sel: 2, x: 500.0, y: 200.0, w: 180.0 }
+}
+
+test "an open menu lies with its choice over the button, and never leaves the window" {
+    let p = hours_menu()
+    let wide = popup_width(p)
+    assert popup_row(p, p.x + 10.0, p.y + 12.0) == .Some(2u64)
+    assert popup_row(p, p.x + 10.0, p.y + 36.0) == .Some(3u64)
+    assert popup_row(p, p.x + 10.0, p.y + 100.0) is .None && popup_row(p, p.x - 100.0, p.y + 12.0) is .None
+    for at in [(500.0f32, 2.0f32), (770.0, 550.0), (2.0, 300.0)] {
+        p.x = at.0
+        p.y = at.1
+        let (x, y) = popup_place(p, wide, SETTINGS_W, SETTINGS_H)
+        assert x >= 8.0 && y >= 8.0 && x + wide <= SETTINGS_W - 8.0 && y + popup_height(p) <= SETTINGS_H - 8.0
+    }
+}
+
+test "one press opens a menu and chooses from it, and lets go beside it to change nothing" {
+    let s = pane_on(.Clipboard)
+    let w = pane_scene(mut s)
+    let r = control_at(w, s, 0u64, "keep", "keep")
+    let (x, y) = (r.x + 40.0, r.y + 12.0)
+    send_pane(mut s, mut w, .Down { x, y })
+    assert s.pane.touch.popup.key == "keep"
+    send_pane(mut s, mut w, .Move { x, y: y + 24.0 })
+    send_pane(mut s, mut w, .Up { x, y: y + 24.0 })
+    assert s.pane.touch.popup.key == "" && s.changed.len() == 1u64
+    send_pane(mut s, mut w, .Down { x, y })
+    send_pane(mut s, mut w, .Move { x, y: y + 24.0 })
+    send_pane(mut s, mut w, .Move { x: 300.0, y: 500.0 })
+    send_pane(mut s, mut w, .Up { x: 300.0, y: 500.0 })
+    assert s.pane.touch.popup.key == "" && s.changed.len() == 1u64
+    // A click leaves it open for the arrow keys.
+    send_pane(mut s, mut w, .Down { x, y })
+    send_pane(mut s, mut w, .Up { x, y })
+    let before = s.prefs.clip_hours
+    send_pane(mut s, mut w, .Key { key: .End })
+    send_pane(mut s, mut w, .Key { key: .Up })
+    assert s.pane.touch.popup.sel == s.pane.touch.popup.choices.len() - 2u64 && s.prefs.clip_hours == before
+    send_pane(mut s, mut w, .Key { key: .Enter })
+    assert s.pane.touch.popup.key == "" && s.prefs.clip_hours != before
+    send_pane(mut s, mut w, .Down { x, y })
+    send_pane(mut s, mut w, .Up { x, y })
+    send_pane(mut s, mut w, .Key { key: .Escape })
+    assert s.pane.touch.popup.key == "" && !s.pane.close
+}
+
+test "an app is taken out of the history from a menu that scrolls, the running ones first" {
+    let s = pane_on(.Clipboard)
+    s.running = ["/usr/share/applications/app7.desktop"]
+    s.prefs.skip = ["App 0"]
+    let w = pane_scene(mut s)
+    let r = control_at(w, s, 1u64, "skip_add", "skipped")
+    let (x, y) = (r.x + 10.0, r.y + 12.0)
+    send_pane(mut s, mut w, .Down { x, y })
+    send_pane(mut s, mut w, .Up { x, y })
+    let p = s.pane.touch.popup.clone()
+    assert p.key == "skipped" && p.choices[0].1 == "App 7" && p.choices[1].1 == "App 1" && p.split == 1u64 && p.choices.len() == 59u64
+    // Nothing is lit at first, so Return changes nothing. It is a long menu, and still in the window.
+    assert p.sel == 59u64 && popup_rows(p) == 12u64
+    let (_, top) = popup_place(p, popup_width(p), SETTINGS_W, SETTINGS_H)
+    assert top >= 8.0 && top + popup_height(p) <= SETTINGS_H - 8.0
+    for i in 0..13u64 { send_pane(mut s, mut w, .Key { key: .Down }) }
+    assert s.pane.touch.popup.sel == 12u64 && s.pane.touch.popup.first == 1u64
+    let (left, _) = popup_place(p, popup_width(p), SETTINGS_W, SETTINGS_H)
+    send_pane(mut s, mut w, .Wheel { x: left + 40.0, y: top + 60.0, dy: 30.0 })
+    assert s.pane.touch.popup.first == 2u64
+    // The row under the pointer is the one that is drawn there.
+    send_pane(mut s, mut w, .Move { x: left + 40.0, y: top + 18.0 + 24.0 * 3.5 })
+    assert s.pane.touch.popup.sel == 5u64
+    send_pane(mut s, mut w, .Key { key: .End })
+    assert s.pane.touch.popup.first == 47u64 && s.pane.touch.popup.sel == 58u64
+    let last = s.pane.touch.popup.choices[58].0.clone()
+    send_pane(mut s, mut w, .Key { key: .Enter })
+    assert s.pane.touch.popup.key == "" && s.prefs.skip == ["App 0", last.clone()] && s.changed[0].1 == "App 0, $last"
+    // An app is not offered twice.
+    send_pane(mut s, mut w, .Focus { id: settings_scroll_id(s).index(1u64).child("card").child("row_skip_add").child("skipped").child("action") })
+    send_pane(mut s, mut w, .Key { key: .Space })
+    assert s.pane.touch.popup.choices.len() == 58u64
+}
+
+test "a letter goes to the next choice that starts with it" {
+    let t = Touch { popup: Popup { key: "x", choices: [("a", "Alpha"), ("b", "Beta"), ("c", "books"), ("d", "Delta")], now: 4, sel: 4 } }
+    touch(mut t, .Jump("b"))
+    assert t.popup.sel == 1u64
+    touch(mut t, .Jump("B"))
+    assert t.popup.sel == 2u64
+    touch(mut t, .Jump("b"))
+    assert t.popup.sel == 1u64
+    touch(mut t, .Jump("z"))
+    assert t.popup.sel == 1u64
+}
+
+test "an alias counts once the typing is over" {
+    let s = pane_on(.Shortcuts)
+    update(mut s, .Pane(.Touch(.TypeAlias { target: "view:files", text: "f" })))
+    update(mut s, .Pane(.Touch(.TypeAlias { target: "view:files", text: "fi" })))
+    assert s.binding_edits.len() == 0u64
+    update(mut s, .Pane(.Go(.General)))
+    assert s.binding_edits.len() == 1u64 && s.pane.touch.alias_of == "" && s.bindings.find_index(|b| b.target == "view:files" && b.alias == "fi") is .Some(_)
+}
+
+test "the table draws the rows in sight and no others" {
+    let s = pane_on(.Shortcuts)
+    let rows = binding_rows(s)
+    let w = pane_scene(mut s)
+    let list = settings_scroll_id(s)
+    let last = list.child("b_${rows[rows.len() - 1u64].target}")
+    assert w.rect_of(list.child("b_${rows[0].target}")) is .Some(_) && w.rect_of(last) is .None
+    // Further than there is, as after a search that leaves fewer rows.
+    for far in [rows.len().to_f32() * 36.0 - 436.0, 9000.0] {
+        s.pane.scroll = far
+        settle_pane(mut s, mut w)
+        w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 9000.0 }, draw_settings, on_msg)
+        settle_pane(mut s, mut w)
+        assert w.scroll_of(list) == rows.len().to_f32() * 36.0 - 436.0
+    }
+    assert w.rect_of(last) is .Some(_) && w.rect_of(list.child("b_${rows[0].target}")) is .None
+}
+
+test "the table asks for the icons of the rows in sight" {
+    let s = pane_on(.Shortcuts)
+    let some = settings_art(s)
+    assert some.len() > 10u64 && some.len() < 24u64 && some[0].kind is .File && some[0].name.starts_with("/usr/share/applications/")
+    s.pane.scroll = 9000.0
+    assert settings_art(s)[0].name != some[0].name
+    s.pane.page = .About
+    assert settings_art(s).len() == 0u64
+}
+
+test "the window moves by the strip at its top, but not by the controls there" {
+    let s = pane_on(.General)
+    let w = pane_scene(mut s)
+    assert settings_grip(w, 500.0, 20.0) && settings_grip(w, 5.0, 5.0)
+    assert !settings_grip(w, 100.0, 25.0) && !settings_grip(w, 240.0, 25.0) && !settings_grip(w, 752.0, 25.0) && !settings_grip(w, 500.0, 60.0)
+}
+
+test "the look on Linux is in the settings file, and only there" {
+    let bad: Vec<str> = []
+    let p = parse_prefs(default_settings(.Linux), mut bad)
+    assert bad.len() == 0u64 && p.glass == 25 && p.appearance == "auto"
+    assert !default_settings(.Mac).contains("glass =")
+    p = parse_prefs("glass = 60\nappearance = Dark\n", mut bad)
+    assert bad.len() == 0u64 && p.glass == 60 && p.appearance == "dark"
+    p = parse_prefs("glass = 101\nappearance = pink\n", mut bad)
+    assert bad.len() == 2u64 && p.glass == 25 && p.appearance == "auto"
+    let s = pane_on(.General)
+    assert form(s).contains("slide\tglass\t25") && form(s).contains("parts\tappearance\tauto")
+    s.os = .Mac
+    assert !form(s).contains("\tglass\t") && !form(s).contains("appearance")
+}
+
+test "the space bar and Return press what has the keyboard" {
+    let s = pane_on(.General)
+    let w = pane_scene(mut s)
+    let tray = settings_scroll_id(s).index(1u64).child("card").child("row_menu_bar").child("switch:menu_bar").child("action")
+    let on = s.prefs.menu_bar
+    // Through the search field, whose caret must not stay behind.
+    for i in 0..30u64 { if w.focused() != tray { send_pane(mut s, mut w, .Key { key: .Tab }) } }
+    assert w.focused() == tray
+    for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+        send_pane(mut s, mut w, .Key { key })
+        assert s.prefs.menu_bar == (if key is .Enter { !on } else { on })
+    }
+}

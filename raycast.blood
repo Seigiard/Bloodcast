@@ -415,7 +415,7 @@ pub fn map_link(link: str) -> Mapped {
     let path = file || out.starts_with("/") || out.starts_with("~")
     if filled && (path || !starts_safely(pieces)) { return Mapped { bad: "What is filled in would decide what it opens" } }
     if file {
-        let .Some(there) = file_path(out) else { return Mapped { bad: "It is not a file on this Mac" } }
+        let .Some(there) = file_path(out) else { return Mapped { bad: "It is not a file on ${this_os().pick("this Mac", "this computer")}" } }
         out = there
     }
     if out.starts_with("~") && out.len() > 1u64 && !out.starts_with("~/") { return Mapped { bad: "It is in another user’s folder" } }
@@ -717,7 +717,7 @@ pub fn changes_of(kind: ExportKind, rows: Vec<ImportRow>, own: Own) -> Vec<Chang
         if after != own.commands { out.push(ChangedFile { name: "commands.tsv", had: own.had_commands, before: own.commands.clone(), after }) }
         return out
     }
-    let bindings = if own.had_bindings { own.bindings.clone() } else { BINDINGS_HEAD.clone() }
+    let bindings = if own.had_bindings { own.bindings.clone() } else { bindings_head(this_os()) }
     let bound: Map<str, bool> = .new()
     for b in bound_in(own.bindings) { bound.insert(b.0.clone(), true) }
     end_line(mut bindings)
@@ -888,5 +888,5 @@ pub fn import_entry(s: State) -> FormGroup {
     let p = s.pane.importing
     let rows: Vec<FormRow> = [FormRow { key: "import", title: "Snippets and quicklinks", sub: "Choose a file that Raycast’s Export Snippets or Export Quicklinks made", also: "raycast import json", controls: [button("import", "Import…")] }]
     if p.last.len() > 0u64 { rows.push(FormRow { key: "import_last", title: "Last import", sub: p.last.clone(), also: "raycast undo", controls: [danger(s, .UndoImport, "import_undo", "Undo")] }) }
-    FormGroup { title: "From Raycast", rows, foot: "The file is read on this Mac. You see what would change before anything does." }
+    FormGroup { title: "From Raycast", rows, foot: "The file is read on ${this_os().pick("this Mac", "this computer")}. You see what would change before anything does." }
 }

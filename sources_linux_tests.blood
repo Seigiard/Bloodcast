@@ -1,0 +1,119 @@
+namespace bloodcast
+
+const FILES_ENTRY: str = "[Desktop Entry]\nName=Files\nName[de]=Dateien\nName[de_AT]=Dateien (AT)\nName[fr]=Fichiers\nGenericName=File Manager\nKeywords=folder;manager;\nKeywords[de]=Ordner;\nExec=nautilus --new-window %U\nType=Application\nCategories=GNOME;GTK;Utility;\nActions=new-window;\n\n[Desktop Action new-window]\nName=New Window\nExec=nautilus --new-window\n"
+
+test "a desktop file is read in the user's language" {
+    let plain = read_entry(FILES_ENTRY, [])
+    assert plain.app && !plain.unlisted && !plain.hidden
+    assert plain.name == "Files" && plain.plain == "Files" && plain.program == "nautilus"
+    assert plain.words == "File Manager folder manager"
+    // What follows the first part belongs to the app's own menu.
+    assert plain.exec == "nautilus --new-window %U"
+    let german = read_entry(FILES_ENTRY, languages("", "", "de_DE.UTF-8"))
+    assert german.name == "Dateien" && german.plain == "Files" && german.words == "File Manager Ordner"
+    assert read_entry(FILES_ENTRY, languages("", "de_AT.UTF-8", "fr_FR.UTF-8")).name == "Dateien (AT)"
+    assert read_entry(FILES_ENTRY, languages("C", "", "de_DE.UTF-8")).name == "Files"
+}
+
+test "languages come from the first variable that is set" {
+    assert languages("", "", "") == [] && languages("", "", "POSIX") == [] && languages("C.UTF-8", "", "") == []
+    assert languages("", "", "de_AT.UTF-8@euro") == ["de_AT", "de"]
+    assert languages("pt_BR", "fr_FR", "de_DE") == ["pt_BR", "pt"]
+    assert languages("", "eo.UTF-8", "") == ["eo"]
+}
+
+test "the program is what the line really starts" {
+    assert program_of("/usr/bin/gimp-2.10 %U") == "gimp-2.10"
+    assert program_of("env BAMF_DESKTOP_FILE_HINT=/x.desktop /snap/bin/firefox %u") == "firefox"
+    assert program_of("/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=inkscape org.inkscape.Inkscape @@ %F @@") == "inkscape"
+    assert program_of("\"/opt/Some App/some app\" %u") == "Some"
+    assert program_of("python3 /usr/bin/terminator") == "terminator"
+    assert program_of("") == ""
+}
+
+test "an entry is only for the desktops it names" {
+    let e = read_entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\nOnlyShowIn=GNOME;Unity;\n", [])
+    assert e.fits(["ubuntu", "GNOME"]) && !e.fits(["KDE"]) && !e.fits([""])
+    let not = read_entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\nNotShowIn=KDE;\n", [])
+    assert not.fits(["GNOME"]) && !not.fits(["KDE"]) && not.fits([""])
+}
+
+test "pages of the settings are told from apps" {
+    let wifi = read_entry("[Desktop Entry]\nType=Application\nName=Wi-Fi\nExec=gnome-control-center wifi\nNoDisplay=true\nCategories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;\n", [])
+    assert wifi.is_pane(["GNOME"]) && wifi.unlisted
+    assert !read_entry("[Desktop Entry]\nType=Application\nName=Settings\nExec=gnome-control-center\nCategories=GNOME;Settings;\n", []).is_pane(["GNOME"])
+    let effects = read_entry("[Desktop Entry]\nType=Application\nName=Effects\nExec=systemsettings kcm_kwin_effects\nNoDisplay=true\n", [])
+    // They are installed with KWin, and nobody has KDE's settings elsewhere.
+    assert effects.is_pane(["KDE"]) && !effects.is_pane(["GNOME"])
+    assert !read_entry("[Desktop Entry]\nType=Application\nName=System Settings\nExec=systemsettings\n", []).is_pane(["KDE"])
+    assert read_entry("[Desktop Entry]\nType=Application\nName=Appearance\nExec=xfce4-appearance-settings\nCategories=XFCE;GTK;Settings;X-XFCE-SettingsDialog;\n", []).is_pane(["XFCE"])
+}
+
+test "apps are looked for where XDG says, the user's own first" {
+    let usual = data_dirs("/home/ada", "", "")
+    assert usual[0u64] == "/home/ada/.local/share" && usual[1u64] == "/usr/local/share" && usual[2u64] == "/usr/share"
+    assert usual.contains("/var/lib/flatpak/exports/share") && usual.contains("/home/ada/.local/share/flatpak/exports/share")
+    let own = data_dirs("/home/ada", "/data", "/nix/share/:/usr/share:relative:")
+    assert own[0u64] == "/data" && own[1u64] == "/nix/share" && own[2u64] == "/usr/share"
+    assert !own.contains("relative") && !own.contains("")
+}
+
+priv fn lay_entry(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.write_text(path, text) }
+
+priv fn entry_of(name: str, more: str) -> str { "[Desktop Entry]\nType=Application\nName=$name\nExec=$name\n$more" }
+
+test "the list has every app once, and none that is hidden" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("LANG", "")
+        std.sys.Env.Test.set("LC_ALL", "")
+        std.sys.Env.Test.set("LC_MESSAGES", "")
+        let base = "/base"
+        let own = "$base/own/applications"
+        let all = "$base/all/applications/kde"
+        std.sys.Fs.make_dir_all(own)?
+        std.sys.Fs.make_dir_all(all)?
+        std.sys.Fs.make_dir_all("$base/bin")?
+        lay_entry("$base/bin/there", "")
+        lay_entry("$own/editor.desktop", entry_of("My Editor", ""))
+        lay_entry("$own/gone.desktop", entry_of("Gone", "Hidden=true\n"))
+        lay_entry("$base/all/applications/editor.desktop", entry_of("Editor", ""))
+        lay_entry("$base/all/applications/gone.desktop", entry_of("Gone", ""))
+        lay_entry("$base/all/applications/quiet.desktop", entry_of("Quiet", "NoDisplay=true\n"))
+        lay_entry("$base/all/applications/link.desktop", "[Desktop Entry]\nType=Link\nName=Link\nURL=https://a.b\n")
+        lay_entry("$base/all/applications/tried.desktop", entry_of("Tried", "TryExec=there\n"))
+        lay_entry("$base/all/applications/missing.desktop", entry_of("Missing", "TryExec=not-there\n"))
+        lay_entry("$all/okular.desktop", entry_of("Okular", ""))
+        lay_entry("$base/all/applications/page.desktop", entry_of("Page", "NoDisplay=true\nOnlyShowIn=GNOME;\nCategories=X-GNOME-Settings-Panel;\n"))
+        std.sys.Env.Test.set("HOME", base)
+        std.sys.Env.Test.set("PATH", "$base/bin")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "$base/own")
+        std.sys.Env.Test.set("XDG_DATA_DIRS", "$base/all")
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "GNOME")
+        let apps = linux_apps()
+        let mine = [a.name.clone() for a in apps if a.path.starts_with(base)]
+        assert mine == ["My Editor", "Okular", "Tried"]
+        let panes = [p.name.clone() for p in linux_panes() if p.command.starts_with(base)]
+        assert panes == ["Page"]
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "XFCE")
+        assert !([p.name.clone() for p in linux_panes()].contains("Page"))
+    }
+}
+
+test "an app is found by what it is for, behind those that are called so" {
+    let s = State {}
+    s.apps = [
+        AppEntry { name: "Firefox", path: "/a/firefox.desktop", file: "firefox", words: "Web Browser internet www" }
+        AppEntry { name: "Browser Picker", path: "/a/picker.desktop", file: "picker" }
+        AppEntry { name: "Clocks", path: "/a/clocks.desktop", file: "gnome-clocks", words: "time timer alarm" }
+    ]
+    s.query = "browser"
+    rebuild(mut s)
+    assert s.results[0u64].title == "Browser Picker" && s.results[1u64].title == "Firefox"
+    s.query = "alarm"
+    rebuild(mut s)
+    assert s.results[0u64].title == "Clocks"
+    // Two letters stand in too many words.
+    s.query = "ti"
+    rebuild(mut s)
+    for r in s.results { assert r.title != "Clocks" }
+}

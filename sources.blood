@@ -9,6 +9,8 @@ pub struct AppEntry {
     pub place: str = ""
     /// Its file name, when macOS shows another one: people may look for either.
     pub file: str = ""
+    /// What else it can be found by, such as "Web Browser". macOS has nothing of the kind.
+    pub words: str = ""
 }
 
 /// What to call something that is opened, in a message.
@@ -184,8 +186,11 @@ pub fn builtin_system(os: Os, desk: Desk) -> Vec<SystemEntry> {
     out
 }
 
-/// The panes of the system's own settings.
-pub fn settings_panes(os: Os) -> Vec<SystemEntry> { if os is .Linux { linux_panes() } else { mac_panes() } }
+/// The panes of the system's own settings, as far as they are the same on every computer.
+pub fn settings_panes(os: Os) -> Vec<SystemEntry> { if os is .Linux { [] } else { mac_panes() } }
+
+/// The panes there are on this computer.
+pub fn scan_panes(os: Os) -> Vec<SystemEntry> needs { std.sys.Fs, std.sys.Env } { if os is .Linux { linux_panes() } else { settings_panes(os) } }
 
 /// What stands before the first tab.
 priv fn first_part(text: str) -> str { if find_ci("\t", text, 0u64) is .Some(p) { text[0u64..p].clone() } else { text.clone() } }

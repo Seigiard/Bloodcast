@@ -232,3 +232,13 @@ test "the row that records says how to stop and how to remove" {
     update(mut s, .Pane(.StopRecording))
     assert binding_rows(s)[0].bad
 }
+
+test "where no app can have shortcuts, the settings say what to do instead" {
+    let s = opened()
+    assert form(s).contains("Shows and hides it from any app") && form(s).contains("\nC\tkeys\t")
+    s.by_hand = true
+    assert form(s).contains("runs “bloodcast toggle”") && !form(s).contains("\nC\tkeys\t")
+    s.bindings = [Binding { target: "view:clipboard", shortcut: "cmd+j", refused: true }]
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    assert binding_rows(s)[0].about == "This desktop lets no app have shortcuts"
+}

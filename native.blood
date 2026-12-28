@@ -46,6 +46,9 @@ extern service Native {
     fn form_close() = "bloodcast_form_close"
     fn form_event(mut out: [u8]) -> u64 = "bloodcast_form_event"
     fn form_choose_app() = "bloodcast_form_choose_app"
+    fn form_record(on: u64) = "bloodcast_form_record"
+    fn desktop_colors() -> u64 = "bloodcast_desktop_colors"
+    fn drag_window() = "bloodcast_drag_window"
     fn form_choose_export() = "bloodcast_form_choose_export"
     fn form_press(name: [u8]) -> u64 = "bloodcast_form_press"
     fn form_key(ch: u64, code: u64, mods: u64) = "bloodcast_form_key"
@@ -109,6 +112,8 @@ extern service Native {
     fn key_code(ch: u64, cmd: u64, fallback: u64) -> u64 = "bloodcast_key_code"
     fn shortcut_taken(code: u64, mods: u64) -> u64 = "bloodcast_shortcut_taken"
     fn shortcut_kept(code: u64, mods: u64) -> u64 = "bloodcast_shortcut_kept"
+    /// 1 on a desktop where the user has to add the shortcuts, as on many small ones for Linux.
+    fn shortcut_by_hand() -> u64 = "bloodcast_shortcut_by_hand"
     fn scale(settings: u64) -> f32 = "bloodcast_scale"
     fn name_key(name: [u8], mut out: [u8]) -> u64 = "bloodcast_name_key"
     fn draw_icon(kind: u64, box: f32, pt: f32, scale: f32, ink: u32, name: [u8], mut out: [u8]) -> u64 = "bloodcast_draw_icon"
@@ -129,7 +134,11 @@ priv fn push_rect(mut out: Vec<f32>, w: ui.Scene<Msg>, id: ui.Id, radius: f32) {
     out.push(radius)
 }
 
-fn scrim_alpha(s: State) -> f32 { if s.more_contrast { SCRIM_ALPHA_MORE } else { SCRIM_ALPHA } }
+fn scrim_alpha(s: State) -> f32 {
+    if s.more_contrast { return SCRIM_ALPHA_MORE }
+    // On Linux the user chooses, and 25 looks like a Mac. Never so little that words get lost.
+    if s.os is .Linux { 1.0 - slid(s, "glass", s.prefs.glass).to_f32() * 0.008 } else { SCRIM_ALPHA }
+}
 
 /// Move the native glass under the controls where the scene last laid them out. Returns false on
 /// systems without native glass, where `draw` paints its own scrim and controls instead.
@@ -169,6 +178,8 @@ fn running_apps() -> Vec<str> needs { Native } {
 
 /// Give freshly scanned `apps` the names that macOS shows. Those in `known` keep theirs, which saves asking.
 fn show_names(mut apps: Vec<AppEntry>, known: Vec<AppEntry>, home: str) needs { Native } {
+    // On Linux they are in the files the apps were found by.
+    if this_os() is .Linux { return }
     let old: Map<str, str> = Map.new<str, str>()
     for a in known { old.insert(a.path.clone(), a.name.clone()) }
     let shown: Vec<str> = []
