@@ -1,11 +1,11 @@
 // What Linux has no answer for yet, or never will.
 #include "host.h"
-void bloodcast_arrive(void) {}
+// Icons are kept on disk here, so nothing has to be handed over.
+void bloodcast_keep_icon(uint64_t kind, float box, float pt, float scale, uint32_t ink, const uint8_t *name, size_t name_len) { (void)kind; (void)box; (void)pt; (void)scale; (void)ink; (void)name; (void)name_len; }
 void bloodcast_leave(void) {}
 void bloodcast_has_keys(void) {}
 void bloodcast_settings_aside(void) {}
 void bloodcast_settings_back(void) {}
-void bloodcast_announce(const uint8_t *text, size_t text_len) { (void)text; (void)text_len; }
 void bloodcast_right_press(float x, float y, uint64_t control) { (void)x; (void)y; (void)control; }
 uint64_t bloodcast_menu_press(uint64_t row) { (void)row; return 0; }
 uint64_t bloodcast_menu_state(void) { return 0; }

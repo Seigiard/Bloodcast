@@ -40,6 +40,8 @@ typedef struct {
     bool (*display)(Window *w, bool at_pointer, DisplayMetrics *out);
     // Lets the pointer, which is down on it, move it.
     void (*drag)(Window *w);
+    // Shows the pointer as the one for text, or as the arrow again.
+    void (*point)(Window *w, bool text);
 } Backend;
 
 struct Window {
@@ -68,8 +70,17 @@ struct Window {
     uint64_t frames;
     bool missed;       // a frame came while it could not be shown
 
-    ImeCursor ime;
-    char preedit[1024], commit[1024];
+    ImeCursor ime;      // the place to write in, which `ime_told` is once Blood said
+    bool ime_told;
+    char preedit[1024]; // what an input method has not decided on yet
+    char *commits[16];  // what it has, one for each event that waits
+    uint32_t commit_count;
+
+    struct Thing *things; // what is in it (access.h)
+    size_t thing_count;
+    uint64_t chosen; // the one of them that has the keyboard
+    float over_x, over_y; // where the pointer is on it
+    bool over, over_text;
 
     void *own; // the backend's
 };
@@ -90,7 +101,18 @@ xcb_window_t bloodcast_x_helper(void);
 void bloodcast_x_tell(xcb_window_t window, const char *type, uint32_t a, uint32_t b, uint32_t c);
 // Whether the window manager knows `name`, one of `_NET_SUPPORTED`.
 bool bloodcast_x_supports(const char *name);
+bool bloodcast_x_dismissed(void);
+// The display with the pointer, its scale, and what a window there is made of. Whether that can be see-through.
+bool bloodcast_x_place(float *scale, xcb_rectangle_t *on, xcb_visualid_t *visual, uint8_t *depth);
 Keyboard *bloodcast_x_keyboard(void);
+// A pointer other than the arrow, as the desktop has it (pointer.c).
+typedef enum { POINTER_TEXT, POINTER_CROSS } Pointer;
+xcb_cursor_t bloodcast_x_pointer(Pointer which);
+void bloodcast_x_pointers_changed(void);
+// How much larger than usual the user wants everything there.
+float bloodcast_x_scale(void);
+// One of the X resources, such as "Xft.dpi", to free, or NULL.
+char *bloodcast_x_resource(const char *key);
 // What the desktop's settings daemon tells X apps, such as "Net/ThemeName", to free, or NULL.
 char *bloodcast_x_setting(const char *key);
 
@@ -106,6 +128,10 @@ uint32_t bloodcast_wl_serial(void);
 Keyboard *bloodcast_wl_keyboard(void);
 // The surface that has the keyboard, or NULL.
 struct wl_surface *bloodcast_wl_surface(void);
+// Adds where the display is that `w` opened on.
+void bloodcast_wl_origin(const Window *w, float *x, float *y);
+// How many of the desktop's points one of ours is there.
+float bloodcast_wl_shrink(const Window *w);
 
 // --- Other apps (target.c)
 
@@ -113,7 +139,13 @@ struct wl_surface *bloodcast_wl_surface(void);
 bool bloodcast_target_in_front(void);
 void bloodcast_to_target(void);
 bool bloodcast_target_is_terminal(void);
+bool bloodcast_close_windows_of(int64_t pid);
+bool bloodcast_target_is_old_terminal(void);
+bool bloodcast_target_unknown(void);
+char *bloodcast_gnome_front(void);
+bool bloodcast_own_primary(void);
 int64_t bloodcast_target(void);
+uint64_t bloodcast_can_paste(void);
 // Whether one of our windows has the keyboard.
 bool bloodcast_any_focus(void);
 // Whether a Wayland desktop tells which windows there are. It may have none.
@@ -133,6 +165,28 @@ void bloodcast_pressed_in(Window *w);
 bool bloodcast_recorded(uint32_t mods, int32_t key);
 void bloodcast_record_ends(void);
 
+// --- What is in our windows (access.c)
+
+// The pointer is on `w` at that point, or no longer. It is another one over text that can be written in.
+void bloodcast_over(Window *w, bool on, float x, float y);
+void bloodcast_access_free(Window *w);
+
+// --- The screen reader (reader.c)
+
+// Finds out whether there is one, and listens for when there is.
+void bloodcast_reader_find(void);
+// A window came or went, or has the keyboard now.
+void bloodcast_reader_windows(void);
+// The place to write in moved.
+void bloodcast_reader_caret(Window *w);
+// What we are called on the bus of the screen readers, or NULL.
+const char *bloodcast_reader_name(void);
+
+// --- The clipboard (clipboard.c)
+
+// Copies the text that is selected in any app. Returns its byte count, or less than 1.
+int64_t bloodcast_selected_text(uint8_t *out, size_t cap);
+
 // --- Pasting (paste.c)
 
 // How many pastes have not been made yet.
@@ -151,9 +205,14 @@ char *bloodcast_uri_of(const char *path);
 // All windows that are open; NULL ends the list.
 Window **bloodcast_windows(void);
 void bloodcast_push(Window *w, HostEvent ev);
+// What an input method makes of the keys, with the part of it that is being chosen, in bytes. Empty for nothing more.
+void bloodcast_compose(Window *w, const char *text, int32_t from, int32_t to);
+void bloodcast_commit(Window *w, const char *text);
 void bloodcast_push_point(Window *w, uint32_t kind, uint32_t mods, float x, float y);
 void bloodcast_push_wheel(Window *w, uint32_t mods, float dx, float dy);
 void bloodcast_set_focus(Window *w, bool on);
+// How much smaller a window has to be drawn to fit into this many of the desktop's points.
+float bloodcast_shrink(const Window *w, float room_w, float room_h, bool shadow_too);
 // It has another size or scale now.
 void bloodcast_window_sized(Window *w, float w_pt, float h_pt, float scale);
 // Has Blood draw it again, though nothing in it changed.
@@ -167,6 +226,36 @@ void bloodcast_tick_in(Window *w, uint32_t ms);
 // Takes over `map` and `state`.
 void bloodcast_keyboard_set(Keyboard *k, struct xkb_keymap *map, struct xkb_state *state);
 uint32_t bloodcast_keyboard_mods(const Keyboard *k);
-// What a key that went down means to Blood. `code` is one of X, which are those of the kernel and 8 more.
+// A key as it was when it was pressed.
+typedef struct {
+    uint32_t code, sym, text, letter, mods;
+    uint32_t held; // the modifiers as X counts them
+    int32_t named;
+    bool repeat, up;
+} Press;
+// Has the key do what it does in our windows, unless an input method wants it. `code` is one of X, which are those of
+// the kernel and 8 more.
 void bloodcast_key_down(Window *w, Keyboard *k, uint32_t code, bool repeat);
+void bloodcast_key_up(Window *w, Keyboard *k, uint32_t code);
+void bloodcast_press(Window *w, Keyboard *k, const Press *p);
+// Tells Blood what the key means.
+void bloodcast_pressed(Window *w, Keyboard *k, const Press *p);
+// One for `sym`, whatever is on that key.
+Press bloodcast_press_for(uint32_t code, uint32_t sym, uint32_t held);
 bool bloodcast_key_repeats(const Keyboard *k, uint32_t code);
+// The key that `letter` is on, on an American keyboard, or 0.
+uint32_t bloodcast_american_key(uint32_t letter);
+
+// --- Input methods (method.c)
+
+// Finds out which way to one there is. Called before a window opens.
+void bloodcast_method_find(void);
+// Whether an input method may want this key. If so it is out of the caller's hands.
+bool bloodcast_method_takes(Window *w, Keyboard *k, const Press *p);
+// Whether a key that was pressed still waits for it.
+bool bloodcast_method_busy(void);
+// Whether it takes what is typed in the window right now, and may show a list of its own for that.
+bool bloodcast_method_writes(const Window *w);
+// The place to write in moved, came or went, or the keyboard did.
+void bloodcast_method_moved(void);
+void bloodcast_method_gone(Window *w);

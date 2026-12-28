@@ -21,6 +21,8 @@ struct SelfCheck {
     turns: u64 = 0
     /// When a menu row was pressed, by the monotonic clock.
     pressed: u64 = 0
+    /// When the loop turned again after that.
+    woke: u64 = 0
 }
 
 /// Where the app `name` is, for the made-up data. On Linux it need not be there.
@@ -81,13 +83,13 @@ fn expect(mut c: SelfCheck, name: str, ok: bool) needs { Native, std.sys.Stdio }
 
 /// Whether every icon that rows and menus can ask for exists.
 fn icons_complete() -> bool needs { Native } {
-    let names: Vec<str> = ["align-left", "back", "bloodcast", "book", "choose", "clipboard", "command", "equals", "external-link", "file-text", "globe", "info", "link", "more", "out", "return", "search", "sliders", "terminal"]
+    let names: Vec<str> = ["align-left", "back", "bloodcast", "book", "bookmark", "choice", "choice-default", "choose", "clipboard", "command", "dice", "equals", "external-link", "file-text", "globe", "info", "link", "lock", "more", "out", "return", "search", "sliders", "terminal", "timer"]
     for c in builtin_commands() { names.push(c.value.clone()) }
     for e in builtin_system(this_os(), Desk { tools: TOOLS.clone() }) { names.push(e.symbol.clone()) }
     for c in window_commands() { names.push(c.2.clone()) }
     let bytes = Vec.filled<u8>(4096u64, 0u8)
     for n in names {
-        if Native.draw_icon(1u64, 16.0, 16.0, 1.0, 0xFFFFFFu32, n, mut bytes) != 16u64 { return false }
+        if Native.draw_icon(1u64, 1u64, 16.0, 16.0, 1.0, 0xFFFFFFu32, n, mut bytes) != 16u64 { return false }
     }
     true
 }
@@ -103,7 +105,7 @@ fn undrawn_emoji(s: State) -> (u64, u64) needs { Native } {
     for e in s.emoji.list {
         if e.symbol { continue }
         all += 1u64
-        if Native.draw_icon(2u64, EMOJI_BOX, EMOJI_PT, 1.0, 0u32, e.text, mut bytes) == 0u64 { missing += 1u64 }
+        if Native.draw_icon(2u64, 1u64, EMOJI_BOX, EMOJI_PT, 1.0, 0u32, e.text, mut bytes) == 0u64 { missing += 1u64 }
     }
     (all, missing)
 }
@@ -181,13 +183,15 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
     let now = std.sys.Clock.now()
     if c.due == 0u64 { c.due = now + step_delay(c, s.headless) }
     c.turns += 1u64
+    if c.woke == 0u64 { c.woke = now }
     if now < c.due || (s.headless && c.turns < 3u64) { return }
     // The main loop handles actions and hide requests after this check.
     if c.turns == 1u64 && (s.want_hide || !(s.action is .None)) { return }
-    // Some things take a slow Mac a few seconds: to bring Settings to the front, to open the palette beside it,
-    // to make the first picture of a file, to hand over a key, and to close Quick Look. They have to happen, but not
-    // by the next step.
+    // Some things take a slow Mac a few seconds: to bring another app or Settings to the front, to open the palette
+    // beside it, to make the first picture of a file, to hand over a key, and to close Quick Look. They have to happen,
+    // but not by the next step.
     let there = match c.step {
+        10 => !p.visible
         31 | 43 => s.pane.note_bad
         32 => s.prefs.hotkey == "ctrl+option+k"
         49 => Native.form_state() == 31u64
@@ -454,11 +458,14 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             expect(mut c, "without Settings there is no Dock icon (state $menus)", menus == 3u64)
             // The history is off by now, so the loop sleeps for TURN_IDLE_MS unless something wakes it.
             c.pressed = now
+            c.woke = 0u64
             let _ = Native.menu_press(3u64)
         }
         48 => {
-            let waited = (now - c.pressed) / 1000000u64
-            expect(mut c, "a menu row wakes the sleeping loop ($waited ms)", waited < 1000u64)
+            // When the palette is there is said too, because a slow Mac can take a second over its first picture.
+            let woke = (c.woke - c.pressed) / 1000000u64
+            let shown = if p.shown_at > c.pressed { (p.shown_at - c.pressed) / 1000000u64 } else { 0u64 }
+            expect(mut c, "a menu row wakes the sleeping loop ($woke ms, shown after $shown ms)", woke < 1000u64)
             expect(mut c, "and opens the view it names", p.visible && s.mode is .Snippets)
             let _ = Native.menu_press(5u64)
         }
@@ -480,8 +487,8 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             let large = large_art(s.results[0])
             let icon = !(s.art.find(large) == ui.ImageId.none())
             let room = Vec.filled<u8>(262144u64, 0u8)
-            let coming = !icon && Native.draw_icon(0u64, large.size, large.pt, Native.scale(0u64), large.ink, large.name, mut room) == ICON_LATER
-            if !shows_picture(s) { std.sys.Stdio.eprintln("[verify] note: macOS made no picture of the file (its icon is there: $icon, or on its way: $coming)") }
+            let coming = !icon && Native.draw_icon(0u64, 1u64, large.size, large.pt, Native.scale(0u64), large.ink, large.name, mut room) == ICON_LATER
+            if !shows_picture(s) { std.sys.Stdio.eprintln("[verify] note: the system made no picture of the file (its icon is there: $icon, or on its way: $coming)") }
             expect(mut c, "Files shows what was found, with facts and a picture or an icon", s.results.len() == 4u64 && s.look.facts.len() > 3u64 && (shows_picture(s) || icon || coming))
             save_palette(mut c, s, p, "23-files")
             update(mut s, .OpenFilter)
@@ -624,6 +631,9 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             // A Linux only knows the languages that were installed.
             let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { s.os is .Linux }
             expect(mut c, "the system says how dates are written", mine is .Some(_) && french && words_of("xx-XX") is .None && words_of("tlh") is .None)
+            let now = Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }
+            let facts = [fact_answer(f, fact_from_system(f), now).text.clone() for f in [Fact.Storage, .Memory, .Uptime, .System, .Name, .Address, .Battery]]
+            expect(mut c, "the computer tells about itself (${facts[0]}, ${facts[1]}, on for ${facts[2]}, ${facts[3]}, battery ${facts[6]})", facts[0].ends_with(" free") && facts[1].ends_with(" in use") && facts[2] != "0 minutes" && facts[3].starts_with(s.os.pick("macOS ", "")) && facts[3] != "Unknown" && facts[4] != "Unknown" && facts[5].len() > 0u64 && facts[6].len() > 0u64)
             update(mut s, .SetMode(.Emoji))
             // A view keeps what was typed in the one before.
             update(mut s, .SetQuery(""))
@@ -751,6 +761,51 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             expect(mut c, "a copy can be turned into something else", s.menu.open && s.menu.items.any(|m| m.label == "snake_case"))
             save_palette(mut c, s, p, "47-recast")
             update(mut s, .CloseMenu)
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("new password"))
+            s.dirty = true
+        }
+        97 => {
+            expect(mut c, "a password is made up", s.results.len() > 0u64 && s.results[0].kind is .Calculator && s.results[0].title.len() == 20u64 && s.chance.secret == s.results[0].title)
+            save_palette(mut c, s, p, "48-password")
+            update(mut s, .SetQuery("#ff8800"))
+            s.dirty = true
+        }
+        98 => {
+            expect(mut c, "a color is written another way", s.results.len() > 0u64 && s.results[0].title == "rgb(255, 136, 0)")
+            save_palette(mut c, s, p, "49-color")
+            s.awake = -1
+            update(mut s, .SetQuery("awake"))
+            s.dirty = true
+        }
+        99 => {
+            expect(mut c, "what keeps the computer awake can be stopped", s.results.len() > 3u64 && s.results[0].title == "Stop Keeping Awake")
+            save_palette(mut c, s, p, "50-awake")
+            s.awake = 0
+            update(mut s, .SetMode(.Processes))
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        100 => {
+            expect(mut c, "what runs is listed, an app and its helpers in one row", s.results.len() == 4u64 && s.results[0].title == "Browser" && s.results[2].title == "node")
+            save_palette(mut c, s, p, "51-processes")
+            update(mut s, .SetMode(.All))
+            set_timer(mut s, Timer { secs: 240, name: "Tea" }, s.now)
+            set_timer(mut s, Timer { secs: 5400 }, s.now)
+            update(mut s, .SetQuery(""))
+            tick(mut s, s.now + 15)
+            s.dirty = true
+        }
+        101 => {
+            expect(mut c, "running timers stand on top with the time left", s.results.len() > 2u64 && s.results[0].title == "Tea" && s.results[0].note == "3:45 left" && s.results[1].note == "1:29:45 left")
+            save_palette(mut c, s, p, "52-timers")
+            s.timers.clear()
+            update(mut s, .SetQuery("timer 25 min tea"))
+            s.dirty = true
+        }
+        102 => {
+            expect(mut c, "a timer starts from the search", s.results.len() > 0u64 && s.results[0].title == "Start 25 Minute Timer")
+            save_palette(mut c, s, p, "53-timer")
             // #given
             update(mut s, .SetMode(.All))
             s.decorators = RowDecorators { live_status: true, binding_alias: true, binding_shortcut: true }
@@ -761,7 +816,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             set_accessories(mut s, notes, [Accessory { kind: .Text, text: "Draft" }])
             present_feedback(mut s, .AccessDenied, true)
         }
-        97 => {
+        103 => {
             // #then
             let row = list_id().index(0u64)
             let badge = p.w.rect_of(row.child("alias")) ?? ui.Rect.zero()
@@ -771,21 +826,21 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             expect(mut c, "alias, status and shortcut fit before Actions", badge.w > 0.0 && badge.x + badge.w <= detail.x && detail.w > 0.0 && detail.x + detail.w <= caps.x && caps.w > 0.0 && caps.x + caps.w <= more.x)
             let link = p.w.rect_of(footer_id().child("access")) ?? ui.Rect.zero()
             expect(mut c, "permission recovery stays in the palette", p.visible && link.w > 0.0 && link.x + link.w <= WIN_W)
-            save_palette(mut c, s, p, "48-permission")
+            save_palette(mut c, s, p, "54-permission")
             plugin_event(mut s, "working\t", true)
         }
-        98 => {
+        104 => {
             expect(mut c, "no copy while a command is running", p.w.rect_of(footer_id().child("primary")) is .None)
             plugin_event(mut s, "replace\tDobrý deň. Ako sa máte?\nĎakujem za pomoc.", true)
         }
-        99 => {
+        105 => {
             let copy = p.w.rect_of(footer_id().child("primary")) ?? ui.Rect.zero()
             let replace = p.w.rect_of(footer_id().child("replace")) ?? ui.Rect.zero()
             expect(mut c, "copy and replace fit in the palette", replace.w > 0.0 && replace.x + replace.w <= copy.x && copy.w > 0.0 && copy.x + copy.w <= WIN_W)
-            save_palette(mut c, s, p, "49-result")
+            save_palette(mut c, s, p, "55-result")
             post_click(p.sh, copy.x + copy.w / 2.0, copy.y + copy.h / 2.0)
         }
-        100 => {
+        106 => {
             expect(mut c, "one click produces a single copy action", c.dropped == 8u64)
             c.failed -= 1u64
             c.finished = true
@@ -805,7 +860,7 @@ fn made_up_import(mut s: State) {
         Exported { name: "GitHub", body: "https://github.com/explore" }
         Exported { name: "DuckDuckGo", body: "https://duckduckgo.com/?q={argument}" }
         Exported { name: "Long", body: "https://example.com/a/long/address/that/goes/on/over/more/than/one/line/so/that/it/has/to/wrap?and=on&then=some", extra: "Safari" }
-        Exported { name: "Paste into a search", body: "https://example.com/{selection}" }
+        Exported { name: "Paste into a search", body: "https://example.com/{browser-tab}" }
     ]
     let own = Own { commands: "GitHub\turl\thttps://github.com\n" }
     p.known = known_of(.Links, own)

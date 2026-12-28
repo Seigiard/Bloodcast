@@ -42,6 +42,7 @@ test "subtitle matches are penalized below title matches" {
     assert title_hit > sub_hit
     assert sub_hit > 0
     assert best_score("", "Anything", "Else") == 0
+    assert best_score("mail inbox", "Inbox", "Mail") > 0 && best_score("mail outbox", "Inbox", "Mail") == -1
 }
 
 test "ascii case helpers" {

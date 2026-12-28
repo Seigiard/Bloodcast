@@ -121,7 +121,8 @@ static void path(Shape *s, const char *d) {
     }
 }
 
-typedef struct { Shape shape; float stroke; bool fill; } Glyph;
+// What is drawn with a pen, or with `fill` as a whole, and the parts that are solid.
+typedef struct { Shape shape, solid; float stroke; bool fill; } Glyph;
 
 static bool read_glyph(const char *name, Glyph *g) {
     const char *svg = NULL;
@@ -131,10 +132,10 @@ static bool read_glyph(const char *name, Glyph *g) {
     g->stroke = value_of(svg, head, "stroke-width");
     const char *none = strstr(svg, "fill=\"none\"");
     g->fill = !none || none > head;
-    Shape *s = &g->shape;
     const char *turned = strstr(svg, "rotate(");
     for (const char *tag = strchr(head, '<'); tag; tag = strchr(tag + 1, '<')) {
-        const char *end = strchrnul(tag, '>');
+        const char *end = strchrnul(tag, '>'), *bare = strstr(tag, "stroke=\"none\"");
+        Shape *s = bare && bare < end ? &g->solid : &g->shape;
         if (!strncmp(tag, "<path", 5)) {
             const char *d = strstr(tag, " d=\"");
             if (d) path(s, d + 4);
@@ -155,6 +156,7 @@ static bool read_glyph(const char *name, Glyph *g) {
     }
     if (turned) {
         const char *at = turned + 7;
+        Shape *s = &g->shape;
         float a = number(&at) * (float)M_PI / 180, cx = number(&at), cy = number(&at), c = cosf(a), n = sinf(a);
         for (int i = 0; i < s->count; i++) {
             Line l = s->lines[i];
@@ -173,12 +175,12 @@ static float distance2(Line l, float x, float y) {
     return ex * ex + ey * ey;
 }
 
-// How much of each pixel the glyph covers. `near` has room for side * side.
-static void cover(const Glyph *g, float by, float ox, float oy, size_t side, float *near, uint8_t *out) {
-    float r = g->stroke * by / 2, reach = r + 1.5f;
+// Adds how much of each pixel a shape covers, drawn with a pen of radius `r`. `near` has room for side * side.
+static void cover_with(const Shape *s, float r, bool fill, float by, float ox, float oy, size_t side, float *near, uint8_t *out) {
+    float reach = r + 1.5f;
     for (size_t i = 0; i < side * side; i++) near[i] = 1e6f;
-    for (int i = 0; i < g->shape.count; i++) {
-        Line l = g->shape.lines[i];
+    for (int i = 0; i < s->count; i++) {
+        Line l = s->lines[i];
         l = (Line){ l.x0 * by + ox, l.y0 * by + oy, l.x1 * by + ox, l.y1 * by + oy };
         int left = (int)floorf(fminf(l.x0, l.x1) - reach), right = (int)ceilf(fmaxf(l.x0, l.x1) + reach);
         int top = (int)floorf(fminf(l.y0, l.y1) - reach), bottom = (int)ceilf(fmaxf(l.y0, l.y1) + reach);
@@ -193,11 +195,11 @@ static void cover(const Glyph *g, float by, float ox, float oy, size_t side, flo
         for (size_t x = 0; x < side; x++) {
             size_t i = y * side + x;
             float d = sqrtf(near[i]);
-            if (g->fill) {
+            if (fill) {
                 int turns = 0;
                 float px = (float)x + 0.5f, py = (float)y + 0.5f;
-                for (int k = 0; k < g->shape.count; k++) {
-                    Line l = g->shape.lines[k];
+                for (int k = 0; k < s->count; k++) {
+                    Line l = s->lines[k];
                     float y0 = l.y0 * by + oy, y1 = l.y1 * by + oy;
                     if ((y0 <= py) == (y1 <= py)) continue;
                     float at = l.x0 * by + ox + (py - y0) / (y1 - y0) * (l.x1 - l.x0) * by;
@@ -205,9 +207,16 @@ static void cover(const Glyph *g, float by, float ox, float oy, size_t side, flo
                 }
                 if (turns) d = -d;
             }
-            out[i] = (uint8_t)lroundf(255 * fminf(1, fmaxf(0, r + 0.5f - d)));
+            uint8_t much = (uint8_t)lroundf(255 * fminf(1, fmaxf(0, r + 0.5f - d)));
+            if (much > out[i]) out[i] = much;
         }
     }
+}
+
+static void cover(const Glyph *g, float by, float ox, float oy, size_t side, float *near, uint8_t *out) {
+    memset(out, 0, side * side);
+    cover_with(&g->shape, g->stroke * by / 2, g->fill, by, ox, oy, side, near, out);
+    if (g->solid.count) cover_with(&g->solid, 0, true, by, ox, oy, side, near, out);
 }
 
 static float linear(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
@@ -240,6 +249,6 @@ bool bloodcast_glyph(const char *name, float pt, float scale, uint32_t ink, size
         if (span > 0.02f) a = (linear(back + a * (light - back)) - dark) / span;
         out[i * 4] = (uint8_t)(ink >> 16), out[i * 4 + 1] = (uint8_t)(ink >> 8), out[i * 4 + 2] = (uint8_t)ink, out[i * 4 + 3] = (uint8_t)lroundf(a * 255);
     }
-    free(near), free(mask), free(best), free(g.shape.lines);
+    free(near), free(mask), free(best), free(g.shape.lines), free(g.solid.lines);
     return true;
 }

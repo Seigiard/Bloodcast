@@ -21,6 +21,10 @@ struct wl_interface;
 char *bloodcast_text_of(const uint8_t *bytes, size_t len);
 uint64_t bloodcast_put_text(const char *text, uint8_t *out, size_t cap);
 void bloodcast_tell(const uint8_t *text, size_t len);
+// Shows it ourselves for `ms`, where the desktop has no notifications (say.c). And whether this process was started to.
+void bloodcast_say(const char *text, int32_t ms);
+bool bloodcast_said(void);
+uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *command, size_t len);
 // printf into a string to free.
 char *bloodcast_format(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
@@ -35,6 +39,9 @@ void bloodcast_add_bytes(Text *t, const void *more, size_t len);
 
 // The whole of a small file, or NULL. To free.
 char *bloodcast_read_file(const char *path, size_t *len);
+// A line of our own that outlives the session, by its name: reads it, to free, or writes it, or with NULL drops it.
+char *bloodcast_kept(const char *name);
+void bloodcast_keep(const char *name, const char *text);
 // Straight RGBA, not made smaller.
 bool bloodcast_write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
 
@@ -70,6 +77,9 @@ DBusConnection *bloodcast_bus(void);
 int bloodcast_bus_fd(void);
 void bloodcast_keep_old_bus(int fd);
 void bloodcast_leave_old_bus(void);
+// Has the loop listen to one more, which is ours alone, and ends it.
+void bloodcast_join_bus(DBusConnection *with);
+void bloodcast_part_bus(DBusConnection *with);
 // Sends `call` and hands the answer to `done`, or NULL when none came. Takes over `call`.
 void bloodcast_ask(DBusConnection *bus, DBusMessage *call, int timeout_ms, void (*done)(DBusMessage *, void *), void *data);
 
@@ -113,6 +123,10 @@ uint64_t bloodcast_desktop_colors(void);
 
 typedef enum { DESKTOP_OTHER, DESKTOP_GNOME, DESKTOP_KDE, DESKTOP_SWAY, DESKTOP_HYPRLAND, DESKTOP_COSMIC, DESKTOP_NIRI } Desktop;
 Desktop bloodcast_desktop(void);
+
+// Whether the user can choose a color from the screen, and is doing so now.
+bool bloodcast_can_pick(void);
+bool bloodcast_picks_color(void);
 
 // How many files are still to be read or had a picture made of them.
 uint64_t bloodcast_texts_unread(void);

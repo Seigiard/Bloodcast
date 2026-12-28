@@ -181,6 +181,8 @@ test "one press opens a menu and chooses from it, and lets go beside it to chang
     send_pane(mut s, mut w, .Key { key: .End })
     send_pane(mut s, mut w, .Key { key: .Up })
     assert s.pane.touch.popup.sel == s.pane.touch.popup.choices.len() - 2u64 && s.prefs.clip_hours == before
+    let n = s.pane.touch.popup.choices.len()
+    assert spoken_pane(s) == "${s.pane.touch.popup.choices[n - 2u64].1}, ${n - 1u64} of $n"
     send_pane(mut s, mut w, .Key { key: .Enter })
     assert s.pane.touch.popup.key == "" && s.prefs.clip_hours != before
     send_pane(mut s, mut w, .Down { x, y })
@@ -252,12 +254,12 @@ test "the table draws the rows in sight and no others" {
     let last = list.child("b_${rows[rows.len() - 1u64].target}")
     assert w.rect_of(list.child("b_${rows[0].target}")) is .Some(_) && w.rect_of(last) is .None
     // Further than there is, as after a search that leaves fewer rows.
-    for far in [rows.len().to_f32() * 36.0 - 436.0, 9000.0] {
+    for far in [TABLE_ROW_GAP + rows.len().to_f32() * 36.0 - 436.0, 9000.0] {
         s.pane.scroll = far
         settle_pane(mut s, mut w)
         w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 9000.0 }, draw_settings, on_msg)
         settle_pane(mut s, mut w)
-        assert w.scroll_of(list) == rows.len().to_f32() * 36.0 - 436.0
+        assert w.scroll_of(list) == TABLE_ROW_GAP + rows.len().to_f32() * 36.0 - 436.0
     }
     assert w.rect_of(last) is .Some(_) && w.rect_of(list.child("b_${rows[0].target}")) is .None
 }
@@ -268,7 +270,12 @@ test "the table asks for the icons of the rows in sight" {
     assert some.len() > 10u64 && some.len() < 24u64 && some[0].kind is .File && some[0].name.starts_with("/usr/share/applications/")
     s.pane.scroll = 9000.0
     assert settings_art(s)[0].name != some[0].name
+    s.pane.page = .Files
+    assert settings_art(s).len() == 0u64
+    // Bloodcast's own icon has no name.
     s.pane.page = .About
+    assert settings_art(s).len() == 1u64 && settings_art(s)[0].kind is .File && settings_art(s)[0].name == ""
+    s.pane.find = "update"
     assert settings_art(s).len() == 0u64
 }
 
@@ -305,5 +312,320 @@ test "the space bar and Return press what has the keyboard" {
     for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
         send_pane(mut s, mut w, .Key { key })
         assert s.prefs.menu_bar == (if key is .Enter { !on } else { on })
+    }
+}
+
+/// Press a key in the window as it is on the screen, with all that follows.
+priv fn press_pane(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) {
+    s.pane.close = false
+    send_pane(mut s, mut w, .Key { key, mods })
+    for _i in 0..2u64 {
+        follow_keyboard(mut s, mut w, true)
+        s.pane.scroll = w.scroll_of(settings_scroll_id(s))
+        settle_pane(mut s, mut w)
+    }
+}
+
+priv fn with_ctrl(mut s: State, mut w: ui.Scene<Msg>, ch: u32) { press_pane(mut s, mut w, .Char { ch }, ui.Mods { cmd: true }) }
+
+/// The window as it opens: the pages have the keyboard.
+priv fn opened_pane(mut s: State) -> ui.Scene<Msg> {
+    let w = pane_scene(mut s)
+    s.pane.touch.seek = pages_id()
+    follow_keyboard(mut s, mut w, false)
+    settle_pane(mut s, mut w)
+    w
+}
+
+priv fn type_in_pane(mut s: State, mut w: ui.Scene<Msg>, text: str) {
+    send_pane(mut s, mut w, .Commit { text: text.clone() })
+    follow_keyboard(mut s, mut w, true)
+    settle_pane(mut s, mut w)
+}
+
+test "the arrows go through the pages as soon as the window opens" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    let pages = w.focused()
+    assert !pages.is_none()
+    for step in [(ui.KeyIn.Down, Page.Clipboard), (ui.KeyIn.Down, Page.Files), (ui.KeyIn.Up, Page.Clipboard), (ui.KeyIn.End, Page.About), (ui.KeyIn.Down, Page.About), (ui.KeyIn.Home, Page.General), (ui.KeyIn.Up, Page.General)] {
+        press_pane(mut s, mut w, step.0, ui.Mods {})
+        assert s.pane.page == step.1 && w.focused() == pages
+    }
+    // The pages are one stop for Tab, between the search and what is on the page.
+    press_pane(mut s, mut w, .Tab, ui.Mods {})
+    assert w.focused() == settings_scroll_id(s).index(0u64).child("card").child("row_hotkey").child("keys_").child("action")
+    press_pane(mut s, mut w, .Tab, ui.Mods { shift: true })
+    assert w.focused() == pages
+    press_pane(mut s, mut w, .Tab, ui.Mods { shift: true })
+    press_pane(mut s, mut w, .Down, ui.Mods {})
+    assert w.focused() == pages && s.pane.page is .General
+    // During a search no page is chosen. The way down starts at the first, the way up at the last.
+    for up in [false, true] {
+        with_ctrl(mut s, mut w, 'f')
+        type_in_pane(mut s, mut w, "clip")
+        press_pane(mut s, mut w, .Down, ui.Mods {})
+        assert s.pane.find == "clip" && w.focused() == pages
+        press_pane(mut s, mut w, if up { .Up } else { .Down }, ui.Mods {})
+        assert s.pane.find == "" && s.pane.page == (if up { Page.About } else { Page.General })
+    }
+}
+
+test "a click in the sidebar opens the page under it, and the arrows go on from there" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    let top = (w.rect_of(w.focused()) ?? ui.Rect.zero()).y
+    for i in [3u64, 0, 5, 2] {
+        send_pane(mut s, mut w, .Down { x: 60.0, y: top + i.to_f32() * 30.0 + 12.0 })
+        send_pane(mut s, mut w, .Up { x: 60.0, y: top + i.to_f32() * 30.0 + 12.0 })
+        assert s.pane.page == page_at(i)
+    }
+    press_pane(mut s, mut w, .Down, ui.Mods {})
+    assert s.pane.page is .Search
+}
+
+test "a click on a button leaves the keyboard where it was, and one in a field takes it there" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    let pages = w.focused()
+    let tray = control_at(w, s, 1u64, "menu_bar", "switch:menu_bar")
+    let (on, x, y) = (s.prefs.menu_bar, tray.x + 20.0, tray.y + 10.0)
+    for e in [ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+        send_pane(mut s, mut w, e)
+        follow_keyboard(mut s, mut w, false)
+        assert s.pane.focus == pages
+    }
+    assert s.prefs.menu_bar != on && w.focused() == pages
+    press_pane(mut s, mut w, .Down, ui.Mods {})
+    assert s.pane.page is .Clipboard
+    // The button that has the keyboard goes away.
+    let row = settings_scroll_id(s).index(1u64).child("card").child("row_skip:${s.prefs.skip[0]}")
+    let button = row.child("unskip:${s.prefs.skip[0]}").child("action")
+    for _i in 0..9u64 { if w.focused() != button { press_pane(mut s, mut w, .Tab, ui.Mods {}) } }
+    assert w.focused() == button
+    let n = s.prefs.skip.len()
+    press_pane(mut s, mut w, .Space, ui.Mods {})
+    assert s.prefs.skip.len() == n - 1u64 && w.focused() == pages
+    let field = w.rect_of(find_id()) ?? ui.Rect.zero()
+    for e in [ui.Input.Down { x: field.x + 5.0, y: field.y + 5.0 }, ui.Input.Up { x: field.x + 5.0, y: field.y + 5.0 }] { send_pane(mut s, mut w, e) }
+    follow_keyboard(mut s, mut w, false)
+    assert w.focused() == find_id() && s.pane.focus == find_id()
+    // Typing goes on after a click on what was found.
+    type_in_pane(mut s, mut w, "histo")
+    let found = settings_scroll_id(s).index(0u64).child("card").child("row_clipboard").child("switch:clipboard")
+    let r = w.rect_of(found) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    for e in [ui.Input.Down { x: r.x + 20.0, y: r.y + 10.0 }, ui.Input.Up { x: r.x + 20.0, y: r.y + 10.0 }] {
+        send_pane(mut s, mut w, e)
+        follow_keyboard(mut s, mut w, false)
+    }
+    type_in_pane(mut s, mut w, "r")
+    assert s.pane.find == "histor" && !s.prefs.clipboard
+}
+
+test "the keyboard does not wait for ever for what is not there" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    let pages = w.focused()
+    s.pane.touch.seek = ui.key("nothing")
+    s.dirty = false
+    for _i in 0..20u64 { follow_keyboard(mut s, mut w, false) }
+    assert s.pane.touch.seek.is_none() && w.focused() == pages
+}
+
+test "Ctrl+F goes to the search of the settings, or to that of the table" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    with_ctrl(mut s, mut w, 'f')
+    type_in_pane(mut s, mut w, "history")
+    assert s.pane.find == "history"
+    // What was there is chosen, so typing starts anew.
+    with_ctrl(mut s, mut w, 'f')
+    type_in_pane(mut s, mut w, "web")
+    assert s.pane.find == "web"
+    // The table is not to be seen now, although its page is open.
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    settle_pane(mut s, mut w)
+    with_ctrl(mut s, mut w, 'f')
+    type_in_pane(mut s, mut w, "app 7")
+    assert s.pane.find == "" && s.pane.find_target == "app 7"
+    s.pane.find = "web"
+    settle_pane(mut s, mut w)
+    with_ctrl(mut s, mut w, 'f')
+    type_in_pane(mut s, mut w, "x")
+    assert s.pane.find == "x" && s.pane.find_target == "app 7"
+}
+
+test "Esc empties the search it is pressed in, and closes the window otherwise" {
+    let s = pane_on(.Shortcuts)
+    let w = opened_pane(mut s)
+    for other in [false, true] {
+        with_ctrl(mut s, mut w, 'f')
+        type_in_pane(mut s, mut w, "cal")
+        if other {
+            press_pane(mut s, mut w, .Tab, ui.Mods {})
+        } else {
+            press_pane(mut s, mut w, .Escape, ui.Mods {})
+            assert s.pane.find_target == "" && !s.pane.close
+        }
+        press_pane(mut s, mut w, .Escape, ui.Mods {})
+        assert s.pane.close
+    }
+    // A menu and a recording end first.
+    press_pane(mut s, mut w, .Space, ui.Mods {})
+    assert s.pane.touch.popup.key == "shown"
+    press_pane(mut s, mut w, .Escape, ui.Mods {})
+    assert s.pane.touch.popup.key == "" && !s.pane.close
+    update(mut s, .Pane(.Record("view:files")))
+    settle_pane(mut s, mut w)
+    press_pane(mut s, mut w, .Escape, ui.Mods {})
+    assert !s.pane.recording && !s.pane.close
+}
+
+test "the cross in a search empties it, and Tab goes past" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    let pages = w.focused()
+    with_ctrl(mut s, mut w, 'f')
+    let field = w.focused()
+    for away in [false, true] {
+        type_in_pane(mut s, mut w, "clip")
+        if away {
+            press_pane(mut s, mut w, .Tab, ui.Mods {})
+            assert w.focused() == pages
+        }
+        let r = w.rect_of(field) ?? ui.Rect.zero()
+        send_pane(mut s, mut w, .Down { x: r.x + r.w - 8.0, y: r.y + 9.0 })
+        send_pane(mut s, mut w, .Up { x: r.x + r.w - 8.0, y: r.y + 9.0 })
+        follow_keyboard(mut s, mut w, false)
+        assert s.pane.find == "" && w.focused() == field
+    }
+    type_in_pane(mut s, mut w, "web")
+    assert s.pane.find == "web"
+}
+
+test "the shortcuts of the window work in a field too" {
+    let s = pane_on(.General)
+    let w = opened_pane(mut s)
+    with_ctrl(mut s, mut w, 'f')
+    let pages = [Page.General, .Clipboard, .Files, .Search, .Shortcuts, .About]
+    for i in 0..pages.len() {
+        with_ctrl(mut s, mut w, 49u32 + i.to_u32())
+        assert s.pane.page == pages[i]
+        with_ctrl(mut s, mut w, 'f')
+    }
+    with_ctrl(mut s, mut w, '7')
+    assert s.pane.page is .About
+    with_ctrl(mut s, mut w, '[')
+    assert s.pane.page is .Shortcuts
+    with_ctrl(mut s, mut w, 'f')
+    with_ctrl(mut s, mut w, ']')
+    assert s.pane.page is .About
+    with_ctrl(mut s, mut w, 'r')
+    assert s.pane.action is .Reload
+    with_ctrl(mut s, mut w, 'w')
+    assert s.pane.close
+}
+
+test "Tab goes to every control of every page, and the page scrolls along" {
+    for i in 0..PAGE_COUNT {
+        let s = pane_on(page_at(i))
+        s.prefs.skip = ["Passwords", "Bank", "Notes"]
+        let w = opened_pane(mut s)
+        let missing: Vec<ui.Id> = []
+        if !(s.pane.page is .Shortcuts) {
+            let groups = page_groups(s, s.pane.page)
+            for g in 0..groups.len() {
+                for r in groups[g].rows {
+                    for c in r.controls {
+                        let row = settings_scroll_id(s).index(g).child("card").child("row_${r.key}")
+                        match c {
+                            .Keys { target, caps: _ } => missing.push(row.child("keys_$target").child("action"))
+                            .Parts { key, value: _, choices } => for n in 0..choices.len() { missing.push(row.child(key).child("words").index(n).child("action")) }
+                            .Toggle { key, on: _ } => missing.push(row.child(key).child("action"))
+                            .Push { key, label: _, danger: _ } => missing.push(row.child(key).child("action"))
+                            .Choose { key, value: _, choices: _ } => missing.push(row.child(key).child("action"))
+                            .Add { key, label: _, choices: _, split: _ } => missing.push(row.child(key).child("action"))
+                            .Slide { key, value: _ } => missing.push(row.child(key).child("action"))
+                            .Text { .. } | .Disclosure { .. } => assert false
+                        }
+                    }
+                }
+            }
+        } else {
+            for r in binding_rows(s) {
+                let row = settings_scroll_id(s).child("b_${r.target}").child("cells")
+                missing.push(row.child("alias").child("words").child("field"))
+                missing.push(row.child("keys_${r.target}").child("action"))
+            }
+        }
+        let all = missing.clone()
+        for back in [false, true] {
+            missing = all.clone()
+            for _n in 0..all.len() + 12u64 {
+                press_pane(mut s, mut w, .Tab, ui.Mods { shift: back })
+                let now = w.focused()
+                if !missing.contains(now) { continue }
+                missing.retain(|id| id != now)
+                let r = w.rect_of(now) ?? ui.Rect.zero()
+                assert r.h > 10.0 && r.y >= (if s.pane.page is .Shortcuts { 124.0 } else { 52.0 }) && r.y + r.h <= SETTINGS_H
+            }
+            assert missing.len() == 0u64
+        }
+    }
+}
+
+test "the arrows scroll the table of shortcuts once it has the keyboard" {
+    let s = pane_on(.Shortcuts)
+    let w = opened_pane(mut s)
+    let most = TABLE_ROW_GAP + binding_rows(s).len().to_f32() * 36.0 - 436.0
+    for _i in 0..3u64 { press_pane(mut s, mut w, .Tab, ui.Mods {}) }
+    for step in [(ui.KeyIn.Down, 36.0f32), (ui.KeyIn.Down, 72.0), (ui.KeyIn.Up, 36.0), (ui.KeyIn.PageDown, 432.0), (ui.KeyIn.PageUp, 36.0), (ui.KeyIn.End, most), (ui.KeyIn.Down, most), (ui.KeyIn.Home, 0.0), (ui.KeyIn.Up, 0.0)] {
+        press_pane(mut s, mut w, step.0, ui.Mods {})
+        assert w.scroll_of(settings_scroll_id(s)) == step.1 && s.pane.page is .Shortcuts
+    }
+}
+
+test "Enter takes an alias, Esc drops it, and going to the next one takes it too" {
+    let s = pane_on(.Shortcuts)
+    let w = opened_pane(mut s)
+    let rows = binding_rows(s)
+    for _i in 0..3u64 { press_pane(mut s, mut w, .Tab, ui.Mods {}) }
+    let table = w.focused()
+    press_pane(mut s, mut w, .Tab, ui.Mods {})
+    let first = w.focused()
+    type_in_pane(mut s, mut w, "one")
+    press_pane(mut s, mut w, .Escape, ui.Mods {})
+    assert w.focused() == table && s.binding_edits.len() == 0u64 && s.pane.touch.alias_of == "" && !s.pane.close
+    press_pane(mut s, mut w, .Tab, ui.Mods {})
+    assert w.focused() == first
+    type_in_pane(mut s, mut w, "two")
+    press_pane(mut s, mut w, .Enter, ui.Mods {})
+    assert w.focused() == first && s.binding_edits.len() == 1u64 && s.binding_edits[0].target == rows[0].target && s.binding_edits[0].value == "two"
+    type_in_pane(mut s, mut w, "s")
+    press_pane(mut s, mut w, .Tab, ui.Mods {})
+    press_pane(mut s, mut w, .Tab, ui.Mods {})
+    type_in_pane(mut s, mut w, "three")
+    assert s.binding_edits.len() == 2u64 && s.binding_edits[1].value == "twos"
+    // Without a look at the keyboard in between, as when both come at once, and when the window closes.
+    update(mut s, .Pane(.Touch(.TypeAlias { target: rows[2].target.clone(), text: "four" })))
+    leave_pane(mut s)
+    assert s.binding_edits.len() == 4u64 && s.binding_edits[2].value == "three" && s.binding_edits[3].value == "four"
+}
+
+test "an alias that ends with a click on Record leaves the recording alone" {
+    let s = pane_on(.Shortcuts)
+    update(mut s, .Pane(.Touch(.TypeAlias { target: "view:files", text: "f" })))
+    update(mut s, .Pane(.Record("view:files")))
+    assert s.pane.recording && s.pane.record_for == "view:files" && s.binding_edits.len() == 1u64
+}
+
+test "an alias that another one has is refused in words, whatever ends the typing" {
+    for msg in [Msg.Pane(.Touch(.EndAlias)), Msg.Pane(.Go(.General)), Msg.Pane(.Touch(.TypeAlias { target: "view:emoji", text: "e" }))] {
+        let s = pane_on(.Shortcuts)
+        update(mut s, .Pane(.SetAlias { target: "view:files", text: "f" }))
+        update(mut s, .Pane(.Touch(.TypeAlias { target: "view:clipboard", text: "f" })))
+        update(mut s, msg.clone())
+        assert s.binding_edits.len() == 1u64 && s.pane.note_bad && s.pane.note.contains("already finds")
     }
 }

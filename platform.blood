@@ -28,6 +28,9 @@ pub fn Os.own_folder(o: Os) -> str { o.pick("~/.bloodcast", "~/.config/bloodcast
 /// What to call a file manager.
 pub fn Os.show_label(o: Os) -> str { o.pick("Show in Finder", "Show in Files") }
 
+/// What is written on the key that takes what is selected.
+pub fn Os.enter(o: Os) -> str { o.pick("Return", "Enter") }
+
 /// A key inside Bloodcast, as one sign or one word. Shortcuts are written the Mac's way everywhere, such as `⌘K`,
 /// and Ctrl is what Cmd is there.
 priv fn Os.key(o: Os, sign: str) -> str {

@@ -29,6 +29,8 @@ static bool ours;
 
 static int64_t changes = 1;
 static bool secret;
+// Whether what is on it, or was last, is a secret. Our own is too when it is marked.
+static bool marked;
 
 static void drop_parts(void) {
     for (size_t i = 0; i < part_count; i++) free(parts[i].kind), free(parts[i].bytes);
@@ -61,7 +63,18 @@ static xcb_timestamp_t owned_at;
 static xcb_window_t owner;
 
 // Whatever others copy arrives through a property of our helper window, large things in pieces.
-static uint8_t *x_read(xcb_atom_t kind, size_t most, size_t *len, bool *too_much);
+static uint8_t *x_read(xcb_atom_t from, xcb_atom_t kind, size_t most, size_t *len, bool *too_much);
+static void x_kinds(char ***out, size_t *count);
+static void free_kinds(char **all, size_t n);
+
+// What programs call plain text, the best first.
+enum { TEXTS = 5 };
+static const char *const text_kinds[TEXTS] = { TEXT, "text/plain;charset=UTF-8", "UTF8_STRING", "text/plain", "STRING" };
+
+static bool any_of(char *const *all, size_t n, const char *kind) {
+    for (size_t i = 0; i < n; i++) if (!strcmp(all[i], kind)) return true;
+    return false;
+}
 
 typedef struct { xcb_window_t to; xcb_atom_t property, kind; uint8_t *bytes; size_t len, at; uint64_t since; } Slow;
 static Slow slow[8]; // pieces under way to other apps
@@ -133,6 +146,34 @@ static void x_next_piece(xcb_property_notify_event_t *p) {
     }
 }
 
+// GNOME goes on offering what was copied when the app is gone, or we are, but only in one kind and without a mark.
+static bool kept_by_desktop(void) {
+    char **all = NULL;
+    size_t n = 0, real = 0;
+    if (!bloodcast_wl()) return false;
+    x_kinds(&all, &n);
+    for (size_t i = 0; i < n; i++) real += strchr(all[i], '/') != NULL;
+    free_kinds(all, n);
+    return real == 1;
+}
+
+// What a mark says. One that can't be read is a mark all the same: some toolkits offer it and then can't hand it over.
+static bool says_secret(uint8_t *mark, size_t len) {
+    bool is = !mark || !len || (len >= 6 && !memcmp(mark, "secret", 6));
+    free(mark);
+    return is;
+}
+
+static bool x_secret(void) {
+    size_t len = 0;
+    xcb_atom_t mark = bloodcast_x_atom(SECRET), *all = (xcb_atom_t *)x_read(clipboard, bloodcast_x_atom("TARGETS"), 65536, &len, NULL);
+    bool is = false;
+    for (size_t i = 0; all && i < len / 4; i++) is |= all[i] == mark;
+    free(all);
+    uint8_t *read = is ? x_read(clipboard, mark, 64, &len, NULL) : NULL;
+    return (is && says_secret(read, len)) || (marked && kept_by_desktop());
+}
+
 static bool x_heard(xcb_generic_event_t *ev) {
     uint8_t type = ev->response_type & 0x7F;
     if (type == fixes_event + XCB_XFIXES_SELECTION_NOTIFY) {
@@ -143,12 +184,7 @@ static bool x_heard(xcb_generic_event_t *ev) {
         if (s->owner == bloodcast_x_helper()) return true;
         changes++;
         secret = false;
-        if (s->owner) {
-            size_t len = 0;
-            uint8_t *hint = x_read(bloodcast_x_atom(SECRET), 64, &len, NULL);
-            secret = hint && len >= 6 && !memcmp(hint, "secret", 6);
-            free(hint);
-        }
+        if (s->owner) marked = secret = x_secret();
         bloodcast_wake_loop();
         return true;
     }
@@ -203,7 +239,7 @@ static bool x_wait(uint8_t want, xcb_atom_t property, uint64_t until, xcb_atom_t
     }
 }
 
-static uint8_t *x_read(xcb_atom_t kind, size_t most, size_t *len, bool *too_much) {
+static uint8_t *x_read(xcb_atom_t from, xcb_atom_t kind, size_t most, size_t *len, bool *too_much) {
     static bool busy; // An app that hangs must not have us wait inside of a wait.
     *len = 0;
     if (busy) return NULL;
@@ -212,7 +248,7 @@ static uint8_t *x_read(xcb_atom_t kind, size_t most, size_t *len, bool *too_much
     xcb_atom_t property = bloodcast_x_atom("BLOODCAST_CLIP"), got = 0;
     uint8_t *out = NULL;
     xcb_delete_property(x, bloodcast_x_helper(), property);
-    xcb_convert_selection(x, bloodcast_x_helper(), clipboard, kind, property, XCB_CURRENT_TIME);
+    xcb_convert_selection(x, bloodcast_x_helper(), from, kind, property, XCB_CURRENT_TIME);
     xcb_flush(x);
     if (x_wait(XCB_SELECTION_NOTIFY, 0, bloodcast_now_ns() + 700000000, &got) && got) {
         xcb_get_property_reply_t *about = xcb_get_property_reply(x, xcb_get_property(x, 0, bloodcast_x_helper(), property, XCB_GET_PROPERTY_TYPE_ANY, 0, 0), NULL);
@@ -260,7 +296,7 @@ static char *x_atom_name(xcb_atom_t atom) {
 
 static void x_kinds(char ***out, size_t *count) {
     size_t len;
-    xcb_atom_t *all = (xcb_atom_t *)x_read(bloodcast_x_atom("TARGETS"), 65536, &len, NULL);
+    xcb_atom_t *all = (xcb_atom_t *)x_read(clipboard, bloodcast_x_atom("TARGETS"), 65536, &len, NULL);
     *count = 0;
     *out = calloc(len / 4 + 1, sizeof **out);
     for (size_t i = 0; all && i < len / 4 && i < 128; i++) {
@@ -283,9 +319,10 @@ static bool x_own(void) {
 
 static struct zwlr_data_control_manager_v1 *manager;
 static struct zwlr_data_control_device_v1 *device;
-static struct zwlr_data_control_offer_v1 *offer, *coming;
+static struct zwlr_data_control_offer_v1 *offer, *coming, *selected;
 static char *offered[64], *coming_kinds[64];
 static size_t offered_count, coming_count;
+static const char *selected_kind; // of the selected text
 static struct zwlr_data_control_source_v1 *source;
 static bool first_offer = true;
 
@@ -308,11 +345,11 @@ static void on_offer(void *data, struct zwlr_data_control_device_v1 *d, struct z
     zwlr_data_control_offer_v1_add_listener(o, &offer_events, NULL);
 }
 
-static uint8_t *wl_read(const char *kind, size_t most, size_t *len, bool *too_much) {
+static uint8_t *wl_read(struct zwlr_data_control_offer_v1 *from, const char *kind, size_t most, size_t *len, bool *too_much) {
     *len = 0;
     int ends[2];
-    if (!offer || pipe2(ends, O_CLOEXEC)) return NULL;
-    zwlr_data_control_offer_v1_receive(offer, kind, ends[1]);
+    if (!from || pipe2(ends, O_CLOEXEC)) return NULL;
+    zwlr_data_control_offer_v1_receive(from, kind, ends[1]);
     wl_display_flush(bloodcast_wl());
     close(ends[1]);
     fcntl(ends[0], F_SETFL, O_NONBLOCK);
@@ -369,15 +406,21 @@ static void on_selection(void *data, struct zwlr_data_control_device_v1 *d, stru
     secret = false;
     if (wl_has(SECRET)) {
         size_t len;
-        uint8_t *hint = wl_read(SECRET, 64, &len, NULL);
-        secret = hint && len >= 6 && !memcmp(hint, "secret", 6);
-        free(hint);
+        uint8_t *mark = wl_read(offer, SECRET, 64, &len, NULL);
+        secret = says_secret(mark, len);
     }
     bloodcast_wake_loop();
 }
 static void on_primary(void *data, struct zwlr_data_control_device_v1 *d, struct zwlr_data_control_offer_v1 *o) {
     (void)data, (void)d;
-    if (o && o == coming) drop_offer(&coming, coming_kinds, &coming_count);
+    if (selected) zwlr_data_control_offer_v1_destroy(selected);
+    selected = NULL;
+    selected_kind = NULL;
+    if (!o || o != coming) return;
+    for (int i = 0; i < TEXTS && !selected_kind; i++) if (any_of(coming_kinds, coming_count, text_kinds[i])) selected_kind = text_kinds[i];
+    selected = coming;
+    coming = NULL;
+    drop_offer(&coming, coming_kinds, &coming_count);
 }
 static void on_finished(void *data, struct zwlr_data_control_device_v1 *d) {
     (void)data;
@@ -470,8 +513,8 @@ static uint8_t *read_kind(const char *kind, size_t most, size_t *len, bool *too_
         if (copy) memcpy(copy, p->bytes, p->len), copy[p->len] = 0;
         return copy;
     }
-    if (device) return wl_read(kind, most, len, too_much);
-    return owner ? x_read(bloodcast_x_atom(kind), most, len, too_much) : (*len = 0, NULL);
+    if (device) return wl_read(offer, kind, most, len, too_much);
+    return owner ? x_read(clipboard, bloodcast_x_atom(kind), most, len, too_much) : (*len = 0, NULL);
 }
 
 static bool own(void) {
@@ -480,9 +523,18 @@ static bool own(void) {
     if (ok) {
         ours = true;
         secret = false;
+        marked = part_for(SECRET) != NULL;
         changes++;
     }
     return ok;
+}
+
+// Puts the text of ours on the other clipboard too, the one the middle button pastes. False when there is no text.
+bool bloodcast_own_primary(void) {
+    if (!ours || device || !part_for(TEXT)) return false;
+    xcb_set_selection_owner(bloodcast_x(), bloodcast_x_helper(), XCB_ATOM_PRIMARY, owned_at);
+    xcb_flush(bloodcast_x());
+    return true;
 }
 
 // The kinds of things on it. The names are to be freed, and the list.
@@ -496,11 +548,6 @@ static size_t kinds(char ***out) {
     return n;
 }
 
-static bool any_of(char *const *all, size_t n, const char *kind) {
-    for (size_t i = 0; i < n; i++) if (!strcmp(all[i], kind)) return true;
-    return false;
-}
-
 static void free_kinds(char **all, size_t n) {
     for (size_t i = 0; i < n; i++) free(all[i]);
     free(all);
@@ -512,25 +559,56 @@ int64_t bloodcast_clipboard_stamp(void) {
     return secret ? -changes : changes;
 }
 
+// The clipboard's text, to be freed. NULL when there is none or it is longer than `most`.
+static uint8_t *text_there(size_t most, size_t *len) {
+    char **all = NULL;
+    size_t n = ours ? 0 : kinds(&all);
+    uint8_t *text = NULL;
+    *len = 0;
+    for (int i = 0; i < TEXTS && !text; i++) if (ours ? i == 0 : any_of(all, n, text_kinds[i])) text = read_kind(text_kinds[i], most, len, NULL);
+    free_kinds(all, n);
+    // Some count the zero at the end.
+    while (text && *len && !text[*len - 1]) --*len;
+    return text;
+}
+
 // Copies the clipboard's text, for a `stamp` just returned by `bloodcast_clipboard_stamp`. Returns its byte count, 0
 // when there is none or it does not fit, or -1 when the clipboard changed while being read.
 int64_t bloodcast_clipboard_text(int64_t stamp, uint8_t *out, size_t cap) {
     if (!open_any()) return 0;
-    char **all = NULL;
-    size_t n = ours ? 0 : kinds(&all), len = 0;
-    uint8_t *text = NULL;
-    static const char *const names[] = { TEXT, "text/plain;charset=UTF-8", "UTF8_STRING", "text/plain", "STRING" };
-    for (int i = 0; i < 5 && !text; i++) if (ours ? i == 0 : any_of(all, n, names[i])) text = read_kind(names[i], cap, &len, NULL);
-    free_kinds(all, n);
+    size_t len;
+    uint8_t *text = text_there(cap, &len);
     if (bloodcast_clipboard_stamp() != stamp) {
         free(text);
         return -1;
     }
-    // Some count the zero at the end.
+    if (text) memcpy(out, text, len);
+    free(text);
+    return text ? (int64_t)len : 0;
+}
+
+// Copies the text that is selected, which programs on Linux offer by itself, without a copy. Returns its byte count, 0
+// when there is none, or -2 when it is longer than `cap`.
+int64_t bloodcast_selected_text(uint8_t *out, size_t cap) {
+    if (!open_any()) return 0;
+    size_t len = 0;
+    bool too_much = false;
+    uint8_t *text = NULL;
+    if (device) {
+        wl_display_roundtrip(bloodcast_wl());
+        if (selected_kind) text = wl_read(selected, selected_kind, cap, &len, &too_much);
+    } else {
+        xcb_get_selection_owner_reply_t *r = xcb_get_selection_owner_reply(bloodcast_x(), xcb_get_selection_owner(bloodcast_x(), XCB_ATOM_PRIMARY), NULL);
+        xcb_window_t from = r ? r->owner : 0;
+        free(r);
+        // It is ours after a paste, and then nothing is selected.
+        if (!from || from == bloodcast_x_helper()) return 0;
+        for (int i = 0; i < 2 && !text && !too_much; i++) text = x_read(XCB_ATOM_PRIMARY, i ? XCB_ATOM_STRING : bloodcast_x_atom("UTF8_STRING"), cap, &len, &too_much);
+    }
     while (len && !text[len - 1]) len--;
     if (text) memcpy(out, text, len);
     free(text);
-    return (int64_t)len;
+    return too_much ? -2 : (int64_t)len;
 }
 
 uint64_t bloodcast_clipboard_denied(void) { return !open_any(); }
@@ -659,10 +737,26 @@ uint64_t HOST(clipboard_write)(uint64_t window, const uint8_t *text, uint64_t le
     return own();
 }
 
+// Marks what Bloodcast just copied as a secret, so that apps that keep copies leave it alone.
+void bloodcast_mark_secret(void) {
+    if (!ours) return;
+    add_part(SECRET, "secret", 6);
+    own();
+}
+
+// Asked without room for how long the text is, and then for the text, which is the same one also when it changed in between.
 uint64_t HOST(clipboard_read)(uint64_t window, uint8_t *out, uint64_t cap) {
     (void)window;
-    int64_t n = bloodcast_clipboard_text(bloodcast_clipboard_stamp(), out, cap);
-    return n > 0 ? (uint64_t)n : 0;
+    static uint8_t *text;
+    static size_t len;
+    if (!cap || !text) {
+        free(text);
+        text = open_any() ? text_there(1 << 24, &len) : NULL;
+    }
+    uint64_t n = text ? len : 0;
+    if (cap && n) memcpy(out, text, n < cap ? n : cap);
+    if (cap || !n) free(text), text = NULL;
+    return n;
 }
 
 // --- From one Bloodcast to the next
@@ -682,7 +776,8 @@ static const uint8_t *cut(const uint8_t **at, const uint8_t *end, uint64_t *len)
 }
 
 void bloodcast_clipboard_pack(Text *out) {
-    bloodcast_add_bytes(out, &changes, sizeof changes);
+    int64_t stamp = marked ? -changes : changes;
+    bloodcast_add_bytes(out, &stamp, sizeof stamp);
     uint64_t count = ours ? part_count : 0;
     bloodcast_add_bytes(out, &count, sizeof count);
     for (size_t i = 0; i < count; i++) {
@@ -698,6 +793,8 @@ void bloodcast_clipboard_unpack(const uint8_t *bytes, size_t len) {
     if (len < 16) return;
     memcpy(&changes, at, 8);
     memcpy(&count, at + 8, 8);
+    marked = changes < 0;
+    changes = llabs(changes);
     at += 16;
     drop_parts();
     for (uint64_t i = 0; i < count && i < 6; i++) {
@@ -713,12 +810,22 @@ void bloodcast_clipboard_unpack(const uint8_t *bytes, size_t len) {
     }
     if (!open_any()) return;
     // Unless somebody copied something in between, it is ours again.
-    if (part_count && !(device ? offer != NULL : owner != 0) && own()) changes--;
+    if (part_count && !(device ? offer != NULL : owner != 0 && !kept_by_desktop()) && own()) changes--;
     else drop_parts();
+    if (!device && !ours && owner && marked) secret = x_secret();
 }
 
 void bloodcast_clipboard_leave(void) {
     if (!ours || device || !bloodcast_x()) return;
+    if (marked) {
+        // A secret goes with us. GNOME would go on offering it, and nobody could tell any more what it is.
+        if (!bloodcast_wl()) return;
+        drop_parts();
+        add_part(TEXT, "", 0);
+        own();
+        for (uint64_t end = bloodcast_now_ns() + 150000000u, now; (now = bloodcast_now_ns()) < end;) bloodcast_pump((uint32_t)((end - now) / 1000000u) + 1);
+        return;
+    }
     xcb_get_selection_owner_reply_t *manager_is = xcb_get_selection_owner_reply(bloodcast_x(), xcb_get_selection_owner(bloodcast_x(), bloodcast_x_atom("CLIPBOARD_MANAGER")), NULL);
     bool there = manager_is && manager_is->owner;
     free(manager_is);

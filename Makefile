@@ -21,7 +21,7 @@ test-windows:
 	    -framework ImageIO -framework Metal -framework QuartzCore -framework Quartz \
 	    -framework QuickLookThumbnailing -framework ServiceManagement \
 	    -framework UniformTypeIdentifiers -framework Vision \
-	    native/windows_tests.m native/mac/settings_mac.m native/mac/files_mac.m native/mac/intel_mac.m native/mac/emoji.m native/mac/windows.m native/mac/system.m native/mac/menusearch.m \
+	    native/windows_tests.m native/mac/settings_mac.m native/mac/files_mac.m native/mac/intel_mac.m native/mac/emoji.m native/mac/windows.m native/mac/system.m native/mac/menusearch.m native/mac/selected.m \
 	    -o "$$tmp/window-tests"; \
 	"$$tmp/window-tests"
 

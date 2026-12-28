@@ -38,11 +38,22 @@ pub struct Clip {
 /// Whether two copies are of the same thing.
 pub fn Clip.same(a: Clip, b: Clip) -> bool { a.image.id == b.image.id && (a.image.id != 0u64 || a.text == b.text) }
 
+/// A number that most likely no other text has.
+pub fn text_number(text: str) -> i64 {
+    let n: u64 = 14695981039346656037
+    for i in 0..text.len() { n = (n ^ text.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    (n >> 1u64).to_i64()
+}
+
 /// Put `clip` first, dropping an older copy of the same text and anything past the limit. Pinned copies stay,
-/// and one that is copied again keeps its pin.
+/// and one that is copied again keeps its pin, and where it came from if nobody knows that this time.
 pub fn clipboard_push(mut items: Vec<Clip>, move clip: Clip) {
     if clip.text.trim().len() == 0u64 { return }
-    for c in items { if c.same(clip) { clip.pin = c.pin } }
+    for c in items {
+        if !c.same(clip) { continue }
+        clip.pin = c.pin
+        if clip.from.len() == 0u64 { clip.from = c.from.clone() }
+    }
     items.retain(|c| !c.same(clip))
     items.push(move clip)
     let i = items.len() - 1u64
@@ -126,7 +137,7 @@ pub fn clip_kind(c: Clip) -> str {
 pub fn byte_size(n: u64) -> str {
     if n < 1000u64 { "$n bytes" } else if n < 999500u64 { "${(n + 500u64) / 1000u64} KB" } else {
         let tenths = (n + 50000u64) / 100000u64
-        "${tenths / 10u64}.${tenths % 10u64} MB"
+        if tenths >= 10000u64 { "${tenths / 10000u64}.${tenths / 1000u64 % 10u64} GB" } else { "${tenths / 10u64}.${tenths % 10u64} MB" }
     }
 }
 

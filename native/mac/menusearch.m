@@ -129,6 +129,22 @@ static void lend_front(pid_t pid, uint64_t number, void (^then)(bool)) {
     settle(pid, number, 0, 70, then);
 }
 
+// The same for the moment in which its selected text is read: then the keyboard is with the app too. Returns whether
+// Bloodcast was in front.
+bool bloodcast_make_way(pid_t pid) {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!bloodcast_palette_window().visible || !app || g_front != OURS) return false;
+    g_front = LENDING;
+    [NSApp yieldActivationToApplication:app];
+    [app activateWithOptions:0];
+    return true;
+}
+
+// Ends that. Bloodcast is in front again, unless the palette closes with what was read.
+void bloodcast_made_way(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ if (NSApp.hidden) g_front = OURS; else take_front(); });
+}
+
 #pragma mark Reading
 
 typedef struct {
@@ -194,7 +210,8 @@ static void read_menu(AXUIElementRef menu, NSArray<NSString *> *path, BloodcastM
     }
 }
 
-// The top menus of an app, without the Apple menu, which is the same everywhere and belongs to macOS.
+// The top menus of an app, without the Apple menu, which is the same everywhere and belongs to macOS. The menu with
+// the name of the app comes last: it holds the services, which are long, slow to read and alike in every app.
 static NSArray *top_menus(pid_t pid, AXError *error) {
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     CFTypeRef bar = NULL;
@@ -203,7 +220,8 @@ static NSArray *top_menus(pid_t pid, AXError *error) {
     if (!bar) return nil;
     NSArray *tops = children_of((AXUIElementRef)bar, error);
     CFRelease(bar);
-    return tops.count > 1 ? [tops subarrayWithRange:NSMakeRange(1, tops.count - 1)] : nil;
+    if (tops.count < 2) return nil;
+    return [[tops subarrayWithRange:NSMakeRange(2, tops.count - 2)] arrayByAddingObject:tops[1]];
 }
 
 static void read_menus(pid_t pid, uint64_t number, bool sure) {

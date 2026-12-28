@@ -145,6 +145,56 @@ test "a window the user has moved since goes back to where they put it" {
     assert plan_move(.Restore, Front { id: 7, frame: box(0, 25, 1440, 875) }, [MAIN], moved) == .To(own)
 }
 
+/// Where a window at `from` is after each of these commands, one after the other.
+priv fn steps(from: Frame, spots: Vec<Spot>, area: Frame) -> str {
+    let moved: Vec<Moved> = []
+    let now = from
+    let out: Vec<str> = []
+    for spot in spots {
+        if plan_move(spot, Front { id: 7, frame: now }, [area], moved) is .To(to) {
+            note_move(mut moved, 7u64, now, to, spot)
+            now = to
+        }
+        out.push(text_of(now))
+    }
+    std.text.join(out, ", ")
+}
+
+test "a half that is repeated goes to a third, to two thirds, and back" {
+    let w = box(100, 100, 800, 600)
+    assert steps(w, [.LeftHalf, .LeftHalf, .LeftHalf, .LeftHalf], MAIN) == "0 25 720 875, 0 25 480 875, 0 25 960 875, 0 25 720 875"
+    assert steps(w, [.RightHalf, .RightHalf, .RightHalf, .RightHalf], MAIN) == "720 25 720 875, 960 25 480 875, 480 25 960 875, 720 25 720 875"
+    assert steps(w, [.CenterHalf, .CenterHalf, .CenterHalf, .CenterHalf], MAIN) == "360 25 720 875, 480 25 480 875, 240 25 960 875, 360 25 720 875"
+    // On an upright display the middle goes by height, and the sides still by width.
+    assert steps(w, [.CenterHalf, .CenterHalf, .CenterHalf], TALL) == "-1080 280 1080 960, -1080 440 1080 640, -1080 120 1080 1280"
+    assert steps(w, [.LeftHalf, .LeftHalf, .LeftHalf], TALL) == "-1080 -200 540 1920, -1080 -200 360 1920, -1080 -200 720 1920"
+    // The others stay where they are.
+    assert steps(w, [.TopHalf, .TopHalf], MAIN) == "0 25 1440 438, 0 25 1440 438" && steps(w, [.FirstThird, .FirstThird], MAIN) == "0 25 480 875, 0 25 480 875"
+}
+
+test "anything between two halves starts them anew, and Restore still goes all the way back" {
+    let w = box(100, 100, 800, 600)
+    assert steps(w, [.LeftHalf, .LeftHalf, .RightHalf, .LeftHalf], MAIN) == "0 25 720 875, 0 25 480 875, 720 25 720 875, 0 25 720 875"
+    // A window that another command put on that third is not on its way round.
+    assert steps(w, [.FirstThird, .LeftHalf, .LeftHalf], MAIN) == "0 25 480 875, 0 25 720 875, 0 25 480 875"
+    assert steps(w, [.LeftHalf, .LeftHalf, .LeftHalf, .Restore, .LeftHalf], MAIN).ends_with("0 25 960 875, 100 100 800 600, 0 25 720 875")
+    // Moved by hand, or another window
+    let moved: Vec<Moved> = []
+    let half = box(0, 25, 720, 875)
+    note_move(mut moved, 7u64, w, half, .LeftHalf)
+    assert plan_move(.LeftHalf, Front { id: 7, frame: box(0, 25, 760, 875) }, [MAIN], moved) == .To(half)
+    assert plan_move(.LeftHalf, Front { id: 8, frame: half }, [MAIN], moved) == .To(half)
+    // An app whose least size is more than a third goes on to two thirds all the same.
+    let third = box(0, 25, 480, 875)
+    assert plan_move(.LeftHalf, Front { id: 7, frame: half }, [MAIN], moved) == .To(third)
+    let least = box(0, 25, 600, 875)
+    note_move(mut moved, 7u64, half, least, .LeftHalf)
+    assert plan_move(.LeftHalf, Front { id: 7, frame: least }, [MAIN], moved) == .To(box(0, 25, 960, 875))
+    // And after a rest
+    let later: Vec<Moved> = []
+    assert read_moved(moved_text(moved), mut later) && later == moved && later[0].step == 1
+}
+
 test "what was moved long ago is forgotten" {
     let moved: Vec<Moved> = []
     for i in 0..100u64 { note_move(mut moved, i, MAIN, WIDE, .NextDisplay) }
@@ -188,6 +238,8 @@ test "window commands are found by name, by their initials and by what they are 
     assert first_title(searched("lh")) == "Left Half"
     assert first_title(searched("max")) == "Maximize"
     assert first_title(searched("next d")) == "Next Display"
+    assert first_title(searched("snap left")) == "Left Half" && first_title(searched("half")) == "Left Half"
+    assert first_title(searched("third")) == "First Third"
     let all = searched("window")
     assert first_title(all) == "Open Windows"
     let n: u64 = 0

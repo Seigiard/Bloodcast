@@ -17,6 +17,8 @@
 | Cmd+, | Settings |
 | Cmd+R, Cmd+Q | Reload your files, or quit |
 
+On Linux, Cmd is Ctrl, Option is Alt and Return is Enter. More about it is [below](#on-linux).
+
 With a mouse, the highlight follows the pointer. Click to open. The button at the end of the row, or a right click, opens the same menu as Cmd+K.
 
 ## What you can type
@@ -24,14 +26,18 @@ With a mouse, the highlight follows the pointer. Click to open. The button at th
 - **An app name.** Favorites and what you use most come first. A dot marks what is running.
 - **An alias.** A short name of your own, such as `dc` for Discord. It puts that result first.
 - **A sum.** `1,000 x 3`, `100 + 10%`, `sqrt(81)`, `255 in hex`. Start with `=` when it could be something else, as in `=24/7`.
-- **A conversion.** `500 km to mi`, `5'11" in cm`, `100 c to f`, `100 Mbps to MB/s`.
-- **A currency.** `100 usd to eur`, `200 uah in eur`, `$20 + 15% in pounds`, once you turn it on in Settings, Search. Type `200 uah in` to see destinations, or `200 uah in e` to filter by code. Bloodcast ranks currencies you select above unused ones, which appear alphabetically. Only the destination code goes into your usage history. Banks and card issuers may use different rates.
+- **A conversion.** `500 km to mi`, `5'11" in cm`, `100 c to f`, `100 Mbps to MB/s`. An amount alone, such as `10 km` or `72 f`, is shown in the unit that others use for it.
+- **A currency.** `100 usd to eur`, `$20 + 15% in pounds`, once you turn it on in Settings, Search. `100 usd in` lists what you can convert to. The rates are for information: a bank or a card uses its own.
 - **A date or a time.** `days until march 3`, `3 weeks from today`, `9am to 5:30pm`, `time in tokyo`, `3pm london in new york`.
 - **A bill.** `20% tip on $45`, `$120 split 4 ways`, `15% off $80`.
+- **Something made up.** `new password`, `password 32`, `pin 4`, `uuid`, `random 1-100`, `flip a coin`, `2d6`. Make Another in Cmd+K tries again.
+- **An address or a path.** `example.com`, `localhost:3000` or `~/Documents`, to open it.
+- **A color.** `#ff8800`, `rgb(255, 136, 0)` or `hsl(32, 100%, 50%)`, written another way. Add `to hsl` for the one you want.
+- **A timer.** `timer 10m`, `timer 25 min tea`, `10 minute timer`, `remind me in 20 minutes to call`. The time left stands on top of the search, where Return stops it and Cmd+K adds minutes or starts it over. A sound and a message tell when it is up. If that was while the search was closed, the next opening says so as well. A running timer keeps the computer from falling asleep by itself, and it ends when Bloodcast quits.
 - **A window command,** such as `left half` or its initials, `lh`.
-- **A system action or a settings pane.** Volume, media keys, Wi-Fi, lock, sleep, dark mode, Hide All Other Apps, Empty Trash, restart and more. The ones that could cost you work ask first.
+- **A system action or a settings pane.** Volume, media keys, Wi-Fi, lock, sleep, dark mode, Hide All Other Apps, Empty Trash, restart and more. The ones that could cost you work ask first. Pick Color copies a color from anywhere on the screen. Keep Awake keeps the computer and its display on until you choose Stop Keeping Awake or quit Bloodcast, or for 1 or 4 hours.
 - **A file name,** from three letters on.
-- **Anything else.** Search the web for it, in your browser, or look a word up in Dictionary.
+- **Anything else.** Search the web for it, in your browser, or look a word up in Dictionary, also with `define ad hoc`.
 
 ## Settings
 
@@ -50,6 +56,7 @@ A shortcut works from any app and does what Return does. A view opens in Bloodca
 These move the window you came from. Give the ones you use a shortcut in Settings, Shortcuts, and they work without opening Bloodcast.
 
 - **Halves, thirds, fourths and quarters.** On an upright display, thirds and fourths lie on top of each other.
+- **Left, Right and Center Half** go on to a third, two thirds and back to a half when you repeat them.
 - **Maximize, Almost Maximize, Center, Make Larger, Make Smaller,** or only the full height or width.
 - **Next Display and Previous Display.** A window that fills half of one display fills half of the other.
 - **Restore** puts it back where it was before the first of these.
@@ -91,6 +98,10 @@ Search for Menu Items, or give it a shortcut in Settings, Shortcuts. It lists wh
 
 Search for Bookmarks, or give it a shortcut. It finds those of Chrome, Edge, Brave, Vivaldi, Opera, Chromium and Firefox by name, site or folder. Return opens one in your default browser. Bloodcast reads them when the view opens and keeps none. Firefox saves its own once a day, so new ones come later. Safari's need access to your whole disk, which Bloodcast doesn't ask for.
 
+## Running processes
+
+Search for Running Processes, or type `kill`. It lists your own apps and programs with the memory and the processor time they take, the helpers of an app in one row. Cmd+P sorts by either. Return quits an app or stops a program, after asking. Two with the same name are told apart by their process ID. Cmd+K has Force Quit, the process ID and the path. What the system needs to keep you logged in is left out.
+
 ## Pasting into other apps
 
 macOS needs your permission, which also covers window commands and media keys. Turn on "Paste into other apps" in Settings, General: System Settings opens on the right page, and the switch turns on by itself once you have allowed it. Without it, Return and a snippet's shortcut copy instead.
@@ -99,6 +110,15 @@ macOS needs your permission, which also covers window commands and media keys. T
 - **Before that:** turn on Bloodcast under Accessibility.
 
 Bloodcast is signed ad hoc, so macOS forgets this after each update and you have to allow it again. To avoid that, set `BLOODCAST_SIGN_ID` to a signing identity before building.
+
+## On Linux
+
+- **The shortcut** is Alt+Space. On a desktop that lets no app have shortcuts, add one in its settings that runs `bloodcast toggle`.
+- **Pasting, window commands and the list of windows** work as far as your desktop allows. Settings says what is missing, and what your desktop can't do is left out of the search.
+- **Ctrl+Y** shows a file in Bloodcast itself.
+- **Your files** are in `~/.config/bloodcast/`.
+- **The text in screenshots** is read when Tesseract is installed, and kept in `~/.cache/bloodcast/screenshots.tsv`.
+- **The icon** is in the system tray. GNOME needs the AppIndicator extension for it.
 
 ## Your files
 
@@ -146,6 +166,7 @@ Snippets and `commands.tsv` can hold these. Bloodcast fills them in when you use
 |---|---|
 | `{date}`, `{time}`, `{datetime}`, `{day}` | Now, the way your system writes it |
 | `{clipboard}`, `{clipboard offset=1}` | The last text you copied, or the one before it |
+| `{selection}` | The text that is selected in the app you came from |
 | `{argument name="to"}`, `{query}` | What you type when Bloodcast asks |
 | `{cursor}` | Nothing. The cursor goes there after pasting |
 | `{snippet name="Signature"}` | Another snippet |
@@ -161,7 +182,7 @@ In a link, values are percent-encoded unless you add `raw`. In a command they ar
 
 In Raycast, run Export Snippets or Export Quicklinks. Then click Import in Settings, Search and choose the `.json` file. Nothing changes until you click Import in the preview.
 
-- **Snippets** become files in `snippets/`. A keyword becomes an alias, which finds the snippet but doesn't expand while you type. [Placeholders](#placeholders) work, except `{selection}`, `{calculator}` and `{browser-tab}`.
+- **Snippets** become files in `snippets/`. A keyword becomes an alias, which finds the snippet but doesn't expand while you type. [Placeholders](#placeholders) work, except `{calculator}` and `{browser-tab}`.
 - **Quicklinks** become lines in `commands.tsv`. Links that need a placeholder Bloodcast doesn't have, and files that run something, such as `.command`, are left out. The preview says why.
 - **Names you already use** keep what you have, unless you choose Raycast's or both.
 
@@ -175,9 +196,9 @@ When a newer version is out, a pill at the bottom left of the palette says so. C
 
 Bloodcast goes online for one thing, and for a second one if you turn that on. It asks GitHub for the number of the latest release, when it starts, then every four hours, or hourly until it gets an answer. Check Now in Settings, About asks right away. GitHub sees your IP address, as with any visit, and Bloodcast sends nothing else about you. Turn it off in Settings, About.
 
-Convert currencies in Settings, Search is off at first. While it is on, Bloodcast downloads one [Frankfurter table](https://api.frankfurter.dev/v2/rates?base=EUR) each day. If the download fails, Bloodcast keeps the last good rates and retries after one hour, then two, then every four hours. Frankfurter sees your IP address. The amount and currency pair stay on your computer. Bloodcast calculates cross rates through the euro. The rates are kept in `rates.tsv` in your folder, readable only by your account. Turning it off deletes that file.
+Convert currencies in Settings, Search is off at first. While it is on, Bloodcast gets one public table of exchange rates from [Frankfurter](https://frankfurter.dev), a free service that puts together the rates of many central banks, once a day. When none come, it tries again after one, two and then every four hours. Frankfurter, and Cloudflare in front of it, see your IP address and nothing of what you type: the converting is done here, through the euro where neither currency is one. The rates are kept in `rates.tsv` in your folder, readable only by your account. Turning it off deletes that file.
 
-What you copy stays in memory and is never written to disk, unless you save it as a snippet. The text in your screenshots is read on this Mac and kept in a file only your account can open, `~/Library/Caches/io.github.chloevpin.bloodcast/screenshots.tsv`. Turning it off in Settings, Files deletes that file. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit.
+What you copy stays in memory and is never written to disk, unless you save it as a snippet. The text in your screenshots is read on your computer and kept in a file only your account can open, on a Mac `~/Library/Caches/io.github.chloevpin.bloodcast/screenshots.tsv`. Turning it off in Settings, Files deletes that file. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit. One that Bloodcast makes up is marked, and never in the history.
 
 ## If something doesn't work
 
@@ -187,6 +208,6 @@ What you copy stays in memory and is never written to disk, unless you save it a
 
 ## Limits
 
-- Currencies: Bloodcast uses [blended reference rates](https://frankfurter.dev/methodology/). When two currencies have different publication dates, the answer shows both.
+- Currencies: about 150, with rates that are up to a few days old. The answer says from when they are. They are averages, not what a bank or a card charges.
 - Files are found by name, not by what is in them.
 - Lock Screen uses a private macOS call, because there is no public one.

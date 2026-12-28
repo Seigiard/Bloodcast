@@ -23,18 +23,24 @@ pub struct Look {
     pub asked: str = ""
     pub waiting: bool = false
     pub found: Vec<Found> = []
+    /// The path that is typed, and the same when there is something.
+    pub path: str = ""
+    pub here: str = ""
     /// Screenshots whose text is still to be read.
     pub unread: u64 = 0
     /// macOS is still getting ready to read the first one.
     pub slow: bool = false
+    /// Nothing on this computer can read them, as Tesseract is not installed.
+    pub no_reader: bool = false
     /// What is known about the selected file, as name and value, and which one that is.
     pub facts: Vec<(str, str)> = []
     pub facts_of: str = ""
     /// Quick Look is open, and what it shows.
     pub peek: bool = false
     pub peeked: str = ""
-    /// The start of that file where the palette shows it itself, if it is text.
+    /// The start of the selected file where the palette shows it itself, if it is text, and which one that is.
     pub words: str = ""
+    pub words_of: str = ""
     /// It has the keyboard, and not the palette.
     pub away: bool = false
     /// The file whose apps are wanted for the "Open With" menu.
@@ -73,23 +79,14 @@ priv fn parse_count(text: str) -> i64 {
     try { std.text.parse_i64(text)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
 }
 
-/// Take an answer from Spotlight, unless something else has been asked for since. The selection stays on its
-/// file.
+/// Take an answer from Spotlight, unless something else has been asked for since.
 pub fn take_found(mut s: State, text: str) {
     let lines = text.lines()
     if lines.len() == 0u64 || lines[0] != s.look.asked.replace("\n", "\t") { return }
-    let held = if s.sel == 0u64 && !s.menu.open { "" } else { selected_file(s) }
     s.look.waiting = false
     s.look.found.clear()
     for i in 1..lines.len() { if parse_found(lines[i]) is .Some(f) { s.look.found.push(f) } }
-    let at = s.scroll
-    rebuild(mut s)
-    if held.len() > 0u64 {
-        let there = s.results.find_index(|r| r.kind is .File && r.payload == held)
-        // The menu of a file that is gone goes too.
-        if there is .Some(i) { s.sel = i } else if s.menu.about is .Some(_) { close_menu(mut s) }
-        if at == s.scroll { reveal_selection(mut s) }
-    }
+    rebuild_around(mut s)
     s.dirty = true
 }
 
@@ -118,6 +115,7 @@ priv fn is_dated(name: str) -> bool {
 /// Rows for the found files. Until the answer to the newest letters or filter comes, those that no longer fit are
 /// left out, so that Return never opens one of them.
 pub fn add_files(mut out: Vec<ResultItem>, s: State, q: str) {
+    if s.mode is .Files && s.only.len() == 0u64 { if here_row(s, "Files") is .Some(r) { out.push(r) } }
     let shots = s.mode is .Screenshots
     // The main loop asks a moment after the letters are typed.
     let early = s.look.waiting || s.look.asked != wanted_files(s)
@@ -125,12 +123,20 @@ pub fn add_files(mut out: Vec<ResultItem>, s: State, q: str) {
         let f = s.look.found[i]
         let name = file_name(f.path)
         if !shots && early && (!has_words(q, name) || (s.only.len() > 0u64 && f.kind != s.only)) { continue }
+        if s.mode is .All && out.any(|r| r.kind is .File && r.payload == f.path) { continue }
         out.push(ResultItem {
             kind: .File, title: if shots && is_dated(name) && f.time.len() > 0u64 { f.time.clone() } else if shots { std.text.strip_suffix(name, ".png") ?? name } else { name }, note: folder_name(f.path), payload: f.path.clone()
             action: .Open(f.path.clone()), source: i, order: out.len()
             section: if shots { f.day.clone() } else if s.mode is .Files && q.len() == 0u64 { "Recent" } else { "Files" }
         })
     }
+}
+
+/// The file or folder whose path is typed.
+pub fn here_row(s: State, section: str) -> Option<ResultItem> {
+    let path = s.look.here.clone()
+    if path.len() == 0u64 || path != typed_path(s.query, s.home) { return .None }
+    .Some(ResultItem { kind: .File, title: file_name(path), note: folder_name(path), payload: path.clone(), action: .Open(path.clone()), score: 2000, section: section.clone() })
 }
 
 /// Give every tile its place in its line. A day starts a new line.
@@ -171,6 +177,7 @@ pub fn filters(m: Mode) -> Vec<(str, str)> {
         .Clipboard => [("", "Everything"), ("text", "Text"), ("link", "Links"), ("image", "Images"), ("color", "Colors")]
         .Files => [("", "Everything"), ("t", "Documents"), ("i", "Images"), ("d", "Folders"), ("v", "Videos"), ("a", "Audio"), ("z", "Archives")]
         .Emoji => emoji_filters()
+        .Processes => process_filters()
         _ => []
     }
 }
@@ -199,11 +206,9 @@ fn poll_files(mut s: State, visible: bool) needs { Native } {
     if n > 0u64 { take_found(mut s, text_from(n) { mut out => Native.found(mut out) }) }
     if !visible { return }
     check_emoji(mut s)
-    let slow = Native.texts_slow() == 1u64
-    if slow != s.look.slow {
-        s.look.slow = slow
-        s.dirty = true
-    }
+    let was = (s.look.slow, s.look.no_reader)
+    ask_reader(mut s)
+    if was != (s.look.slow, s.look.no_reader) { s.dirty = true }
     let unread = Native.texts_unread()
     if unread != s.look.unread {
         s.look.unread = unread
@@ -211,6 +216,26 @@ fn poll_files(mut s: State, visible: bool) needs { Native } {
         if s.mode is .Screenshots && s.query.trim().len() > 0u64 && !s.sandbox { Native.look_for(s.look.asked) }
         s.dirty = true
     }
+}
+
+/// Find out how the reading of screenshots stands.
+fn ask_reader(mut s: State) needs { Native } {
+    if s.sandbox { return }
+    let state = Native.texts_state()
+    s.look.slow = state == 1u64
+    s.look.no_reader = state == 2u64
+}
+
+/// See whether there is something at the path that is typed.
+fn follow_path(mut s: State) needs { std.sys.Fs } {
+    let path = if (s.mode is .All && !is_busy(s) || s.mode is .Files) && !s.sandbox { typed_path(s.query, s.home) } else { "" }
+    if path == s.look.path { return }
+    s.look.path = path.clone()
+    let here = if path.len() > 0u64 && (std.sys.Fs.exists(path) ?? false) { path } else { "" }
+    if here == s.look.here { return }
+    s.look.here = here
+    rebuild_around(mut s)
+    s.dirty = true
 }
 
 /// The facts that `Native.file_facts` tells: lines of a name, a tab and a value.
@@ -235,17 +260,19 @@ fn follow_file(mut s: State) needs { Native, std.sys.Fs } {
         if about.len() > 0u64 {
             s.look.facts = read_facts(text_from(8192u64) { mut out => Native.file_facts(about, mut out) })
         }
-        s.look.facts_of = about
+        s.look.facts_of = about.clone()
+        s.dirty = true
+    }
+    if own && about != s.look.words_of {
+        s.look.words = if about.len() > 0u64 { head_of(text_head(about), PEEK_CHARS) } else { "" }
+        s.look.words_of = about
         s.dirty = true
     }
     // It was closed with its own button.
     if s.look.peek && !own && s.look.peeked.len() > 0u64 && Native.looking() == 0u64 { s.look.peek = false }
     let show = if s.look.peek { path } else { "" }
     if show != s.look.peeked {
-        if own {
-            s.look.words = if show.len() > 0u64 { head_of(text_head(show), PEEK_CHARS) } else { "" }
-            s.dirty = true
-        } else { Native.look(show) }
+        if own { s.dirty = true } else { Native.look(show) }
         s.look.peeked = show
     }
     if s.look.open_with.len() > 0u64 {

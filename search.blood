@@ -231,9 +231,12 @@ pub fn has_word(q: str, text: str) -> bool {
 }
 
 /// Best score over a title and an optional subtitle. Even the start of a subtitle counts for less than the
-/// start of a word in a title.
+/// start of a word in a title. Last come words of which one has some and the other the rest: "mail inbox" for the
+/// window Inbox of Mail.
 pub fn best_score(query: str, title: str, subtitle: str) -> i64 {
+    let q = plain(query.trim())
     let a = score(query, title)
-    let b = text_score(plain(query.trim()), plain(subtitle))
+    let b = text_score(q, plain(subtitle))
+    if a <= 0 && b <= 0 && q.contains(" ") { b = words_score(q, plain("$title $subtitle")) }
     if b > 0 && b - 240 > a { b - 240 } else { a }
 }

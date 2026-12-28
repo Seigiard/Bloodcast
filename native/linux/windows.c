@@ -26,7 +26,7 @@ static uint64_t done(uint64_t result) {
     return result;
 }
 
-uint64_t bloodcast_window_powers(void) { return done(desktop()->powers); }
+uint64_t bloodcast_window_powers(void) { return done(desktop()->powers) | (bloodcast_can_pick() ? 64 : 0); }
 
 // The last look at the windows, the one to act on, and the list for the view.
 static struct window *g_seen;

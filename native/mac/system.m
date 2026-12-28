@@ -3,6 +3,11 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
 #import <IOKit/hidsystem/ev_keymap.h>
+#include <errno.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <signal.h>
+#include <sys/resource.h>
 
 static AudioObjectID device_for(AudioObjectPropertySelector which) {
     AudioObjectPropertyAddress at = {which, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -81,4 +86,85 @@ uint64_t bloodcast_all_apps(uint64_t what) {
         n++;
     }
     return n;
+}
+
+// Keeps the display on and the Mac awake, or no longer. It ends with Bloodcast.
+uint64_t bloodcast_stay_awake(uint64_t on) {
+    static id<NSObject> awake;
+    if (awake) [NSProcessInfo.processInfo endActivity:awake];
+    awake = on ? [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityIdleDisplaySleepDisabled | NSActivityIdleSystemSleepDisabled reason:@"Keep Awake"] : nil;
+    return 1;
+}
+
+// A Mac that sleeps, or slows down an app without windows, would ring late. The display may go off meanwhile.
+void bloodcast_keep_time(uint64_t on) {
+    static id<NSObject> timing;
+    if (timing) [NSProcessInfo.processInfo endActivity:timing];
+    timing = on ? [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Timer"] : nil;
+}
+
+static NSColorSampler *g_sampler;
+static int64_t g_picked = -2;
+
+bool bloodcast_picks_color(void) { return g_sampler != nil; }
+
+// Lets the user choose a colour with macOS's own magnifier, which needs no permission.
+uint64_t bloodcast_pick_color(void) {
+    if (g_sampler) return 1;
+    g_sampler = [NSColorSampler new];
+    // The palette goes away first.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [g_sampler showSamplerWithSelectionHandler:^(NSColor *chosen) {
+            NSColor *c = [chosen colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+            int64_t rgb = c ? llround(c.redComponent * 255) << 16 | llround(c.greenComponent * 255) << 8 | llround(c.blueComponent * 255) : -1;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                g_picked = rgb;
+                g_sampler = nil;
+                bloodcast_wake_loop();
+            });
+        }];
+    });
+    return 1;
+}
+
+// The colour that was chosen since the last call as 0xRRGGBB, -1 when the user gave up, or -2.
+int64_t bloodcast_picked_color(void) {
+    int64_t rgb = g_picked;
+    g_picked = -2;
+    return rgb;
+}
+
+// Writes the user's own processes, one per line: its number, its parent's, nanoseconds on a processor, bytes of memory
+// as Activity Monitor counts them, and the file it runs. Bloodcast itself is left out.
+uint64_t bloodcast_processes(uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        mach_timebase_info_data_t base;
+        mach_timebase_info(&base);
+        // Some more may start in between.
+        int room = proc_listpids(PROC_UID_ONLY, getuid(), NULL, 0) + 64 * (int)sizeof(pid_t);
+        NSMutableData *pids = [NSMutableData dataWithLength:(NSUInteger)room];
+        int count = proc_listpids(PROC_UID_ONLY, getuid(), pids.mutableBytes, room) / (int)sizeof(pid_t);
+        NSMutableString *all = [NSMutableString string];
+        for (int i = 0; i < count; i++) {
+            pid_t pid = ((const pid_t *)pids.bytes)[i];
+            char path[PROC_PIDPATHINFO_MAXSIZE];
+            struct proc_bsdshortinfo info;
+            struct rusage_info_v0 used;
+            if (pid <= 1 || pid == getpid() || proc_pidpath(pid, path, sizeof path) <= 0 || strpbrk(path, "\t\n")) continue;
+            if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info || proc_pid_rusage(pid, RUSAGE_INFO_V0, (rusage_info_t *)&used)) continue;
+            NSString *file = @(path);
+            if (file) [all appendFormat:@"%d\t%u\t%llu\t%llu\t%@\n", pid, info.pbsi_ppid, (used.ri_user_time + used.ri_system_time) * base.numer / base.denom, used.ri_phys_footprint, file];
+        }
+        return bloodcast_put_text(all, out, cap);
+    }
+}
+
+// Ends a process, with `force` at once, if it still runs the file it was listed with. Returns 1, or 0 when it is gone
+// already, or 2 when macOS does not allow it, or 3 when it is an app that was asked to quit and can show its save sheets.
+uint64_t bloodcast_stop_process(int64_t pid, uint64_t force, const uint8_t *path, size_t len) {
+    char now[PROC_PIDPATHINFO_MAXSIZE];
+    if (pid <= 1 || proc_pidpath((pid_t)pid, now, sizeof now) <= 0 || strlen(now) != len || memcmp(now, path, len)) return 0;
+    NSRunningApplication *app = force ? nil : [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+    if (app.activationPolicy == NSApplicationActivationPolicyRegular && [app terminate]) return 3;
+    return kill((pid_t)pid, force ? SIGKILL : SIGTERM) == 0 ? 1 : errno == ESRCH ? 0 : 2;
 }

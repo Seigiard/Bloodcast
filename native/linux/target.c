@@ -291,6 +291,14 @@ static bool elsewhere; // KDE told of a window in front
 xcb_window_t bloodcast_target_window(void) { return target; }
 struct zwlr_foreign_toplevel_handle_v1 *bloodcast_target_toplevel(void) { return chosen; }
 bool bloodcast_target_is_terminal(void) { return is_terminal(target_app); }
+// The old terminals know neither Ctrl+V nor Ctrl+Shift+V.
+bool bloodcast_target_is_old_terminal(void) {
+    static const char *const names[] = { "XTerm", "UXTerm", "URxvt", "Rxvt" };
+    for (size_t i = 0; target_app && i < sizeof names / sizeof *names; i++) if (!strcasecmp(target_app, names[i])) return true;
+    return false;
+}
+// GNOME does not tell which app it is, and not every app does.
+bool bloodcast_target_unknown(void) { return bloodcast_wl() && !target && !target_app; }
 
 // Writes the name of the app in front, or nothing when that is this app or nobody knows. With `remember` it becomes
 // where pasting goes.
@@ -309,6 +317,7 @@ uint64_t bloodcast_front_app(uint64_t remember, uint8_t *out, size_t cap) {
         if (window && x_is_ours(window)) window = 0;
         if (remember) target = window;
         if (window) called = x_class(window), title = x_title(window);
+        else if (bloodcast_wl() && !bloodcast_any_focus()) called = bloodcast_gnome_front();
     }
     if (remember) {
         free(target_app);
@@ -420,9 +429,15 @@ static void add_scope(const char *id, const char *folder, void *all) {
     add_path(all, path);
 }
 
-// Writes the desktop files of the running apps, one per line. Returns the byte count.
-uint64_t bloodcast_running_apps(uint8_t *out, size_t cap) {
+// The answer to `bloodcast_ask_around`, until it is taken.
+static Text around;
+
+static void ask_now(void *data) {
+    (void)data;
     Text all = {};
+    char *rights = bloodcast_format("%d\t%llu\n", bloodcast_can_paste() ? 1 : 0, (unsigned long long)bloodcast_window_powers());
+    bloodcast_add(&all, rights);
+    free(rights);
     if (tops_open()) {
         for (size_t i = 0; i < top_count; i++) add_path(&all, bloodcast_app_of(tops[i].app));
     } else {
@@ -436,9 +451,38 @@ uint64_t bloodcast_running_apps(uint8_t *out, size_t cap) {
         free(windows);
         if (bloodcast_wl()) each_scope(add_scope, &all);
     }
-    uint64_t n = bloodcast_put_text(all.data, out, cap);
-    free(all.data);
-    return n;
+    free(around.data);
+    around = all;
+    bloodcast_wake_loop();
+}
+
+// Finds out, once the palette has its first picture, whether Bloodcast may paste into the app remembered by
+// `bloodcast_front_app`, what it may do with windows, and which apps run. The answer comes through `bloodcast_around`.
+void bloodcast_ask_around(void) { bloodcast_on_main(ask_now, NULL); }
+
+// Writes that answer, once: a line with 1 when Bloodcast may paste, else 0, a tab and `bloodcast_window_powers`, then
+// the desktop file of each running app. Returns the length, or 0 while there is nothing new. When `out` is too small it
+// only returns the length.
+uint64_t bloodcast_around(uint8_t *out, size_t cap) {
+    size_t need = around.data ? strlen(around.data) : 0;
+    if (!need || cap < need) return need;
+    memcpy(out, around.data, need);
+    free(around.data);
+    around = (Text){};
+    return need;
+}
+
+// Asks the windows of one process to close, which can still ask what to do with unsaved work. Returns whether it has any.
+bool bloodcast_close_windows_of(int64_t pid) {
+    size_t count;
+    uint32_t *windows = x_windows(&count);
+    bool any = false;
+    for (size_t i = 0; i < count; i++) if (x_number(windows[i], "_NET_WM_PID", XCB_ATOM_CARDINAL) == (uint32_t)pid) {
+        bloodcast_x_tell(windows[i], "_NET_CLOSE_WINDOW", bloodcast_x_time(), 2, 0);
+        any = true;
+    }
+    free(windows);
+    return any;
 }
 
 typedef struct { const char *path; uint64_t asked; } Quit;
@@ -488,7 +532,7 @@ uint64_t bloodcast_quit_app(const uint8_t *bytes, size_t len) {
 
 // Where the keyboard went when the palette lost it: 0 nowhere, 2 to another app or window. Linux takes it only for good.
 uint64_t bloodcast_keys_went(void) {
-    if (bloodcast_wl_places()) return 2;
+    if (bloodcast_wl_places() || bloodcast_x_dismissed()) return 2;
     xcb_window_t window = x_active();
     return window && x_is_ours(window) ? 0 : 2;
 }

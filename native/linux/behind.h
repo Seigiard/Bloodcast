@@ -17,17 +17,17 @@ typedef struct {
 // Where the window is: on X11 in pixels of the whole screen, else in points of `output`.
 typedef struct {
     char  output[64];
-    float x, y, w, h, scale, margin;
+    float x, y, w, h, scale, margin, shrink;
     bool  roams; // the user can move it, and will want glass wherever it goes
 } BehindPlace;
 
 Behind *bloodcast_behind_open(BloodcastGpuKind kind, void *wayland);
 void    bloodcast_behind_close(Behind *b);
 void    bloodcast_behind_place(Behind *b, const BehindPlace *at);
-void    bloodcast_behind_expect(Behind *b, bool light);
+void    bloodcast_behind_expect(Behind *b);
 // Looks at the screen. The window must not be on it yet.
-bool    bloodcast_behind_look(Behind *b, bool light);
-void    bloodcast_behind_forget(Behind *b, bool light);
+bool    bloodcast_behind_look(Behind *b);
+void    bloodcast_behind_forget(Behind *b);
 // The window is going, but the screen may show it for a moment yet. `own` is the picture's pixels, which this frees.
 void    bloodcast_behind_leave(Behind *b, uint8_t *own);
 bool    bloodcast_behind_changed(Behind *b);

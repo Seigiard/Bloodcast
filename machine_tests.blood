@@ -1,0 +1,44 @@
+namespace bloodcast
+
+priv fn in_words(f: Fact, said: str) -> str {
+    let a = fact_answer(f, said, Moment { now: 1798468920, offset: -18000, zone: "America/New_York" })
+    if a.note.len() > 0u64 { "${a.text} | ${a.note}" } else { a.text }
+}
+
+test "facts about this computer are asked for in many ways" {
+    for c in [("my ip", Fact.Address), ("What is my IP address?", .Address), ("IP", .Address), ("battery level", .Battery), ("battery", .Battery), ("disk space", .Storage), ("ram", .Memory), ("uptime", .Uptime), ("macos version", .System), ("hostname", .Name)] {
+        assert fact_of(c.0) is .Some((f, _)) && f == c.1
+    }
+    for q in ["", "i", "ip man", "zip", "battery charger", "storage locker", "memory lane", "version", "name", "disk utility", "|", ";"] { assert fact_of(q) is .None }
+}
+
+test "facts are told in words" {
+    assert in_words(.Address, "192.168.1.23\tWi-Fi") == "192.168.1.23 | On Wi-Fi · Websites see another one" && in_words(.Address, "10.8.0.2\tVPN") == "10.8.0.2 | On a VPN · Websites see another one"
+    assert in_words(.Address, "203.0.113.9\tEthernet") == "203.0.113.9 | On Ethernet" && in_words(.Address, "172.32.0.1\t") == "172.32.0.1" && in_words(.Address, "172.31.0.1\t") == "172.31.0.1 | Websites see another one" && in_words(.Address, "").starts_with("Not connected")
+    assert in_words(.Battery, "83\tbattery\t252") == "83% | On battery · 4 hours 12 minutes left" && in_words(.Battery, "83\tcharging\t52") == "83% | Charging · full in 52 minutes" && in_words(.Battery, "83\tcharging\t-1") == "83% | Charging"
+    assert in_words(.Battery, "100\tfull\t0") == "100% | Fully charged" && in_words(.Battery, "80\tmains\t-1") == "80% | Plugged in, not charging" && in_words(.Battery, "") == "No battery"
+    assert in_words(.Storage, "212400000000\t494384795648") == "212 GB free | Of 494 GB · 57% used" && in_words(.Storage, "9240000000\t2000000000000") == "9.2 GB free | Of 2 TB · 100% used" && in_words(.Storage, "0\t0") == "Unknown"
+    assert in_words(.Memory, "9878424780\t17179869184") == "9.2 GB in use | Of 16 GB · 57%"
+    assert in_words(.Uptime, "273125") == "3 days 3 hours 52 minutes | On since December 25, 2026, 5:49 AM" && in_words(.Uptime, "59") == "59 seconds | On since December 28, 2026, 9:41 AM"
+    assert in_words(.System, "Ubuntu 24.04.3 LTS\tGNOME on Wayland") == "Ubuntu 24.04.3 LTS | GNOME on Wayland" && in_words(.Name, "ada") == "ada"
+}
+
+test "a fact is asked for once, and again when it is typed again" {
+    let s = State { os: .Mac, settings: [SystemEntry { name: "Battery", command: "x-apple:battery", symbol: "battery" }] }
+    update(mut s, .SetQuery("disk space"))
+    assert s.machine.wanted && !s.results.any(|r| r.kind is .Calculator)
+    s.machine.wanted = false
+    s.machine.said = "212400000000\t494384795648"
+    rebuild(mut s)
+    assert s.results[0].title == "212 GB free" && s.results[0].action == Action.Copy("212 GB") && !s.machine.wanted
+    update(mut s, .SetQuery("disk spac"))
+    assert s.machine.asked is .None && s.machine.said == ""
+    update(mut s, .SetQuery("disk space"))
+    assert s.machine.wanted
+    // The settings for it go first where they are called just that.
+    update(mut s, .SetQuery("battery"))
+    s.machine.wanted = false
+    s.machine.said = "83\tbattery\t252"
+    rebuild(mut s)
+    assert s.results[0].kind is .Setting && s.results[1].title == "83%"
+}

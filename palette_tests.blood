@@ -46,6 +46,7 @@ priv fn action_tag(a: Action) -> str {
         .Reload => "reload"
         .Reveal(_) => "reveal"
         .QuitApp(_) => "quit-app"
+        .Stop { .. } => "stop"
         .LockScreen => "lock"
         .Go(_) => "go"
         .CopyPicture(_) => "copy-picture"
@@ -61,7 +62,10 @@ priv fn action_tag(a: Action) -> str {
         .Arrange(_) => "arrange"
         .Raise(_) => "raise"
         .Carry(_) => "carry"
+        .StartTimer(_) => "start-timer"
+        .StopTimer(_) => "stop-timer"
         .ChooseMenu(_) => "choose-menu"
+        .Look { .. } => "look"
     }
 }
 
@@ -91,7 +95,7 @@ priv fn in_section(s: State, section: str) -> str {
 test "empty query lists every source in its own section, apps first" {
     let s = fixture()
     assert in_section(s, "Applications") == "Notes|Safari|Visual Studio Code"
-    assert in_section(s, "Commands") == "GitHub|Open config folder|Open Windows|Menu Items|Bookmarks|New Snippet|New Link|Bloodcast Settings|Reload Commands and Snippets"
+    assert in_section(s, "Commands") == "GitHub|Open config folder|Open Windows|Menu Items|Bookmarks|Running Processes|New Snippet|New Link|Bloodcast Settings|Import from Raycast|Shortcuts & Aliases|Bloodcast Guide|About Bloodcast|Reload Commands and Snippets"
     assert in_section(s, "Snippets") == "Welcome"
     // The views come first, so that a new user finds them.
     assert in_section(s, "Suggestions") == "Clipboard History|Files|Screenshots|Snippets|Emoji & Symbols"
@@ -137,7 +141,7 @@ test "an answer says what it leaves open, and copies what other apps can read" {
     assert s.results[0u64].title == "2,469,134"
     update(mut s, .ActivateSelected)
     assert action_tag(s.action) == "copy" && action_text(s.action) == "2469134"
-    for q in ["may", "10 in", "time", "time zone", "sleep"] {
+    for q in ["may", "time", "time zone", "sleep"] {
         update(mut s, .SetQuery(q.clone()))
         for r in s.results { assert !(r.kind is .Calculator) }
     }
@@ -340,6 +344,60 @@ test "the action menu takes the keys while open" {
     assert s.want_hide
 }
 
+test "what the other apps are up to may come after the palette, and moves nothing" {
+    let s = State { front_app: "Notes" }
+    s.apps = [AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }, AppEntry { name: "Safari", path: "/Applications/Safari.app" }]
+    s.clipboard = [Clip { text: "copied", at: 1 }]
+    rebuild(mut s)
+    s.sel = s.results.find_index(|r| r.kind is .App && r.title == "Safari") ?? 0u64
+    let held = s.sel
+    s.dirty = false
+    take_around(mut s, true, s.windows.powers, ["/Applications/Safari.app"])
+    assert s.dirty && s.can_paste && s.sel == held && s.results[held].running
+    s.dirty = false
+    take_around(mut s, true, s.windows.powers, ["/Applications/Safari.app"])
+    assert !s.dirty
+    // Settings has the last word on pasting.
+    s.prefs.paste = false
+    take_around(mut s, true, s.windows.powers, [])
+    assert s.dirty && !s.can_paste && !s.results[held].running
+}
+
+/// A second clip was chosen and Return pressed before macOS said whether Bloodcast may paste; the last time it could if `may`.
+fn hurried(may: bool) -> State {
+    let s = State { front_app: "Notes", can_paste: may, unsure: true }
+    s.clipboard = [Clip { text: "first", at: 2 }, Clip { text: "second", at: 1 }]
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    // This came after Return, so it is not what was meant.
+    update(mut s, .Move(-1))
+    s
+}
+
+test "a Return before macOS has said whether Bloodcast may paste waits for that" {
+    let s = hurried(false)
+    assert s.action is .None && s.sel == 1u64
+    // The app in front is another one than the last time, whichever way that changes the answer.
+    take_around(mut s, true, s.windows.powers, [])
+    assert s.action is .Paste("second") && s.later.len() == 0u64
+    s = hurried(true)
+    take_around(mut s, false, s.windows.powers, [])
+    assert s.action is .Copy("second")
+    // The answer may also be the same, or never come.
+    s = hurried(true)
+    take_around(mut s, true, s.windows.powers, [])
+    assert s.action is .Paste("second")
+    s = hurried(true)
+    go_on(mut s)
+    assert s.action is .Paste("second") && !s.unsure
+    // Closing the palette takes it back.
+    s = hurried(true)
+    reset_after_hide(mut s)
+    take_around(mut s, true, s.windows.powers, [])
+    assert s.action is .None
+}
+
 test "typing or clicking outside closes the menu without running anything" {
     let s = fixture()
     update(mut s, .OpenActions)
@@ -539,13 +597,57 @@ test "a link with a place for text is found by name and alias, asks for the text
     assert !is_inside(s)
 }
 
+test "what Bloodcast copies is among the copies, but no password and nothing while they are off" {
+    let s = fixture()
+    let before = s.clipboard.len()
+    remember_copy(mut s, "310.686 mi")
+    assert s.clipboard.len() == before + 1u64 && s.clipboard[0].text == "310.686 mi" && s.clipboard[0].from == "Bloodcast"
+    s.chance.secret = "hunter2"
+    remember_copy(mut s, "hunter2")
+    s.paused = true
+    remember_copy(mut s, "2")
+    s.paused = false
+    s.prefs.clipboard = false
+    remember_copy(mut s, "3")
+    s.prefs.clipboard = true
+    assert s.clipboard.len() == before + 1u64
+    // The list does not move under the hand that copies from it.
+    let last = s.clipboard[before].text.clone()
+    update(mut s, .SetMode(.Clipboard))
+    remember_copy(mut s, last)
+    assert s.clipboard[0].text == "310.686 mi"
+    update(mut s, .SetMode(.All))
+    remember_copy(mut s, last)
+    assert s.clipboard[0].text == last && s.clipboard.len() == before + 1u64
+}
+
+test "an address or a path in the search can be opened" {
+    let s = fixture()
+    update(mut s, .SetQuery("https://example.com/a"))
+    assert s.results[0].title == "https://example.com/a" && primary_label(s, s.results[0]) == "Open" && action_text(action_of(s, s.results[0])) == "https://example.com/a"
+    // A link of that name goes first.
+    s.commands = [CommandEntry { name: "Example", kind: "url", value: "https://example.com" }]
+    update(mut s, .SetQuery("example.com"))
+    let titles: Vec<str> = [r.title.clone() for r in s.results if r.section == "Results"]
+    assert titles == ["Example", "example.com"]
+    // A path only when there is something.
+    s.home = "/home/ann"
+    update(mut s, .SetQuery("~/plan.md"))
+    assert s.results.find_index(|r| r.kind is .File) is .None
+    s.look.here = "/home/ann/plan.md"
+    rebuild(mut s)
+    assert s.results[0].kind is .File && s.results[0].title == "plan.md" && selected_file(s) == "/home/ann/plan.md"
+    update(mut s, .SetQuery("~/plan.mdx"))
+    assert s.results.find_index(|r| r.kind is .File) is .None
+}
+
 test "a conversion is one row with its answer" {
     let s = fixture()
     update(mut s, .SetQuery("500 km to mi"))
     assert s.results[0u64].kind is .Calculator && item_height(s, 0u64) == ANSWER_H
-    assert s.results[0u64].title == "310.6855961 mi" && s.results[0u64].section == "Answer"
+    assert s.results[0u64].title == "310.686 mi" && s.results[0u64].section == "Answer"
     update(mut s, .ActivateSelected)
-    assert action_text(s.action) == "310.6855961 mi"
+    assert action_text(s.action) == "310.686 mi"
 }
 
 test "settings panes open by identifier" {
@@ -940,7 +1042,7 @@ test "sources can be left out of All and still have their mode" {
     for w in [Switch.Commands, Switch.Snippets, Switch.System] { update(mut s, .Pane(.Flip(w))) }
     assert in_section(s, "Snippets") == "" && in_section(s, "System actions") == ""
     // The way back to the settings stays.
-    assert in_section(s, "Commands") == "Open Windows|Menu Items|Bookmarks|Bloodcast Settings|Reload Commands and Snippets"
+    assert in_section(s, "Commands") == "Open Windows|Menu Items|Bookmarks|Running Processes|Bloodcast Settings|Import from Raycast|Shortcuts & Aliases|Bloodcast Guide|About Bloodcast|Reload Commands and Snippets"
     assert in_section(s, "Suggestions") == "Clipboard History|Files|Screenshots|Snippets|Emoji & Symbols"
     assert s.changed.len() == 3u64 && s.changed[0].0 == "commands" && s.changed[0].1 == "off"
     update(mut s, .SetMode(.Snippets))
@@ -1797,6 +1899,16 @@ test "copies go when the file says not to keep them, like when a switch does" {
     s.prefs.clipboard = false
     drop_unwanted(mut s)
     assert s.clipboard.len() == 0u64 && s.results.len() == 0u64 && !s.paused
+}
+
+test "what an ignored app copied stays out of the history when the desktop offers it on its own" {
+    let s = State { os: .Linux }
+    assert passed_over(mut s, "secret", true) && passed_over(mut s, "secret", false)
+    assert !passed_over(mut s, "other", false) && !passed_over(mut s, "secret", false)
+    // Pictures have no text to compare.
+    assert passed_over(mut s, "", true) && !passed_over(mut s, "", false)
+    let mac = State { os: .Mac }
+    assert passed_over(mut mac, "secret", true) && !passed_over(mut mac, "secret", false)
 }
 
 test "a shortcut that works by now is not complained about when the palette opens" {

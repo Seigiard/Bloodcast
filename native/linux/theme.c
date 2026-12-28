@@ -30,10 +30,9 @@ static bool there(const char *theme) {
     return is;
 }
 
-const char *bloodcast_icon_theme(void) {
-    static char *name;
+// The name of the theme that is set, to free, or NULL as long as the desktop may still say.
+static char *find(void) {
     static uint64_t asked_at;
-    if (name) return name;
     bool kde = bloodcast_desktop() == DESKTOP_KDE;
     char *found = kde ? from_file("kdeglobals", "Icons", "Theme") : NULL;
     if (!there(found) && !kde) free(found), found = bloodcast_x_setting("Net/IconThemeName");
@@ -41,7 +40,7 @@ const char *bloodcast_icon_theme(void) {
         const char *said = bloodcast_setting(kde ? "Theme" : "icon-theme");
         // The desktop answers soon, if it does.
         if (!asked_at) asked_at = bloodcast_now_ns();
-        if (!said && bloodcast_bus() && bloodcast_now_ns() - asked_at < 700000000ull) {
+        if (!said && bloodcast_bus() && !bloodcast_settings_known() && bloodcast_now_ns() - asked_at < 700000000ull) {
             free(found);
             return NULL;
         }
@@ -51,7 +50,46 @@ const char *bloodcast_icon_theme(void) {
     if (!there(found)) free(found), found = from_file("gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name");
     static const char *const usual[] = { "Adwaita", "breeze", "Papirus", "Yaru", "Mint-Y", "elementary", "hicolor" };
     for (size_t i = 0; i < sizeof usual / sizeof *usual && !there(found); i++) free(found), found = strdup(usual[i]);
-    return name = found;
+    return found;
+}
+
+static char *name;
+static bool look_again;
+
+static void use(char *found) {
+    char *before = bloodcast_kept("icon-theme");
+    if (!before || strcmp(before, found)) bloodcast_keep("icon-theme", found);
+    free(before);
+    free(name);
+    name = found;
+}
+
+const char *bloodcast_icon_theme(void) {
+    if (name) return name;
+    char *found = find();
+    if (found) use(found);
+    else {
+        // It is that of the last time, most likely, and then the first picture has the icons already.
+        found = bloodcast_kept("icon-theme");
+        if (there(found)) name = found;
+        else free(found);
+    }
+    return name;
+}
+
+void bloodcast_check_icons(void) {
+    look_again = true;
+    bloodcast_wake_loop();
+}
+
+uint64_t bloodcast_icons_outdated(void) {
+    if (!look_again || !name) return 0;
+    char *found = find();
+    if (!found) return 0;
+    look_again = false;
+    if (!strcmp(found, name)) return free(found), 0;
+    use(found);
+    return 1;
 }
 
 // --- Its folders

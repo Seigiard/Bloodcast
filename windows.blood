@@ -65,7 +65,9 @@ pub struct Moved {
     pub id: u64
     pub before: Frame
     pub after: Frame
-    pub next: Option<Spot> = .None
+    /// When that was one of `CYCLES`: which one, counted from 1, and which of its sizes.
+    pub cycle: i64 = 0
+    pub step: i64 = 0
 }
 
 /// An open window in the list.
@@ -87,8 +89,10 @@ pub const CAN_MINIMIZE: u64 = 8
 pub const CAN_QUIT: u64 = 16
 /// Only asked for on Linux.
 pub const CAN_CLEAR: u64 = 32
+/// Choosing a colour from the screen.
+pub const CAN_PICK: u64 = 64
 /// All of them, as on a Mac that has given the permission.
-const CAN_ALL: u64 = 27
+const CAN_ALL: u64 = 91
 
 pub struct Windows {
     pub powers: u64 = CAN_ALL
@@ -117,6 +121,18 @@ priv const NEAR: i64 = 24
 /// The least that Make Smaller leaves.
 priv const LEAST_W: i64 = 320
 priv const LEAST_H: i64 = 200
+
+/// What else people call them, besides what all of them are found by.
+pub const WINDOW_WORDS: str = "Maximize|Fill Screen, Full Size, Zoom
+Almost Maximize|Nearly Full
+Center|Middle
+Restore|Undo, Previous Size
+Make Larger|Bigger Grow Enlarge
+Make Smaller|Shrink Reduce
+Next Display|Move to Next Screen Monitor
+Previous Display|Move to Previous Screen Monitor
+Toggle Full Screen|Fullscreen, Exit Full Screen
+Minimize|Dock, Hide Window"
 
 /// Every command: what it does, its name and its symbol.
 pub fn window_commands() -> Vec<(Spot, str, str)> {
@@ -188,22 +204,40 @@ priv fn is_strip(spot: Spot) -> bool {
     spot is .CenterHalf | .FirstThird | .CenterThird | .LastThird | .FirstTwoThirds | .CenterTwoThirds | .LastTwoThirds | .FirstFourth | .SecondFourth | .ThirdFourth | .LastFourth
 }
 
+/// Commands that go through sizes when they are repeated: a half, a third, two thirds. Each has where it starts and
+/// ends, in `PARTS`.
+priv const CYCLES: Vec<(Spot, Vec<(i64, i64)>)> = [
+    (.LeftHalf, [(0, 30), (0, 20), (0, 40)])
+    (.RightHalf, [(30, 60), (40, 60), (20, 60)])
+    (.CenterHalf, [(15, 45), (20, 40), (10, 50)])
+]
+
+/// The cycle of `spot`, counted from 1, and the size that is next for a window at `now`. It is the first one unless the
+/// same command put the window there. Both are 0 for a command without sizes.
+priv fn next_step(spot: Spot, id: u64, now: Frame, moved: Vec<Moved>) -> (i64, i64) {
+    let .Some(i) = CYCLES.find_index(|c| c.0 == spot) else { return (0, 0) }
+    let cycle = i.to_i64() + 1
+    for m in moved { if m.id == id && m.cycle == cycle && is_near(m.after, now) { return (cycle, (m.step + 1) % 3) } }
+    (cycle, 0)
+}
+
 /// Where the first `n` of `PARTS` end on a side of `length`. Neighbours share this edge, so no gap opens
 /// between them.
 priv fn edge(length: i64, n: i64) -> i64 { (length * n * 2 + PARTS) / (PARTS * 2) }
 
 /// The place of a spot on a display, or `None` when it depends on the window.
 pub fn spot_frame(spot: Spot, area: Frame) -> Option<Frame> {
-    tile_frame(spot, area, area.h > area.w && is_strip(spot))
+    let .Some(s) = span_of(spot) else { return .None }
+    .Some(part_of(s, area.h > area.w && is_strip(spot), area))
 }
 
-priv fn tile_frame(spot: Spot, area: Frame, turned: bool) -> Option<Frame> {
-    let .Some(s) = span_of(spot) else { return .None }
+/// The part `s` of a display: from left to right, then from top to bottom, or the other way round when `turned`.
+priv fn part_of(s: (i64, i64, i64, i64), turned: bool, area: Frame) -> Frame {
     let left = edge(area.w, if turned { s.2 } else { s.0 })
     let right = edge(area.w, if turned { s.3 } else { s.1 })
     let top = edge(area.h, if turned { s.0 } else { s.2 })
     let bottom = edge(area.h, if turned { s.1 } else { s.3 })
-    .Some(Frame { x: area.x + left, y: area.y + top, w: right - left, h: bottom - top })
+    Frame { x: area.x + left, y: area.y + top, w: right - left, h: bottom - top }
 }
 
 priv fn least(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
@@ -297,24 +331,6 @@ pub enum Going {
     Stays(str)
 }
 
-/// Track the command instead of guessing from the frame. A minimum width can make two steps look alike.
-priv fn half_step(spot: Spot, id: u64, before: Frame, moved: Vec<Moved>) -> (Spot, Option<Spot>) {
-    let (third, wide) = match spot {
-        .LeftHalf => (Spot.FirstThird, Spot.FirstTwoThirds)
-        .RightHalf => (Spot.LastThird, Spot.LastTwoThirds)
-        .CenterHalf => (Spot.CenterThird, Spot.CenterTwoThirds)
-        _ => return (spot, .None)
-    }
-    if moved.len() > 0u64 {
-        let last = moved[moved.len() - 1u64]
-        if last.id == id && is_near(last.after, before) {
-            if last.next == .Some(third) { return (third, .Some(wide)) }
-            if last.next == .Some(wide) { return (wide, .None) }
-        }
-    }
-    (spot, .Some(third))
-}
-
 /// Where `spot` takes the window. `areas` are the usable parts of the displays, without the menu bar and the Dock.
 pub fn plan_move(spot: Spot, window: Front, areas: Vec<Frame>, moved: Vec<Moved>) -> Going {
     if areas.len() == 0u64 { return .Stays("There is no display to put it on") }
@@ -340,11 +356,13 @@ pub fn plan_move(spot: Spot, window: Front, areas: Vec<Frame>, moved: Vec<Moved>
             let next = (here + if spot is .NextDisplay { 1u64 } else { order.len() - 1u64 }) % order.len()
             carried_over(now, area, areas[order[next]])
         }
-        .LeftHalf | .RightHalf | .CenterHalf => {
-            let step = half_step(spot, window.id, now, moved).0
-            tile_frame(step, area, area.h > area.w && spot is .CenterHalf) ?? now
+        _ => {
+            let (cycle, step) = next_step(spot, window.id, now, moved)
+            if cycle > 0 {
+                let (from, to) = CYCLES[(cycle - 1).to_u64()].1[step.to_u64()]
+                part_of((from, to, 0, PARTS), area.h > area.w && is_strip(spot), area)
+            } else { spot_frame(spot, area) ?? now }
         }
-        _ => spot_frame(spot, area) ?? now
     }
     .To(if window.fixed { fitted(goal, now, areas[display_of(goal, areas)]) } else { goal })
 }
@@ -368,43 +386,30 @@ pub fn needs_fitting(goal: Frame, got: Frame) -> bool { got.w > goal.w + 1 || go
 
 /// Remember where a window was, so that Restore finds the way back.
 pub fn note_move(mut moved: Vec<Moved>, id: u64, before: Frame, after: Frame, spot: Spot) {
-    let next = half_step(spot, id, before, moved).1
+    let (cycle, step) = next_step(spot, id, before, moved)
     let first = if moved.find_index(|m| m.id == id && is_near(m.after, before)) is .Some(i) { moved[i].before } else { before }
     moved.retain(|m| m.id != id)
-    if moved.len() > 0u64 { moved[moved.len() - 1u64].next = .None }
     if spot is .Restore { return }
     if moved.len() >= MAX_MOVED {
         let oldest = moved[0].id
         moved.retain(|m| m.id != oldest)
     }
-    moved.push(Moved { id, before: first, after, next })
+    moved.push(Moved { id, before: first, after, cycle, step })
 }
 
 /// The list as text on one line, for the next start.
 pub fn moved_text(moved: Vec<Moved>) -> str {
-    let rows = std.text.join(["${m.id},${m.before.x},${m.before.y},${m.before.w},${m.before.h},${m.after.x},${m.after.y},${m.after.w},${m.after.h}" for m in moved], ",")
-    if moved.len() > 0u64 && moved[moved.len() - 1u64].next is .Some(step) {
-        for c in window_commands() { if c.0 == step { return "$rows:${c.2}" } }
-    }
-    rows
+    std.text.join(["${m.id},${m.before.x},${m.before.y},${m.before.w},${m.before.h},${m.after.x},${m.after.y},${m.after.w},${m.after.h},${m.cycle},${m.step}" for m in moved], ",")
 }
 
 /// Read what `moved_text` wrote. Returns false when it is damaged.
 pub fn read_moved(text: str, mut out: Vec<Moved>) -> bool {
     if text.len() == 0u64 { return true }
-    let parts = text.split(":")
-    if parts.len() > 2u64 || parts[0].len() == 0u64 { return false }
-    let p = parts[0].split(",")
-    if p.len() % 9u64 != 0u64 { return false }
-    for i in 0..p.len() / 9u64 { out.push(Moved { id: whole(p[i * 9u64]).to_u64(), before: frame_at(p, i * 9u64 + 1u64), after: frame_at(p, i * 9u64 + 5u64) }) }
-    if parts.len() == 2u64 {
-        for c in window_commands() {
-            if c.2 == parts[1] {
-                out[out.len() - 1u64].next = .Some(c.0)
-                return true
-            }
-        }
-        return false
+    let p = text.split(",")
+    if p.len() % 11u64 != 0u64 { return false }
+    for i in 0..p.len() / 11u64 {
+        let at = i * 11u64
+        out.push(Moved { id: whole(p[at]).to_u64(), before: frame_at(p, at + 1u64), after: frame_at(p, at + 5u64), cycle: whole(p[at + 9u64]), step: whole(p[at + 10u64]) })
     }
     true
 }
@@ -500,18 +505,24 @@ fn poll_windows(mut s: State, visible: bool) needs { Native } {
 
 /// Linux only knows the word by which a program calls itself. Mostly that is the name of the file that starts it, or the
 /// end of that name, as in `org.gnome.Nautilus`. Where the native side found that file, its path is there instead.
-priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>) {
-    let called = std.text.ascii_lower_str(file_name(w.path))
-    let word = std.text.strip_suffix(called, ".desktop") ?? called
-    if word.len() == 0u64 { return }
+pub fn app_called(apps: Vec<AppEntry>, called: str) -> Option<u64> {
+    let file = std.text.ascii_lower_str(file_name(called))
+    let word = std.text.strip_suffix(file, ".desktop") ?? file
+    if word.len() == 0u64 { return .None }
     let ending = ".$word"
     let known: Option<u64> = .None
     for i in 0..apps.len() {
-        let file = std.text.ascii_lower_str(file_name(apps[i].path))
-        let id = std.text.strip_suffix(file, ".desktop") ?? file
+        let own = std.text.ascii_lower_str(file_name(apps[i].path))
+        let id = std.text.strip_suffix(own, ".desktop") ?? own
         if id == word { known = .Some(i); break }
         if known is .None && (id.ends_with(ending) || eq_ci(apps[i].name, word)) { known = .Some(i) }
     }
+    known
+}
+
+priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>) {
+    if w.path.len() == 0u64 { return }
+    let known = app_called(apps, w.path)
     let untitled = w.title == w.app
     if known is .Some(i) {
         w.app = apps[i].name.clone()

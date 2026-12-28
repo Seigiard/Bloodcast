@@ -665,9 +665,7 @@ void main() {
     float up = n.y * n.y, line = clamp(0.5 - (abs(deep - 0.5) - 0.5) / (2.0 * SOFT), 0.0, 1.0);
     float light = LINE * line * (SPILL < 0.0 ? 1.0 : up * up * up * up) + GLOW * up * up * up * exp(-deep / (1.7 + 0.09 * bevel));
     light = clamp(light * v_border.x + v_shadow.x, -1.0, 1.0);
-    c = mix(c, vec3(step(0.0, light)), abs(light));
-    solid = mix(solid, 1.0, abs(light));
-    vec4 glass = vec4(clamp(c + noise(), 0.0, 1.0) * solid, solid);
+    vec4 glass = mix(vec4(clamp(c + noise(), 0.0, 1.0) * solid, solid), vec4(vec3(step(0.0, light)), 1.0), abs(light));
 #ifdef GLASS
     // Laid over a copy of what is there, and not blended, as what is there may let the desktop through.
     o_color = cov < 1.0 ? mix(texture(u_sharp, (u_at.xy + v_pt * u_at.zw) / u_part.xy), glass, cov) : glass;

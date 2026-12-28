@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang-18 clang-19 llvm-18 pkg-config wayland-protocols libwayland-bin \
             libdbus-1-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev libwayland-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-xfixes0-dev \
             libxcb-xinput-dev libxcb-xkb-dev libxcb-xtest0-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxext-dev libegl-dev libgles-dev \
-            libegl1 libgles2 libgl1-mesa-dri libfontconfig1 libgdk-pixbuf-2.0-0 librsvg2-2 fonts-noto-color-emoji
+            libegl1 libgles2 libgl1-mesa-dri libfontconfig1 libgdk-pixbuf-2.0-0 librsvg2-2 fonts-noto-color-emoji xvfb
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           echo "BLOOD_CC=$PWD/scripts/cc-linux.sh" >> "$GITHUB_ENV"
           ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
@@ -57,6 +57,12 @@ jobs:
         run: |
           mkdir home frames
           HOME=$PWD/home BLOODCAST_HEADLESS=1 BLOODCAST_VERIFY_DIR=$PWD/frames timeout 120 ./bloodcast
+      - name: See that it takes no processor time at rest
+        run: |
+          HOME=$PWD/home xvfb-run -a sh -c './bloodcast --autostart & sleep 4
+            time() { awk "{ print \$14 + \$15 }" /proc/$!/stat; }
+            A=$(time); sleep 10; B=$(time); ./bloodcast quit
+            echo "$((B - A)) hundredths of a second in 10 seconds"; [ $((B - A)) -lt 10 ]'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

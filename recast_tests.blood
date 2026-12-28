@@ -118,3 +118,35 @@ test "a snippet with something to fill in is not offered as something else" {
         update(mut s, .CloseMenu)
     }
 }
+
+test "a color that is typed is written another way" {
+    for (q, title, note) in [
+        ("#ff8800", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)")
+        ("#F80", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)")
+        ("#ff8800 to hsl", "hsl(32, 100%, 50%)", "rgb(255, 136, 0)")
+        ("rgb(255, 136, 0)", "#ff8800", "hsl(32, 100%, 50%)")
+        ("rgb(255 136 0", "#ff8800", "hsl(32, 100%, 50%)")
+        ("hsl(32, 100%, 50%) in rgb", "rgb(255, 136, 0)", "#ff8800")
+        ("RGB(255,136,0) as hsl", "hsl(32, 100%, 50%)", "#ff8800")
+        ("hsl(32, 100%, 50%)", "#ff8800", "rgb(255, 136, 0)")
+        ("rgb(50%, 20%, 10%)", "#80331a", "hsl(15, 66%, 30%)")
+        ("rgba(255, 136, 0, 1)", "#ff8800", "hsl(32, 100%, 50%)"), ("rgb(255 136 0 / 100%)", "#ff8800", "hsl(32, 100%, 50%)"), ("rgb 255 136 0", "#ff8800", "hsl(32, 100%, 50%)")
+        ("#ff8800FF", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("ff8800", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)")
+        ("#ff8800 to", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("#ff8800 to hs", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("#ff8800 into hsl", "hsl(32, 100%, 50%)", "rgb(255, 136, 0)"), ("#f80 to hex", "#ff8800", "rgb(255, 136, 0)")
+    ] {
+        let .Some(r) = color_row(q, 5) else {
+            assert false
+            return
+        }
+        assert r.title == title && r.note == note && r.action == Action.Copy(title.clone())
+    }
+    for q in ["", "#", "#12", "#ggg", "rgb(1, 2)", "rgb(300, 0, 0)", "red", "to hsl", "5 in rgb", "#ff8800 to eur", "#ff880080", "rgba(1, 2, 3, 0.5)", "rgb(101%, 0%, 0%)", "facade", "123456", "rgb", "rgb 1 2"] { assert color_row(q, 5) is .None }
+    let s = State {}
+    update(mut s, .SetQuery("#c8152f"))
+    assert s.results[0u64].kind is .Calculator
+    update(mut s, .OpenActions)
+    let at = s.menu.items.find_index(|m| m.act is .AskRecast) ?? 99u64
+    assert at < 99u64
+    update(mut s, .Pick(at))
+    assert [m.label.clone() for m in s.menu.items] == ["Hex", "HSL"]
+}

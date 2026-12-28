@@ -4,14 +4,23 @@ priv fn right(q: str) -> str {
     if answer(q, Moment {}) is .Some(a) { a.text.clone() } else { "none" }
 }
 
+test "an amount alone is shown in the unit that others use" {
+    for c in [("10 km", "6.21371 mi"), ("5 ft 11", "1.8034 m"), ("72f", "22.22 °C"), ("-40 c", "-40 °F"), ("100 mbps", "12.5 MB/s"), ("7/8 in", "2.2225 cm"), ("6'2\"", "1.8796 m"), ("150 lbs", "68.0389 kg"), ("16px", "1 rem"), ("5 g", "0.17637 oz"), ("=3+4 km", "4.3496 mi"), ("1/4 cup", "59.1471 mL"), ("1,200 m", "3937.01 ft"), ("-273.15 c", "-459.67 °F"), ("1850 g", "65.2568 oz"), ("30 mpg", "7.84049 L/100 km")] {
+        let a = answer(c.0, Moment {}) ?? Answer { text: "none" }
+        assert a.text == c.1
+    }
+    // Names of other things, times, and what has no other unit.
+    for q in ["5g", "5G", "3m", "3M", "4k", "4 K", "5 min", "a mile", "10 rad", "10 km t", "km", "10", "512 GB", "- km", "2022 in", "2003 G", "2023c", "-16383 f", "-300 c", "-460 f", "-1 k to c", "0800-89-1131 in", "3+4 km", "1/2/3 in", "5 km + 3 mi - 1"] { assert answer(q, Moment {}) is .None }
+}
+
 test "unit conversions" {
-    assert right("500 km to mi") == "310.6855961 mi"
+    assert right("500 km to mi") == "310.686 mi"
     assert right("1 in to cm") == "2.54 cm"
     assert right("5 ft in m") == "1.524 m"
     assert right("10 lbs to kg") == "4.5359237 kg"
     assert right("2*3 hours to min") == "360 min"
     assert right("1 GB to MB") == "1000 MB"
-    assert right("100 kph to mph") == "62.13711922 mph"
+    assert right("100 kph to mph") == "62.1371 mph"
 }
 
 test "temperatures use their offsets" {
@@ -46,7 +55,7 @@ test "the number may be written in any way the calculator reads" {
 }
 
 test "an inch can be converted with the word in" {
-    assert right("10 in in cm") == "25.4 cm" && right("100 cm in in") == "39.37007874 in"
+    assert right("10 in in cm") == "25.4 cm" && right("100 cm in in") == "39.3701 in"
 }
 
 test "very large and small conversions stay numbers" {
@@ -64,10 +73,10 @@ test "every unit has its exact size" {
 
 test "amounts of several parts" {
     for q in ["5 ft 11 in to cm", "5'11\" in cm", "5'11 in cm", "5ft11 to cm", "5 feet 11 inches in cm", "5’ 11” to cm"] { assert right(q) == "180.34 cm" }
-    assert right("6ft2 in cm") == "187.96 cm" && right("2h 30m in minutes") == "150 min" && right("5 km + 300 m") == "5.3 km" && right("1 kg + 500 g in lb") == "3.306933933 lb"
+    assert right("6ft2 in cm") == "187.96 cm" && right("2h 30m in minutes") == "150 min" && right("5 km + 300 m") == "5.3 km" && right("1 kg + 500 g in lb") == "3.30693 lb"
     assert right("11 in 5 ft to cm") == "none" && right("5 km + 3 kg") == "none" && right("20 c + 5 c") == "none"
     let a = answer("180 cm to ft", Moment {}) ?? Answer { text: "" }
-    assert a.text == "5.905511811 ft" && a.note == "5 ft 10.9 in"
+    assert a.text == "5.90551 ft" && a.note == "5 ft 10.9 in"
 }
 
 test "conversions may be asked for in words" {
@@ -77,15 +86,15 @@ test "conversions may be asked for in words" {
 }
 
 test "the same name counts in the family that is asked for" {
-    assert right("8 oz to ml") == "236.5882365 mL" && right("8 oz to g") == "226.796185 g" && right("12 pt to px") == "16 px" && right("2 pt to cups") == "4 cups"
+    assert right("8 oz to ml") == "236.588 mL" && right("8 oz to g") == "226.796 g" && right("12 pt to px") == "16 px" && right("2 pt to cups") == "4 cups"
     assert right("100 Mbps to MB/s") == "12.5 MB/s" && right("8 Mb to MB") == "1 MB" && right("1 mb to kb") == "1000 kB"
 }
 
 test "area, energy, pressure, fuel and the rest" {
     assert right("1 acre in sqft") == "43,560 ft²" && right("1 m3 to l") == "1000 L" && right("1 kwh to kj") == "3600 kJ" && right("1 atm to kpa") == "101.325 kPa"
-    assert right("180 degrees to rad") == "3.141592654 rad" && right("24px to rem") == "1.5 rem" && right("1 year to days") == "365 d" && right("12 months to years") == "1 year"
+    assert right("180 degrees to rad") == "3.14159 rad" && right("24px to rem") == "1.5 rem" && right("1 year to days") == "365 d" && right("12 months to years") == "1 year"
     let there = right("30 mpg to l/100km")
-    assert there == "7.840486111 L/100 km" && right("7.840486111 l/100km to mpg") == "30 mpg" && right("0 mpg to l/100km") == "none"
+    assert there == "7.84049 L/100 km" && right("7.840486111 l/100km to mpg") == "30 mpg" && right("0 mpg to l/100km") == "none"
 }
 
 test "every unit has a name to show, and can be converted to every other of its family" {
@@ -106,17 +115,34 @@ test "large numbers are shown in threes and copied without commas" {
     assert grouped("-1234567.5 km") == "-1,234,567.5 km" && grouped("0xFFFFF") == "0xFFFFF" && grouped("12345e3") == "12345e3"
 }
 
+test "a day or a length alone is told about, below what has that name" {
+    let m = Moment { now: 1798468920, offset: -18000, zone: "America/New_York" }
+    for c in [
+        ("today", "Monday, December 28, 2026", "Week 53 · day 362 of 2026"), ("tomorrow", "Tuesday, December 29, 2026", "Tomorrow · week 53"), ("march 3", "Wednesday, March 3, 2027", "In 65 days · week 9")
+        ("2026-12-31", "Thursday, December 31, 2026", "In 3 days · week 53"), ("3 march 2020", "Tuesday, March 3, 2020", "6 years 9 months ago · week 10"), ("easter 2027", "Sunday, March 28, 2027", "In 90 days · week 12")
+        ("90 min", "1 hour 30 minutes", "1.5 hours"), ("60 min", "1 hour", ""), ("48h", "2 days", ""), ("2.5 hours", "2 hours 30 minutes", "150 minutes"), ("100 seconds", "1 minute 40 seconds", "")
+        ("2h 30m", "2.5 hours", "150 minutes"), ("2h30", "2.5 hours", "150 minutes"), ("1 hour 20 min", "80 minutes", "1.33 hours"), ("5 min 30", "330 seconds", "5.5 minutes")
+        ("log 100", "2", ""), ("sin 30°", "0.5", ""), ("tan 45", "1.6197751905", "The angle is in radians. Type 30° for degrees")
+    ] {
+        assert answer(c.0, m) is .None
+        let a = aside(c.0, m) ?? Answer { text: "none" }
+        assert a.text == c.1 && a.note == c.2
+    }
+    for q in ["", "now", "friday", "march", "march 2027", "1.2.34", "3 d", "3 days", "45 min", "1 hour", "90s", "90m", "90", "3/4", "1:30", "28 days later", "round 2", "log in", "tan lines", "log 2 3", "summer 2027"] { assert aside(q, m) is .None }
+    assert (answer("sin(30)", m) ?? Answer { text: "" }).note.len() > 0u64 && (answer("sin(pi)", m) ?? Answer { text: "", note: "?" }).note == "" && (answer("asin(0.5)", m) ?? Answer { text: "" }).note == "In radians"
+}
+
 test "ordinary searches have no answer" {
     let m = Moment { now: 1798468920, offset: -18000, zone: "America/New_York" }
     for q in [
-        "may", "march", "sun", "10 in", "5 m", "3 d", "now", "today", "tomorrow", "time", "date", "calendar", "time zones", "screen time", "time in a bottle"
+        "may", "march", "sun", "3 d", "now", "today", "tomorrow", "time", "date", "calendar", "time zones", "screen time", "time in a bottle"
         "next week", "last christmas", "monday", "black friday", "friday the 13th", "monday to friday", "march madness", "12 monkeys", "28 days later"
         "two weeks notice", "9 to 5", "3:10 to yuma", "7-eleven", "one plus 7", "5 to 10", "1 to 1", "50 of 100", "7 out of 10", "log 2024", "round 2", "season 1 episode 2"
         "version 1.2.3", "192.168.1.1", "16:9", "16:9 to 4:3", "9:41", "5pm", "in time", "in a minute", "windows 11", "iphone 15 pro max", "mp3 to wav", "utf-8", "sha-256", "7zip"
-        "4k video", "couch to 5k", "3d to 2d", "1st", "4th of july", "march 3", "2026-12-28", "invoice 2024-03", "taxes 2024", "2024 to 2025", "week 12", "day 1", "room 101", "c++17", "c 17"
+        "4k video", "couch to 5k", "3d to 2d", "1st", "21st", "4th of july", "march 3", "2026-12-28", "invoice 2024-03", "taxes 2024", "2024 to 2025", "week 12", "day 1", "room 101", "c++17", "c 17"
         "raspberry pi 4", "e-mail", "2x", "toy story 2 & 3", "km to miles", "c to f", "usd to eur", "$$HOME", "tip", "split view", "20% off", "tax return 2024", "age of empires 2", "born in 1990"
         "week number 3 notes", "new york times", "flight london to new york", "in paris", "3 days in rome", "10 days in a madhouse", "7 years in tibet", "90 day fiance", "timer 5 min"
-        "remind me in 5 minutes", "meeting at 3pm", "how old is taylor swift", "what is love", "what time is it", "1/4 cup", "half life 2", "sum 41", "mean girls 2", "3 times a lady", "10 percent happier"
+        "remind me in 5 minutes", "meeting at 3pm", "how old is taylor swift", "what is love", "what time is it", "half life 2", "sum 41", "mean girls 2", "3 times a lady", "10 percent happier"
         "50 first dates", "8 1/2", "git log -5", "kill -9 1234", "http 404", "error -50", "555 1234", "covid-19", "m3 max", "gpt-4", "python 3.12", "photo 1 (2)", "file (1)", "e=mc2", "notepad++"
         "0 to 100", "two and a half men", "27 in monitor", "2 in 1", "1 in 5", "5 in c", "32 in tv", "5 feet apart"
     ] { assert answer(q, m) is .None }

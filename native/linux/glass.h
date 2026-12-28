@@ -7,6 +7,7 @@ typedef enum {
     GLASS_REGULAR, // panels, menus and buttons: soft, and evens out what is behind it so that words on it can be read
     GLASS_CLEAR,   // shows what is behind it nearly as it is
     GLASS_LENS,    // the knob of a switch or slider under the finger
+    GLASS_RIM,     // only the light all along the edge of a pane, and its shadow
     GLASS_KINDS,
 } GlassKind;
 

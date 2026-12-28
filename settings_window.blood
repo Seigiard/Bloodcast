@@ -5,6 +5,7 @@ namespace bloodcast
 fn refresh_pane(mut s: State) needs { Native } {
     if !s.sandbox { s.pane.rights = Native.paste_rights() }
     s.pane.login = Native.login_item()
+    ask_reader(mut s)
     s.pane.denied = Native.clipboard_denied() == 1u64
     s.pane.no_tray = s.os is .Linux && s.prefs.menu_bar && Native.menu_icon(if s.paused { 2u64 } else { 1u64 }) == 0u64
     s.dirty = true

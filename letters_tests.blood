@@ -1,0 +1,94 @@
+namespace bloodcast
+
+/// Where the letters of the search begin while `query` is in it.
+priv fn letters_of(query: str) -> Vec<(u64, f32)> {
+    let s = State { query: query.clone() }
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let v = w.slab.v
+    assert v.fields.len() == 1u64 && v.fields[0u64].stop_count.to_u64() == v.field_stops.len()
+    let out: Vec<(u64, f32)> = []
+    for stop in v.field_stops { out.push((stop.byte, stop.x)) }
+    out
+}
+
+test "the search knows where each of its letters begins" {
+    let plain = letters_of("naïve")
+    assert plain.len() == 6u64 && plain[0u64].1 == 0.0
+    let bytes: Vec<u64> = []
+    for i in 0..plain.len() {
+        bytes.push(plain[i].0)
+        if i > 0u64 { assert plain[i].1 > plain[i - 1u64].1 }
+    }
+    assert bytes == [0u64, 1u64, 2u64, 4u64, 5u64, 6u64]
+    assert letters_of("").len() == 0u64
+}
+
+test "letters that run from right to left are counted from the right" {
+    let words = letters_of("שלום")
+    assert words.len() == 5u64 && words[4u64].1 == 0.0
+    for i in 1..words.len() { assert words[i].1 < words[i - 1u64].1 }
+    // The English word stands left of the Hebrew one, and the cursor after it is at its end.
+    let mixed = letters_of("של ab")
+    assert mixed.len() == 6u64 && mixed[0u64].1 > mixed[3u64].1 && mixed[4u64].1 > 0.0
+}
+
+test "a long text in the search is measured in stretches" {
+    let long = letters_of("word ".repeat(60u64))
+    assert long.len() == 301u64
+    for i in 1..long.len() { assert long[i].1 > long[i - 1u64].1 && long[i].1 - long[i - 1u64].1 < 40.0 }
+}
+
+/// What is marked in `text` after some presses and pulls.
+priv fn marked_by(text: str, steps: Vec<Marking>) -> str {
+    let m = Marked {}
+    for step in steps { mark(mut m, "search", text, step) }
+    text[std.num.min(m.from, m.to)..std.num.max(m.from, m.to)].clone()
+}
+
+priv fn press_at(at: u64, clicks: u32) -> Marking { .Press { at, clicks, more: false } }
+
+test "the pointer marks letters, words and everything" {
+    let text = "one two-three four"
+    assert marked_by(text, [press_at(5u64, 1u32)]) == ""
+    assert marked_by(text, [press_at(5u64, 1u32), .Pull(9u64)]) == "wo-t"
+    assert marked_by(text, [press_at(5u64, 1u32), .Pull(1u64)]) == "ne t"
+    assert marked_by(text, [press_at(5u64, 1u32), press_at(5u64, 2u32)]) == "two"
+    assert marked_by(text, [press_at(5u64, 1u32), press_at(5u64, 2u32), press_at(5u64, 3u32)]) == text
+    assert marked_by(text, [press_at(5u64, 4u32)]) == ""
+    // Pulled on after two presses it takes whole words, and never lets go of the first.
+    assert marked_by(text, [press_at(5u64, 2u32), .Pull(15u64)]) == "two-three four"
+    assert marked_by(text, [press_at(5u64, 2u32), .Pull(1u64)]) == "one two"
+    assert marked_by(text, [press_at(5u64, 2u32), .Pull(15u64), .Pull(5u64)]) == "two"
+    // Once let go, the pointer marks nothing, and three presses are not pulled on.
+    assert marked_by(text, [press_at(5u64, 1u32), .Let, .Pull(9u64)]) == ""
+    assert marked_by(text, [press_at(5u64, 3u32), .Pull(9u64)]) == text
+    assert marked_by(text, [press_at(4u64, 1u32), .Press { at: 7u64, clicks: 1u32, more: true }]) == "two"
+    // With Shift alone it marks from the end, where the cursor is after typing.
+    assert marked_by(text, [.Press { at: 14u64, clicks: 1u32, more: true }]) == "four"
+}
+
+test "a word marked with the pointer is replaced by what is typed" {
+    let s = State { query: "one two three" }
+    rebuild(mut s)
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let at = w.rect_of(main_id().child("header").child("search_row").child("search")) ?? ui.Rect.zero()
+    assert at.w > 0.0
+    let x = at.x + (w.slab.v.field_stops[5u64].x + w.slab.v.field_stops[6u64].x) / 2.0
+    for _ in 0..2u64 {
+        w.input_with(mut s, .Down { x, y: at.y + 10.0 }, draw, on_msg)
+        w.input_with(mut s, .Up { x, y: at.y + 10.0 }, draw, on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    assert s.marked.from == 4u64 && s.marked.to == 7u64 && !s.marked.held
+    w.input_with(mut s, .Commit { text: "2" }, draw, on_msg)
+    assert s.query == "one 2 three" && s.marked == Marked {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The cursor stands after what was typed.
+    w.input_with(mut s, .Commit { text: "x" }, draw, on_msg)
+    assert s.query == "one 2x three"
+}

@@ -8,6 +8,10 @@ bool bloodcast_glyph(const char *name, float pt, float scale, uint32_t ink, size
 
 // The name of the user's icon theme, or NULL as long as nobody knows.
 const char *bloodcast_icon_theme(void);
+// Sees to it that `bloodcast_icons_outdated` looks whether the user has chosen another theme since. That says so once, and
+// then the icons of files have to be drawn again.
+void bloodcast_check_icons(void);
+uint64_t bloodcast_icons_outdated(void);
 // The file of the icon called `name` that suits `px` pixels best, to free, or NULL.
 char *bloodcast_theme_icon(const char *theme, const char *name, int px);
 

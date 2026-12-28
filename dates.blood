@@ -148,6 +148,12 @@ pub fn length_text(secs: i64) -> str {
     joined([(secs / 86400, "day"), (secs / 3600 % 24, "hour"), (secs / 60 % 60, "minute"), (secs % 60, "second")], 4u64)
 }
 
+/// `7 years 2 months`, from one day to one that is years later.
+priv fn far(from: i64, to: i64) -> str {
+    let months = months_between(from, to).0
+    joined([(months / 12, "year"), (months % 12, "month")], 2u64)
+}
+
 /// `tomorrow`, `in 65 days`, `3 days ago`
 priv fn away(day: i64, m: Moment) -> str {
     let n = day - local_day(m)
@@ -155,7 +161,7 @@ priv fn away(day: i64, m: Moment) -> str {
         0 => "today"
         1 => "tomorrow"
         -1 => "yesterday"
-        _ => if n > 0 { "in ${counted(n, "day")}" } else { "${counted(-n, "day")} ago" }
+        _ => if n >= 730 { "in ${far(local_day(m), day)}" } else if n <= -730 { "${far(day, local_day(m))} ago" } else if n > 0 { "in ${counted(n, "day")}" } else { "${counted(-n, "day")} ago" }
     }
 }
 
@@ -538,7 +544,8 @@ priv fn Reader.when(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<W
 /// Larger counts than this are not worked with.
 const MAX_COUNT: f64 = 100000000.0
 
-/// Read a length such as `3 weeks`, `1 hour 30 min`, `2h30` or `a year and 2 days`. With `minutes`, `45m` is one too.
+/// Read a length such as `3 weeks`, `1 hour 30 min`, `2h30`, `an hour and a half` or `a year and 2 days`. With
+/// `minutes`, `45m` is one too, and what is left of `1 hour 30` and `5 min 30`.
 pub fn Reader.length(mut r: Reader, minutes: bool) -> Option<Length> {
     let out = Length {}
     let start = r.at
@@ -551,17 +558,21 @@ pub fn Reader.length(mut r: Reader, minutes: bool) -> Option<Length> {
             r.at = before
             break
         }
+        if !r.done() && !r.is_tight(0u64) { if r.phrase("and a half") { n += 0.5 } }
         let unit: Option<u64> = if (last == 4u64 || minutes) && r.is_tight(0u64) && r.phrase("m") {
             .Some(5u64)
         } else if last == 4u64 && r.at == before + 1u64 && r.tokens[before].tight && r.done() {
             // 2h30
             .Some(5u64)
+        } else if minutes && (last == 4u64 || last == 5u64) && r.done() && r.at == before + 1u64 && r.tokens[before].sort is .Digits && n < 60.0 {
+            .Some(last + 1u64)
         } else if r.any("business days|business day|working days|working day|work days|work day") { .Some(9u64) } else { r.one_of(LENGTHS) }
         let .Some(u) = unit else {
             r.at = before
             break
         }
         if n > MAX_COUNT { return .None }
+        if r.phrase("and a half") { n += 0.5 }
         let one: f64 = match u {
             0u64 => 12.0
             2u64 => 7.0
@@ -836,10 +847,7 @@ priv fn shifted(mut r: Reader, m: Moment) -> Option<Answer> {
 
 priv fn which_day(mut r: Reader, m: Moment) -> Option<Answer> {
     let today = local_day(m)
-    if r.any("what day is it today|what day is it|what day is today|what is todays date|whats todays date|todays date|what is the date today|whats the date today|what is the date|whats the date|what date is it today|what date is it|date today|current date|what is today") && r.done() {
-        let c = civil(today)
-        return .Some(Answer { text: day_text(today, m), note: "Week ${week_number(today)} · day ${today - (day_of(c.year, 1, 1) ?? 0) + 1} of ${c.year}" })
-    }
+    if r.any("what day is it today|what day is it|what day is today|what is todays date|whats todays date|todays date|what is the date today|whats the date today|what is the date|whats the date|what date is it today|what date is it|date today|current date|what is today") && r.done() { return .Some(about_today(m)) }
     r.at = 0
     let past = r.any("what day of the week was|what weekday was|what day was|what date was|when was")
     let asked = past || r.any("what day of the week will|what day of the week is|what weekday is|what day will|what day is|what date will|what date is|when is|day of the week of|day of the week for|day of the week|weekday of|date of")
@@ -851,6 +859,33 @@ priv fn which_day(mut r: Reader, m: Moment) -> Option<Answer> {
     let _ = r.any("be on|be|on|fall on")
     if !r.done() || (d.bare && !asked) { return .None }
     .Some(Answer { text: day_text(d.day, m), note: "${from_today(d.day, m)} · week ${week_number(d.day)}" })
+}
+
+priv fn about_today(m: Moment) -> Answer {
+    let today = local_day(m)
+    let c = civil(today)
+    Answer { text: day_text(today, m), note: "Week ${week_number(today)} · day ${today - (day_of(c.year, 1, 1) ?? 0) + 1} of ${c.year}" }
+}
+
+/// `march 3`, `2027-03-03` or `tomorrow` and nothing else.
+priv fn lone_day(mut r: Reader, m: Moment) -> Option<Answer> {
+    let n = r.tokens.len()
+    let named = r.any("today|tomorrow|yesterday") && r.done()
+    r.at = 0
+    if !named && !has_digits(r) { return .None }
+    // March 2027 is a month, and 1.2.34 a version.
+    if n == 2u64 && r.one_of(MONTHS) is .Some(_) && r.peek(0u64).len() == 4u64 { return .None }
+    r.at = 0
+    if r.peek(1u64) == "." && r.tokens[n - 1u64].text.len() == 2u64 { return .None }
+    let .Some(d) = r.day(m, .Ahead, local_day(m)) else { return .None }
+    if !r.done() || d.bare { return .None }
+    .Some(if d.day == local_day(m) { about_today(m) } else { when_answer(r, m, When { day: d.day }) })
+}
+
+/// `December 27, 2024, 7:00 PM`, for seconds since 1970.
+pub fn moment_text(at: i64, m: Moment) -> str {
+    let local = at + here(m).zone.ahead(at)
+    "${date_text(floor_div(local, 86400), m)}, ${clock_text(floor_mod(local, 86400) / 60 * 60, (Reader {}).twelve(m))}"
 }
 
 /// The number of the week as in ISO 8601: weeks start on Monday, and the first one has the first Thursday.
@@ -958,6 +993,39 @@ priv fn lengths(mut r: Reader) -> Option<Answer> {
     .Some(Answer { text })
 }
 
+/// `1.5 hours`, with two digits after the point at most.
+priv fn in_decimals(secs: i64, per: i64, unit: str) -> str {
+    let n = std.f64.round(secs.to_f64() / per.to_f64() * 100.0) / 100.0
+    grouped("${format_value(n)} $unit${if n == 1.0 { "" } else { "s" }}")
+}
+
+/// `90 min` in hours and minutes, or `2h 30m` in hours alone.
+priv fn lone_length(mut r: Reader) -> Option<Answer> {
+    let n = r.tokens.len()
+    if n < 2u64 || !(r.tokens[0].sort is .Digits) { return .None }
+    let words: u64 = 0
+    for i in 0..n { if r.tokens[i].sort is .Word { words += 1 } }
+    let one = words == 1u64 && r.tokens[n - 1u64].sort is .Word
+    // The 90s are years, and so are the 1960s.
+    if one && n == 2u64 && r.tokens[1].tight && r.tokens[1].text == "s" { return .None }
+    let hours = r.tokens[n - 1u64].text.starts_with("h")
+    let .Some(l) = r.length(!one) else { return .None }
+    if !r.done() || !l.fine || l.months != 0 || l.work != 0 { return .None }
+    let secs = l.days * 86400 + l.secs
+    if one {
+        let text = length_text(secs)
+        if text.starts_with("${r.tokens[0].value} ") && n == 2u64 { return .None }
+        let note = if secs >= 86400 { "" } else if hours { in_decimals(secs, 60, "minute") } else if secs > 3600 && secs % 3600 != 0 { in_decimals(secs, 3600, "hour") } else { "" }
+        return .Some(Answer { text, note })
+    }
+    if secs < 60 { return .None }
+    if secs % 60 != 0 { return .Some(Answer { text: in_decimals(secs, 1, "second"), note: in_decimals(secs, 60, "minute") }) }
+    if secs < 3600 { return .None }
+    let as_hours = in_decimals(secs, 3600, "hour")
+    let as_minutes = in_decimals(secs, 60, "minute")
+    .Some(if secs % 36 == 0 { Answer { text: as_hours, note: as_minutes } } else { Answer { text: as_minutes, note: as_hours } })
+}
+
 /// Hours and minutes from a time sheet: `8:30 + 7:45`
 priv fn hours_sum(mut r: Reader) -> Option<Answer> {
     let sum: i64 = 0
@@ -973,6 +1041,15 @@ priv fn hours_sum(mut r: Reader) -> Option<Answer> {
     }
     if n < 2u64 { return .None }
     .Some(Answer { text: "${sum / 60}:${two(sum % 60)}", note: length_text(sum * 60) })
+}
+
+/// What can be said about a day or a length alone, which may as well be a part of a name that is looked for.
+pub fn tell_dates(mut r: Reader, m: Moment) -> Option<Answer> {
+    r.year = civil(local_day(m)).year
+    let day = lone_day(mut r, m)
+    if day is .Some(_) { return day }
+    r.at = 0
+    lone_length(mut r)
 }
 
 /// Answer a question about days or times.

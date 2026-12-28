@@ -356,6 +356,12 @@ static void put_range(Pen *p, const Shaped *g, uint32_t from, uint32_t to, float
     }
 }
 
+// How far a line that leaves `room` in its box starts from the left.
+static float aside(const TextRun *r, float room) {
+    uint32_t align = r->align & 3u;
+    return room > 0.0f && align ? room * (align == 1 ? 0.5f : 1.0f) : 0.0f;
+}
+
 static void put_line(Pen *p, const TextRun *r, const uint8_t *s, float scale, const FontMetrics *m) {
     uint32_t n, keep;
     float width, box = r->rect.z * scale, x = r->rect.x * scale, dots_w = 0.0f;
@@ -368,12 +374,41 @@ static void put_line(Pen *p, const TextRun *r, const uint8_t *s, float scale, co
         for (keep = 0; keep < n && width + g[keep].adv <= box - dots_w; keep++) width += g[keep].adv;
         width += dots_w;
     }
-    uint32_t align = r->align & 3u;
-    if (width < box && align) x += (box - width) * (align == 1 ? 0.5f : 1.0f);
+    x += aside(r, box - width);
     float up = r->align & RUN_TRIM_CAP ? m->cap : m->ascent - m->descent;
     float base = r->rect.y * scale + (r->rect.w * scale + up) * 0.5f;
     put_range(p, g, 0, keep, x, base);
     if (keep < n) put(p, &dots, x + width - dots_w, base);
+}
+
+// A paragraph with words that run from right to left. It breaks in the order in which it is read, and each line is put in
+// order by itself. `base` is where its first line stands, and then the line after it.
+static void put_turned(Pen *p, const TextRun *r, const uint8_t *s, uint32_t len, Runs runs, float scale, const FontMetrics *m, float *base) {
+    float x = r->rect.x * scale, box = r->rect.z * scale, bottom = (r->rect.y + r->rect.w) * scale, width;
+    uint32_t n;
+    const Shaped *g = bloodcast_text_shape(r->face, r->size_milli, scale, s, len, &n, &width);
+    // How much room the letters from each byte on take.
+    float *room = calloc(len, sizeof *room);
+    if (!room) return;
+    for (uint32_t i = 0; i < n; i++) room[g[i].cluster] += g[i].adv;
+    for (uint32_t start = 0, next; start < len && *base + m->descent <= bottom + 0.5f; start = next, *base += m->line) {
+        uint32_t i = start, gap = UINT32_MAX;
+        float w = 0.0f;
+        for (; i < len; i++) {
+            bool space = s[i] == ' ' || s[i] == '\t';
+            if (room[i] > 0.0f && w + room[i] > box && i > start) {
+                if (space && gap != i - 1) gap = i;
+                break;
+            }
+            if (space) gap = i;
+            w += room[i];
+        }
+        uint32_t end = next = i;
+        if (i < len && gap != UINT32_MAX && gap > start) { end = gap; next = gap + 1; }
+        g = bloodcast_text_shape_piece(r->face, r->size_milli, scale, s + start, end - start, runs, &n, &width);
+        put_range(p, g, 0, n, x + aside(r, box - width), *base);
+    }
+    free(room);
 }
 
 // More than two lines high: each paragraph breaks at its spaces.
@@ -384,13 +419,19 @@ static void put_wrapped(Pen *p, const TextRun *r, const uint8_t *s, float scale,
         for (to = from; to < r->byte_len && s[to] != '\n'; to++) {}
         uint32_t n = 0, start = 0;
         float width;
+        Runs runs;
+        if (bloodcast_text_turns(s + from, to - from, &runs)) {
+            put_turned(p, r, s + from, to - from, runs, scale, m, &base);
+            if (base + m->descent > bottom + 0.5f) return;
+            continue;
+        }
         const Shaped *g = to > from ? bloodcast_text_shape(r->face, r->size_milli, scale, s + from, to - from, &n, &width) : NULL;
         do {
             if (base + m->descent > bottom + 0.5f) return;
             uint32_t i = start, gap = UINT32_MAX;
             float w = 0.0f;
             for (; i < n; i++) {
-                bool space = s[from + g[i].cluster] == ' ';
+                bool space = s[from + g[i].cluster] == ' ' || s[from + g[i].cluster] == '\t';
                 if (w + g[i].adv > box && i > start) {
                     if (space && gap != i - 1) gap = i;
                     break;
@@ -400,7 +441,8 @@ static void put_wrapped(Pen *p, const TextRun *r, const uint8_t *s, float scale,
             }
             uint32_t end = i, next = i;
             if (i < n && gap != UINT32_MAX && gap > start) { end = gap; next = gap + 1; }
-            put_range(p, g, start, end, x, base);
+            for (w = 0.0f, i = start; i < end; i++) w += g[i].adv;
+            put_range(p, g, start, end, x + aside(r, box - w), base);
             base += m->line;
             start = next;
         } while (start < n);
@@ -499,16 +541,20 @@ static bool sort(Bytes *out, Sorted *to, const void *items, uint64_t count, size
 }
 
 // Blood marks the control that has the keyboard with a thin line in the color of the text, 3.5 points outside of it. On
-// macOS it is a wide one in the accent color, right at its edge.
+// macOS it is a wide one in the accent color, right at its edge, and half clear. It is mixed with what is under it here,
+// because half clear is not the same on the window's glass as on the page.
 static void color_rings(const BloodcastGpu *g, QuadInst *quads, uint64_t count) {
     uint32_t rgb = g->look.accent ? g->look.accent : g->look.light ? 0x0076F6u : 0x2D7CFCu;
-    float a = g->look.more_contrast ? 1.0f : 0.5f;
+    float ink[3];
+    for (int c = 0; c < 3; c++) {
+        uint8_t full = (uint8_t)(rgb >> (16 - 8 * c));
+        ink[c] = g->look.more_contrast ? linear(full) : g->look.light ? linear((uint8_t)((full + 250) / 2)) : (linear(full) + linear(30)) / 2;
+    }
     for (uint64_t i = 0; i < count; i++) {
         QuadInst *q = quads + i;
         if (q->kind != QUAD_RECT || q->border.x != 1.5f || q->fill.w != 0.0f || fabsf((float)q->second_ink.w - 0.8f) > 0.01f) continue;
         q->border.x = 3.5f;
-        for (int c = 0; c < 3; c++) q->second_ink[c] = (_Float16)(linear((uint8_t)(rgb >> (16 - 8 * c))) * a);
-        q->second_ink.w = (_Float16)a;
+        q->second_ink = (typeof(q->second_ink)){(_Float16)ink[0], (_Float16)ink[1], (_Float16)ink[2], (_Float16)1.0f};
     }
 }
 
@@ -592,6 +638,13 @@ static void draw_glass(BloodcastGpu *g, const QuadInst *q, size_t at, uint32_t c
     p_glEnable(GL_BLEND);
 }
 
+// The edge of a pane that something else fills.
+static void draw_rim(BloodcastGpu *g, size_t at) {
+    lay_down(g, 0.0f);
+    if (use_glass(g, P_GLASS_SHADOW, GLASS_RIM, false)) draw(g->s, P_QUAD, at, 1);
+    if (use_glass(g, P_GLASS_PLAIN, GLASS_RIM, false)) draw(g->s, P_QUAD, at, 1);
+}
+
 static void draw_quads(BloodcastGpu *g, const QuadInst *q, size_t at, uint32_t count) {
     float w = g->on.w_pt, h = g->on.h_pt, scale = g->on.scale;
     for (uint32_t i = 0; i < count;) {
@@ -602,6 +655,10 @@ static void draw_quads(BloodcastGpu *g, const QuadInst *q, size_t at, uint32_t c
             if (use(g->s, P_QUAD, w, h, scale)) draw(g->s, P_QUAD, at + i * sizeof *q, n - i);
         } else {
             float kind = q[i].border.y;
+            if (kind == GLASS_RIM) {
+                draw_rim(g, at + i++ * sizeof *q);
+                continue;
+            }
             for (n = i + 1; n < count && n - i < TOGETHER && (q[n].kind == QUAD_GLASS || q[n].kind == QUAD_GLASS_PILL) && (float)q[n].border.y == kind; n++) {
                 bool apart = true;
                 for (uint32_t k = i; k < n && apart; k++) apart = !touch(quad_box(&q[k], scale), quad_box(&q[n], scale));
@@ -891,6 +948,7 @@ static Shared *share(GlPlatform on, void *native, const char **why) {
     if (!s) {
         s = calloc(1, sizeof *s);
         if (!s) return NULL;
+        bloodcast_hurry();
         if (!(s->gl = bloodcast_gl(on, native, why))) { free(s); return NULL; }
         p_glGenVertexArrays(1, &s->vao);
         p_glGenBuffers(1, &s->stream);
@@ -988,7 +1046,7 @@ uint32_t bloodcast_gpu_x11_visual(void) {
 
 void bloodcast_gpu_look(BloodcastGpu *g, const BloodcastLook *look) {
     if (!g || memcmp(&g->look, look, sizeof *look) == 0) return;
-    if (look->backdrop && (look->light != g->look.light || !g->look.backdrop)) bloodcast_behind_expect(g->behind, look->light);
+    if (look->backdrop && !g->look.backdrop) bloodcast_behind_expect(g->behind);
     g->look = *look;
     g->under_stale = true;
 }
@@ -1015,16 +1073,16 @@ static void take_behind(BloodcastGpu *g) {
     g->under_stale = true;
 }
 
-void bloodcast_gpu_place(BloodcastGpu *g, const char *output, float x, float y) {
+void bloodcast_gpu_place(BloodcastGpu *g, const char *output, float x, float y, float shrink) {
     if (!g) return;
-    BehindPlace at = {.x = x, .y = y, .w = g->on.w_pt, .h = g->on.h_pt, .scale = g->on.scale, .margin = g->on.margin_pt, .roams = g->on.roams};
+    BehindPlace at = {.x = x, .y = y, .w = g->on.w_pt, .h = g->on.h_pt, .scale = g->on.scale, .margin = g->on.margin_pt, .shrink = shrink, .roams = g->on.roams};
     snprintf(at.output, sizeof at.output, "%s", output ? output : "");
     bloodcast_behind_place(g->behind, &at);
     g->under_stale = true;
 }
 
 void bloodcast_gpu_before_show(BloodcastGpu *g) {
-    if (g && g->look.backdrop && bloodcast_behind_look(g->behind, g->look.light)) take_behind(g);
+    if (g && g->look.backdrop && bloodcast_behind_look(g->behind)) take_behind(g);
 }
 
 // Hands on what lay behind the window, for the next one that opens in its place.
@@ -1045,7 +1103,7 @@ static void leave_behind(BloodcastGpu *g) {
 void bloodcast_gpu_after_hide(BloodcastGpu *g) {
     if (!g) return;
     if (current(g)) leave_behind(g);
-    bloodcast_behind_forget(g->behind, g->look.light);
+    bloodcast_behind_forget(g->behind);
     if (current(g)) drop_pictures(g);
 }
 

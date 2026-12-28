@@ -45,6 +45,11 @@ fn peek_facts(s: State) -> str {
     out
 }
 
+/// The text of a file as an editor shows it.
+fn words_style(mut v: ui.View<Msg>, words: str, size: f32, ink: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: if is_rtl(words) { ui.Font.aligned(size, ui.FACE_MONO, ui.TextAlign.Right) } else { ui.Font.sized(size, ui.FACE_MONO) }, color: .Some(ink) })
+}
+
 /// The selected file, over the whole room of the list.
 fn draw_peek(s: State, item: ResultItem, mut v: ui.View<Msg>, ink: ui.Color, ink_title: ui.Color, ink_quiet: ui.Color) {
     let name_font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
@@ -75,7 +80,7 @@ fn draw_peek(s: State, item: ResultItem, mut v: ui.View<Msg>, ink: ui.Color, ink
                 v.row("room", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => icon(mut v, s, "picture", peek_art(item), plain) }
             } else if s.look.words.len() > 0u64 {
                 v.scroll("words_${item.source}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 18.0, right: 18.0, top: 2.0, bottom: 16.0 } }) { mut v =>
-                    v.text_box("words", s.look.words, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(ink_title) }))
+                    v.text_box("words", s.look.words, .Fill, .Hug, words_style(mut v, s.look.words, 12.0, ink_title))
                 }
             } else {
                 v.col("room", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { bottom: 24.0 } }) { mut v => icon(mut v, s, "large", large_art(item), plain) }

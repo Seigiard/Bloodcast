@@ -27,7 +27,6 @@ static struct {
     char     from[1100]; // what it was made of: when the file changed, and its path or a colour
     _Atomic uint32_t made;
     bool     busy;
-    _Atomic bool light;  // which of the two was asked for
     int      fd;         // readable when there is a new one
 } g_wall = {.lock = PTHREAD_MUTEX_INITIALIZER, .fd = -1};
 
@@ -103,13 +102,16 @@ static Small read_small(const char *path) {
     return s;
 }
 
-static void *find_wallpaper(void *light) {
+static void *find_wallpaper(void *unused) {
+    (void)unused;
     const char *schema = wallpaper_settings();
-    char how[32], uri[1024], path[1024], from[1100];
+    char how[32], scheme[32], uri[1024], path[1024], from[1100];
     Small s = {0};
     unsigned colour;
     setting(schema, "picture-options", how, sizeof how);
-    setting(schema, light ? "picture-uri" : "picture-uri-dark", uri, sizeof uri);
+    // GNOME has one more for its dark style, whatever ours is.
+    setting("org.gnome.desktop.interface", "color-scheme", scheme, sizeof scheme);
+    setting(schema, strcmp(scheme, "prefer-dark") ? "picture-uri" : "picture-uri-dark", uri, sizeof uri);
     if (!uri[0]) setting(schema, "picture-uri", uri, sizeof uri);
     path_of(uri, path, sizeof path);
     first_in_list(path, sizeof path);
@@ -141,16 +143,16 @@ static void *find_wallpaper(void *light) {
 }
 
 // Looks whether the wallpaper is still the same.
-static void ask_wallpaper(bool light) {
+static void ask_wallpaper(void) {
     if (!wallpaper_settings()) return;
     pthread_mutex_lock(&g_wall.lock);
     if (g_wall.fd < 0) g_wall.fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     bool start = !g_wall.busy && g_wall.fd >= 0;
-    if (start) { g_wall.busy = true; g_wall.light = light; }
+    if (start) g_wall.busy = true;
     pthread_mutex_unlock(&g_wall.lock);
     pthread_t thread;
     if (!start) return;
-    if (pthread_create(&thread, NULL, find_wallpaper, light ? (void *)1 : NULL) == 0) pthread_detach(thread);
+    if (pthread_create(&thread, NULL, find_wallpaper, NULL) == 0) pthread_detach(thread);
     else g_wall.busy = false;
 }
 
@@ -289,28 +291,28 @@ static void mend(Behind *b) {
 }
 
 // The window comes later. Where only the wallpaper can be had, that is read now.
-void bloodcast_behind_expect(Behind *b, bool light) {
+void bloodcast_behind_expect(Behind *b) {
     bool sees = b->kind == BLOODCAST_GPU_X11 ? bloodcast_x11_sees() : bloodcast_wayland_sees(b->seer);
-    if (b->kind != BLOODCAST_GPU_OFFSCREEN && !sees) ask_wallpaper(light);
+    if (b->kind != BLOODCAST_GPU_OFFSCREEN && !sees) ask_wallpaper();
 }
 
-bool bloodcast_behind_look(Behind *b, bool light) {
+bool bloodcast_behind_look(Behind *b) {
     if (!b || b->from == PRETENDED) return b && b->picture.pixels;
     drop(b);
     if (b->kind == BLOODCAST_GPU_OFFSCREEN) return false;
     bool seen = b->kind == BLOODCAST_GPU_X11 ? bloodcast_x11_take(&b->at, &b->picture, &b->own) : bloodcast_wayland_take(b->seer, &b->at, &b->picture, &b->own);
     if (seen) { b->from = SCREEN; mend(b); return true; }
     bool have = take_wallpaper(b);
-    if (!have || g_wall.light != light) ask_wallpaper(light);
+    if (!have) ask_wallpaper();
     return have;
 }
 
-void bloodcast_behind_forget(Behind *b, bool light) {
+void bloodcast_behind_forget(Behind *b) {
     if (!b) return;
     bool wall = b->from == WALLPAPER;
     drop(b);
     // It may be another one the next time.
-    if (wall) ask_wallpaper(light);
+    if (wall) ask_wallpaper();
 }
 
 bool bloodcast_behind_changed(Behind *b) {

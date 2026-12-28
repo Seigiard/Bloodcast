@@ -3,6 +3,7 @@
 #include "window.h"
 #include "hotkeys.h"
 #include "wayland-protocols.h"
+#include <dirent.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -10,7 +11,7 @@
 #include <xcb/xtest.h>
 
 // Keys as the kernel numbers them.
-enum { CODE_CTRL = 29, CODE_SHIFT = 42, CODE_V = 47, CODE_LEFT = 105, CODE_RIGHT = 106 };
+enum { CODE_CTRL = 29, CODE_SHIFT = 42, CODE_V = 47, CODE_LEFT = 105, CODE_RIGHT = 106, CODE_INSERT = 110 };
 // X counts from 8.
 #define X_CODES 8
 
@@ -41,8 +42,19 @@ static void press(Keys *k, uint32_t code, bool down) {
     k->down[k->count++] = down;
 }
 
+// Where nobody tells whether the app is a terminal, or it is an old one. Shift+Insert pastes text everywhere, but in a
+// terminal it is that of the other clipboard.
+static bool by_insert;
+
 static Keys keys_for_paste(const Keyboard *board) {
     Keys k = {};
+    if (by_insert) {
+        press(&k, CODE_SHIFT, true);
+        press(&k, CODE_INSERT, true);
+        press(&k, CODE_INSERT, false);
+        press(&k, CODE_SHIFT, false);
+        return k;
+    }
     uint32_t v = key_for(board, XKB_KEY_v, CODE_V);
     // In a terminal, Ctrl+V types a character of its own.
     bool shift = bloodcast_target_is_terminal();
@@ -176,30 +188,6 @@ static bool asking; // the user, not for a paste
 static unsigned give_up;
 static void (*next_step)(DBusMessageIter *results);
 
-static char *token_path(void) {
-    const char *state = getenv("XDG_STATE_HOME");
-    return state && state[0] == '/' ? bloodcast_format("%s/bloodcast/paste", state) : bloodcast_format("%s/.local/state/bloodcast/paste", bloodcast_home());
-}
-
-static char *token(void) {
-    char *path = token_path(), *text = bloodcast_read_file(path, NULL);
-    free(path);
-    if (text && !*text) free(text), text = NULL;
-    return text;
-}
-
-static void keep_token(const char *text) {
-    char *path = token_path();
-    // The folders on the way there.
-    for (char *slash = strchr(path + 1, '/'); slash; slash = strchr(slash + 1, '/')) *slash = 0, mkdir(path, 0700), *slash = '/';
-    if (!text) unlink(path);
-    else {
-        FILE *f = fopen(path, "we");
-        if (f) fchmod(fileno(f), 0600), fputs(text, f), fclose(f);
-    }
-    free(path);
-}
-
 static DBusMessage *remote(const char *method) { return dbus_message_new_method_call(DESKTOP_PORTAL, DESKTOP_PATH, REMOTE, method); }
 
 static void portal_done(void) {
@@ -268,7 +256,7 @@ static DBusHandlerResult portal_said(DBusConnection *bus, DBusMessage *m, void *
     if (said == 0) next_step(&results);
     else {
         // The user said no, or took it back. Then the word is worth nothing any more.
-        if (!asking || said == 1) keep_token(NULL);
+        if (!asking || said == 1) bloodcast_keep("paste", NULL);
         portal_done();
     }
     return DBUS_HANDLER_RESULT_HANDLED;
@@ -291,40 +279,50 @@ static void portal_answered(DBusMessage *answer, void *unused) {
     if (!answer && awaited) portal_done();
 }
 
-static void portal_press(Keys k, int64_t times) {
-    for (int64_t n = 0; n < k.count * times; n++) {
-        DBusMessage *call = remote("NotifyKeyboardKeycode");
-        DBusMessageIter all, list;
-        int32_t code = (int32_t)k.codes[n % k.count];
-        uint32_t state = k.down[n % k.count];
-        const char *of = session;
-        dbus_message_iter_init_append(call, &all);
-        dbus_message_iter_append_basic(&all, DBUS_TYPE_OBJECT_PATH, &of);
-        open_options(&all, &list);
-        dbus_message_iter_close_container(&all, &list);
-        dbus_message_iter_append_basic(&all, DBUS_TYPE_INT32, &code);
-        dbus_message_iter_append_basic(&all, DBUS_TYPE_UINT32, &state);
-        bloodcast_ask(bloodcast_bus(), call, 5000, NULL, NULL);
-    }
+static void portal_key(uint32_t code, uint32_t down) {
+    DBusMessage *call = remote("NotifyKeyboardKeycode");
+    DBusMessageIter all, list;
+    int32_t key = (int32_t)code;
+    const char *of = session;
+    dbus_message_iter_init_append(call, &all);
+    dbus_message_iter_append_basic(&all, DBUS_TYPE_OBJECT_PATH, &of);
+    open_options(&all, &list);
+    dbus_message_iter_close_container(&all, &list);
+    dbus_message_iter_append_basic(&all, DBUS_TYPE_INT32, &key);
+    dbus_message_iter_append_basic(&all, DBUS_TYPE_UINT32, &down);
+    bloodcast_ask(bloodcast_bus(), call, 5000, NULL, NULL);
 }
 
 static void portal_arrows(void *unused) {
     (void)unused;
-    if (session && bloodcast_target_in_front()) portal_press(keys_for_arrow(), llabs(back));
+    Keys k = keys_for_arrow();
+    if (session && bloodcast_target_in_front()) for (int64_t n = 0; n < k.count * llabs(back); n++) portal_key(k.codes[n % k.count], k.down[n % k.count]);
     portal_done();
+}
+
+static Keys to_press;
+static int pressed;
+
+// One key after the other. At once, GNOME now and then hands the app the V without the keys that are held with it.
+static void portal_next_key(void *unused) {
+    (void)unused;
+    if (!session) return;
+    portal_key(to_press.codes[pressed], to_press.down[pressed]);
+    if (++pressed < to_press.count) bloodcast_after(10, portal_next_key, NULL);
+    else if (back) bloodcast_after(120, portal_arrows, NULL);
+    else portal_done();
 }
 
 static void portal_keys(DBusMessageIter *results) {
     const char *fresh = word_in(results, "restore_token");
-    if (fresh) keep_token(fresh);
+    if (fresh) bloodcast_keep("paste", fresh);
     if (!asking) {
-        portal_press(keys_for_paste(bloodcast_wl_places() || bloodcast_wl_keyboard()->map ? bloodcast_wl_keyboard() : bloodcast_x_keyboard()), 1);
-        if (back) {
-            bloodcast_cancel(give_up);
-            give_up = 0;
-            bloodcast_after(120, portal_arrows, NULL);
-            return;
-        }
+        bloodcast_cancel(give_up);
+        give_up = 0;
+        to_press = keys_for_paste(bloodcast_wl_places() || bloodcast_wl_keyboard()->map ? bloodcast_wl_keyboard() : bloodcast_x_keyboard());
+        pressed = 0;
+        portal_next_key(NULL);
+        return;
     }
     portal_done();
 }
@@ -349,7 +347,7 @@ static void portal_choose(DBusMessageIter *results) {
     const char *made = word_in(results, "session_handle");
     if (!made) return portal_done();
     session = strdup(made);
-    char *name = expect(portal_start), *known = token();
+    char *name = expect(portal_start), *known = bloodcast_kept("paste");
     DBusMessage *call = remote("SelectDevices");
     DBusMessageIter all, list;
     uint32_t keyboard = 1, until_revoked = 2;
@@ -437,7 +435,7 @@ void bloodcast_paste_find(void) { way(); }
 uint64_t bloodcast_paste_rights(void) {
     Way by = way();
     if (by != BY_PORTAL) return by == NO_WAY ? 0 : 2;
-    char *known = token();
+    char *known = bloodcast_kept("paste");
     uint64_t rights = known ? 2 : 0;
     free(known);
     return rights;
@@ -490,12 +488,24 @@ static void press_when_there(void *tries) {
     }
 }
 
+// Whether a terminal is open anywhere, in a window of its own or inside of another app.
+static bool any_terminal(void) {
+    DIR *all = opendir("/dev/pts");
+    bool found = !all;
+    for (struct dirent *e; !found && (e = readdir(all));) found = e->d_name[0] >= '0' && e->d_name[0] <= '9';
+    if (all) closedir(all);
+    return found;
+}
+
 // Pastes into the app remembered by `bloodcast_front_app`, once the palette has made way for it, and then moves the
 // cursor `characters` back.
 uint64_t bloodcast_paste(int64_t characters) {
     if (!bloodcast_can_paste()) return 0;
     back = llabs(characters) > MOST_BACK ? 0 : characters;
     under_way++;
+    // Text that is selected in a GTK app is no longer so when we have the other clipboard, and then is not replaced. So we
+    // only take that when it has to be.
+    by_insert = ((bloodcast_target_unknown() && any_terminal()) || bloodcast_target_is_old_terminal()) && bloodcast_own_primary();
     bloodcast_after(40, press_when_there, (void *)(intptr_t)30);
     return 1;
 }
