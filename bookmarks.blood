@@ -212,13 +212,13 @@ priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } {
 }
 
 /// Read the bookmarks of every browser that has some.
-pub fn read_bookmarks(os: Os, home: str) -> Vec<Bookmark> needs { std.sys.Fs } {
+pub fn read_bookmarks(os: Os, home: str) -> Vec<Bookmark> needs { std.sys.Fs, std.sys.Env } {
     let out: Vec<Bookmark> = []
     if home.len() == 0u64 { return out }
     for line in os.pick(CHROMIUM_MAC, CHROMIUM_LINUX).lines() {
         let parts = line.split("|")
         if parts.len() != 2u64 { continue }
-        let dir = std.path.join(home, os.pick("Library/Application Support/${parts[1]}", parts[1]))
+        let dir = home_path(home, os.pick("Library/Application Support/${parts[1]}", parts[1]))
         // Opera has no profiles, or has the first one beside the others.
         let _ = add_bookmarks(mut out, bytes_of(std.path.join(dir, "Bookmarks")), parts[0])
         for name in names_in(dir) {
@@ -227,7 +227,7 @@ pub fn read_bookmarks(os: Os, home: str) -> Vec<Bookmark> needs { std.sys.Fs } {
     }
     let places: Vec<str> = if os is .Linux { [p.clone() for p in FIREFOX_LINUX] } else { [FIREFOX_MAC.clone()] }
     for place in places {
-        let dir = std.path.join(home, place)
+        let dir = home_path(home, place)
         for name in names_in(dir) {
             let backups = "$dir/$name/bookmarkbackups"
             let newest = newest_backup(names_in(backups))
@@ -239,7 +239,7 @@ pub fn read_bookmarks(os: Os, home: str) -> Vec<Bookmark> needs { std.sys.Fs } {
 }
 
 /// Read them when their view opens.
-fn poll_bookmarks(mut s: State, visible: bool) needs { std.sys.Fs } {
+fn poll_bookmarks(mut s: State, visible: bool) needs { std.sys.Fs, std.sys.Env } {
     if !visible || !(s.mode is .Bookmarks) || s.bookmarks.read { return }
     take_bookmarks(mut s, if s.sandbox { made_up_bookmarks() } else { read_bookmarks(s.os, s.home) })
 }

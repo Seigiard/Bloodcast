@@ -55,7 +55,11 @@ priv fn size_text(bytes: f64, step: f64) -> str {
     "${format_value(if n >= 99.95 || i == 0u64 { std.f64.round(n) } else { std.f64.round(n * 10.0) / 10.0 })} ${units[i]}"
 }
 
-priv fn used_share(part: f64, whole: f64) -> str { "${std.f64.round(part / whole * 100.0).to_i64()}%" }
+/// 100 % only when nothing is left.
+priv fn used_share(part: f64, whole: f64) -> str {
+    let n = std.f64.round(part / whole * 100.0).to_i64()
+    "${if n > 99 && part < whole { 99 } else { n }}%"
+}
 
 priv fn count_in(text: str) -> i64 { plain_long(text.trim()) }
 

@@ -1,6 +1,7 @@
 // What the search tells about this computer, see machine.blood.
 #include "host.h"
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -72,7 +73,7 @@ static void address(char *out, size_t cap) {
         if (family != AF_INET && family != AF_INET6) continue;
         void *bytes = family == AF_INET ? (void *)&((struct sockaddr_in *)a->ifa_addr)->sin_addr : (void *)&((struct sockaddr_in6 *)a->ifa_addr)->sin6_addr;
         if (!inet_ntop(family, bytes, each, sizeof each) || strcmp(each, own)) continue;
-        snprintf(path, sizeof path, "/sys/class/net/%s/wireless", a->ifa_name);
+        snprintf(path, sizeof path, "/sys/class/net/%s/phy80211", a->ifa_name);
         if (!access(path, F_OK)) kind = "Wi-Fi";
         else if (!strncmp(a->ifa_name, "en", 2) || !strncmp(a->ifa_name, "eth", 3)) kind = "Ethernet";
         else if (!strncmp(a->ifa_name, "tun", 3) || !strncmp(a->ifa_name, "wg", 2) || !strncmp(a->ifa_name, "tailscale", 9) || !strncmp(a->ifa_name, "ppp", 3)) kind = "VPN";
@@ -132,6 +133,15 @@ static void memory(char *out, size_t cap) {
     snprintf(out, cap, "%llu\t%llu", all - open, all);
 }
 
+// The first name that the desktop goes by. Some systems put their own before GNOME's, like ubuntu:GNOME, but
+// Budgie:GNOME is Budgie.
+static void desktop(char *out, size_t cap) {
+    const char *now = getenv("XDG_CURRENT_DESKTOP") ?: "";
+    if (islower(*now) && strstr(now, ":GNOME")) now = "GNOME";
+    if (!strncmp(now, "X-", 2)) now += 2;
+    snprintf(out, cap, "%.*s", (int)strcspn(now, ":"), now);
+}
+
 // Writes fact number `which`, in parts that are apart by tabs, and returns the length.
 uint64_t bloodcast_machine(uint64_t which, uint8_t *out, size_t cap) {
     char text[1000] = "", name[300], host[300] = "";
@@ -145,14 +155,12 @@ uint64_t bloodcast_machine(uint64_t which, uint8_t *out, size_t cap) {
             clock_gettime(CLOCK_BOOTTIME, &on);
             snprintf(text, sizeof text, "%lld", (long long)on.tv_sec);
             break;
-        case 5: {
-            const char *desktop = getenv("XDG_CURRENT_DESKTOP"), *session = getenv("XDG_SESSION_TYPE");
+        case 5:
             value_of(name, sizeof name, "/etc/os-release", "PRETTY_NAME");
-            // GNOME calls itself ubuntu:GNOME on Ubuntu.
-            if (desktop && strrchr(desktop, ':')) desktop = strrchr(desktop, ':') + 1;
-            snprintf(text, sizeof text, "%s\t%s%s%s", *name ? name : "Linux", desktop ? desktop : "", desktop && *desktop ? " on " : "", session && !strcmp(session, "wayland") ? "Wayland" : "X11");
+            desktop(host, sizeof host);
+            // The session says tty when the desktop was started by hand.
+            snprintf(text, sizeof text, "%s\t%s%s%s", *name ? name : "Linux", host, *host ? " on " : "", getenv("WAYLAND_DISPLAY") ? "Wayland" : "X11");
             break;
-        }
         default:
             gethostname(host, sizeof host - 1);
             value_of(name, sizeof name, "/etc/machine-info", "PRETTY_HOSTNAME");

@@ -33,6 +33,8 @@ pub struct DateStyle {
     pub twelve: bool = false
 }
 
+pub fn moment_of(s: State) -> Moment { Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style } }
+
 /// The style of a pattern for dates, such as `MMM d, yyyy`, and of one for times, such as `h:mm a`.
 pub fn style_of(date: str, time: str) -> DateStyle {
     let d = unquoted(date)

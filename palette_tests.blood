@@ -39,6 +39,9 @@ priv fn action_tag(a: Action) -> str {
         .Plugin(_, _) => "plugin"
         .SendSelection => "send"
         .ReplaceSelection => "replace"
+        .RunInTerminal(_) => "terminal"
+        .ShowRun(_) => "show-run"
+        .StopRun { .. } => "stop-run"
         .Open(_) => "open"
         .Edit(_) => "edit"
         .OpenSettings => "settings"
@@ -46,6 +49,9 @@ priv fn action_tag(a: Action) -> str {
         .Reload => "reload"
         .Reveal(_) => "reveal"
         .QuitApp(_) => "quit-app"
+        .HideApp(_) => "hide-app"
+        .RestartApp(_) => "restart-app"
+        .EndApp { .. } => "end-app"
         .Stop { .. } => "stop"
         .LockScreen => "lock"
         .Go(_) => "go"
@@ -58,7 +64,7 @@ priv fn action_tag(a: Action) -> str {
         .Ask(_) => "ask"
         .Answer(_) => "answer"
         .Fill(_) => "fill"
-        .SaveSnippet { .. } | .SaveLink { .. } => "save"
+        .SaveSnippet { .. } | .SaveLink { .. } | .SaveCommand { .. } | .MakeScript(_) => "save"
         .Arrange(_) => "arrange"
         .Raise(_) => "raise"
         .Carry(_) => "carry"
@@ -66,6 +72,10 @@ priv fn action_tag(a: Action) -> str {
         .StopTimer(_) => "stop-timer"
         .ChooseMenu(_) => "choose-menu"
         .Look { .. } => "look"
+        .CopyWords { .. } => "words"
+        .SaveNote { .. } => "note"
+        .TickNote { .. } => "tick"
+        .File { .. } => "file"
     }
 }
 
@@ -76,7 +86,7 @@ priv fn action_text(a: Action) -> str {
         .Open(t) => t.clone()
         .RunShell(sh) => sh.command.clone()
         .Reveal(t) => t.clone()
-        .QuitApp(t) => t.clone()
+        .QuitApp(t) | .HideApp(t) | .RestartApp(t) => t.clone()
         _ => ""
     }
 }
@@ -95,11 +105,11 @@ priv fn in_section(s: State, section: str) -> str {
 test "empty query lists every source in its own section, apps first" {
     let s = fixture()
     assert in_section(s, "Applications") == "Notes|Safari|Visual Studio Code"
-    assert in_section(s, "Commands") == "GitHub|Open config folder|Open Windows|Menu Items|Bookmarks|Running Processes|New Snippet|New Link|Bloodcast Settings|Import from Raycast|Shortcuts & Aliases|Bloodcast Guide|About Bloodcast|Reload Commands and Snippets"
+    assert in_section(s, "Commands") == "GitHub|Open config folder|Open Windows|Menu Items|Bookmarks|Recent Projects|Running Processes|Quick Notes|Run a Command|New Note|New Snippet|New Link|New Script|Bloodcast Settings|Import from Raycast|Shortcuts & Aliases|Bloodcast Guide|About Bloodcast|Reload Commands and Snippets"
     assert in_section(s, "Snippets") == "Welcome"
     // The views come first, so that a new user finds them.
-    assert in_section(s, "Suggestions") == "Clipboard History|Files|Screenshots|Snippets|Emoji & Symbols"
-    assert s.results[0u64].section == "Suggestions" && s.results[5u64].kind is .App
+    assert in_section(s, "Suggestions") == "Clipboard History|Files|Screenshots|Snippets|Emoji & Symbols|What You Can Type"
+    assert s.results[0u64].section == "Suggestions" && s.results[6u64].kind is .App
     assert s.sel == 0u64 && s.scroll == 0.0
 }
 
@@ -141,7 +151,7 @@ test "an answer says what it leaves open, and copies what other apps can read" {
     assert s.results[0u64].title == "2,469,134"
     update(mut s, .ActivateSelected)
     assert action_tag(s.action) == "copy" && action_text(s.action) == "2469134"
-    for q in ["may", "time", "time zone", "sleep"] {
+    for q in ["may", "time zone", "sleep"] {
         update(mut s, .SetQuery(q.clone()))
         for r in s.results { assert !(r.kind is .Calculator) }
     }
@@ -331,7 +341,7 @@ test "the action menu takes the keys while open" {
     update(mut s, .OpenActions)
     assert s.menu.open && s.menu.title == "Safari"
     let last = s.menu.items.len() - 1u64
-    assert s.menu.items[last].label == "Quit Safari" && s.menu.items[last].apart
+    assert s.menu.items[last].label == "Quit Safari" && s.menu.items[last - 2u64].label == "Hide Safari" && s.menu.items[last - 2u64].apart
     update(mut s, .Move(-1))
     assert s.menu.sel == last && s.sel == 0u64
     update(mut s, .ActivateSelected)
@@ -490,15 +500,15 @@ test "the loop does not wait while icons are missing" {
 test "favorites lead the empty list, then what is used most, with no repeats" {
     let s = fixture()
     s.now = 1000000
-    update(mut s, .Activate(6u64))
+    update(mut s, .Activate(7u64))
     assert s.habits_dirty && heat_of(s.habits, "app:/Applications/Safari.app", s.now) == 1.0
     rebuild(mut s)
-    assert in_section(s, "Suggestions") == "Safari|Clipboard History|Files|Screenshots|Snippets"
+    assert in_section(s, "Suggestions") == "Safari|Clipboard History|Files|Screenshots|Snippets|What You Can Type"
     assert in_section(s, "Applications") == "Notes|Visual Studio Code"
-    s.sel = 6u64
+    s.sel = 7u64
     update(mut s, .ToggleFavorite)
     assert in_section(s, "Favorites") == "Visual Studio Code"
-    assert s.sel == 0u64 && titles(s).starts_with("Visual Studio Code|Safari|Clipboard History|Files|Screenshots|Snippets|Notes|")
+    assert s.sel == 0u64 && titles(s).starts_with("Visual Studio Code|Safari|Clipboard History|Files|Screenshots|Snippets|What You Can Type|Notes|")
     update(mut s, .ToggleFavorite)
     assert in_section(s, "Favorites") == ""
 }
@@ -698,7 +708,7 @@ test "escape asks to hide the search, and other flags are explicit" {
 
 test "a row notes only what its title and section do not tell" {
     let s = fixture()
-    assert row_note(s.results[0u64]) == "View" && row_note(s.results[5u64]) == ""
+    assert row_note(s.results[0u64]) == "View" && row_note(s.results[6u64]) == ""
     update(mut s, .SetQuery("welcome"))
     assert s.results[0u64].note == "Snippet" && row_note(s.results[0u64]) == "Snippet"
     s.settings = settings_panes(.Mac)
@@ -717,7 +727,7 @@ test "reset_after_hide restores a fresh palette" {
     assert s.query == "" && s.mode is .All && s.sel == 0u64 && s.scroll == 0.0
     assert s.action is .None && !s.menu.open
     // What was just used now leads as a suggestion, with the apps after it.
-    assert s.results[0u64].title == "GitHub" && s.results[0u64].section == "Suggestions" && s.results[5u64].kind is .App
+    assert s.results[0u64].title == "GitHub" && s.results[0u64].section == "Suggestions" && s.results[5u64].title == "What You Can Type" && s.results[6u64].kind is .App
 }
 
 test "captured clipboard text enters history and refreshes Clipboard mode" {
@@ -848,6 +858,20 @@ test "Enter pastes where macOS allows it, and Cmd+Enter only copies" {
     assert action_tag(s.action) == "paste" && action_text(s.action) == "https://example.com/page"
     update(mut s, .SecondAction)
     assert action_tag(s.action) == "copy"
+}
+
+test "an app that can't be asked to quit is only ended after a question, and Enter twice is safe" {
+    let s = fixture()
+    ask_to_end(mut s, "/usr/share/applications/editor.desktop", "Text Editor", false)
+    assert s.menu.open && s.menu.asks && s.menu.title == "Quit Text Editor without saving?"
+    assert s.menu.items.len() == 2u64 && s.menu.items[1].danger
+    update(mut s, .ActivateSelected)
+    assert s.action is .None && !s.menu.open
+    ask_to_end(mut s, "/usr/share/applications/editor.desktop", "Text Editor", true)
+    assert s.menu.title == "Restart Text Editor without saving?"
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    assert s.action is .EndApp { path, anew } && path == "/usr/share/applications/editor.desktop" && anew
 }
 
 test "clips can be deleted one by one, and clearing asks first" {
@@ -1009,15 +1033,15 @@ test "a new copy never moves the row that Enter is about to use" {
 
 test "a new app list keeps the selection on its app" {
     let s = fixture()
-    for _ in 0..6 { update(mut s, .Move(1)) }
+    for _ in 0..7 { update(mut s, .Move(1)) }
     s.dirty = false
     take_apps(mut s, s.apps.clone())
-    assert !s.dirty && s.sel == 6u64
+    assert !s.dirty && s.sel == 7u64
     let more = s.apps.clone()
     more.push(AppEntry { name: "Books", path: "/System/Applications/Books.app" })
     settle_apps(mut more, "")
     take_apps(mut s, more)
-    assert s.dirty && s.results[s.sel].title == "Safari" && s.sel == 7u64
+    assert s.dirty && s.results[s.sel].title == "Safari" && s.sel == 8u64
 }
 
 test "a huge paste into the search field is cut at a whole character" {
@@ -1042,8 +1066,8 @@ test "sources can be left out of All and still have their mode" {
     for w in [Switch.Commands, Switch.Snippets, Switch.System] { update(mut s, .Pane(.Flip(w))) }
     assert in_section(s, "Snippets") == "" && in_section(s, "System actions") == ""
     // The way back to the settings stays.
-    assert in_section(s, "Commands") == "Open Windows|Menu Items|Bookmarks|Running Processes|Bloodcast Settings|Import from Raycast|Shortcuts & Aliases|Bloodcast Guide|About Bloodcast|Reload Commands and Snippets"
-    assert in_section(s, "Suggestions") == "Clipboard History|Files|Screenshots|Snippets|Emoji & Symbols"
+    assert in_section(s, "Commands") == "Open Windows|Menu Items|Bookmarks|Recent Projects|Running Processes|Quick Notes|Run a Command|New Note|Bloodcast Settings|Import from Raycast|Shortcuts & Aliases|Bloodcast Guide|About Bloodcast|Reload Commands and Snippets"
+    assert in_section(s, "Suggestions") == "Clipboard History|Files|Screenshots|Snippets|Emoji & Symbols|What You Can Type"
     assert s.changed.len() == 3u64 && s.changed[0].0 == "commands" && s.changed[0].1 == "off"
     update(mut s, .SetMode(.Snippets))
     assert titles(s) == "Welcome"
@@ -1469,6 +1493,7 @@ test "an app alias promotes the original row until the binding is removed" {
         let s = fixture()
         s.apps.push(AppEntry { name: "SA", path: "/Applications/SA.app" })
         reload_files(mut s)
+        s.apps.push(AppEntry { name: "Safari Preview", path: "/Applications/Safari Preview.app" })
         update(mut s, .SetQuery("SA"))
         assert s.results[0].title == "SA"
 
@@ -1483,7 +1508,7 @@ test "an app alias promotes the original row until the binding is removed" {
         for r in s.results {
             if r.kind is .App { matches.push(r.title.clone()) }
         }
-        assert matches == ["Safari", "SA", "Visual Studio Code"]
+        assert matches == ["Safari", "SA", "Safari Preview"]
         assert s.action is .None
         std.sys.write_text("${tester()}/bindings.tsv", "")?
         reload_files(mut s)
@@ -1623,7 +1648,7 @@ test "a rejected global shortcut leaves its working alias visible" {
     let manual = drawn(s)
 
     // #then
-    let alias = row.child("alias").child("text")
+    let alias = row.child("alias").index(0u64).child("ch")
     assert after.rect_of(row.child("alias")) is .Some(a) && a.w > 0.0
     assert after.rect_of(row.child("shortcut")) is .None
     assert taken.rect_of(row.child("shortcut")) is .None && taken.a11y.speak(alias) == "sf, text"
@@ -1851,7 +1876,7 @@ test "Cmd+Return, Cmd+1 and Quick Look first show what was scrolled away" {
 }
 
 test "a question and a filter take no shortcut meant for the row behind them" {
-    for m in [Msg.SecondAction, Msg.ToggleFavorite, Msg.Peek] {
+    for m in [Msg.SecondAction, Msg.ToggleFavorite, Msg.Order(1), Msg.Peek] {
         let s = with_notes(3u64)
         s.can_paste = true
         update(mut s, .OpenFilter)
@@ -1992,7 +2017,7 @@ priv fn full() -> State {
 /// One thing that a user can do, as a message.
 priv fn anything(mut r: std.rand.Rng) -> Msg {
     let words = ["", "s", "sa", "saf", "note", "restart", "empty trash", "rs", "wk", "clip", "2+2", "zzzz", "sagari", "a", "e"]
-    match r.below(26u64) {
+    match r.below(28u64) {
         0 | 1 | 2 => .SetQuery(words[r.below(words.len())].clone())
         3 | 4 | 5 => .Move(1)
         6 => .Move(-1)
@@ -2011,6 +2036,7 @@ priv fn anything(mut r: std.rand.Rng) -> Msg {
         22 => .Back
         23 => .ClipboardCaptured { text: "copy ${r.below(40u64)}", from: "" }
         24 => .ClipboardMarked(r.below(20u64).to_i64())
+        25 | 26 => .Order(if r.below(2u64) == 0u64 { -1 } else { 1 })
         _ => .Hide
     }
 }
@@ -2042,7 +2068,7 @@ priv fn promised(s: State) -> Action {
     } else if selection_in_view(s) && !s.results[s.sel].confirm {
         act = action_of(s, s.results[s.sel])
     }
-    if act is .Go(_) | .Ask(_) | .Answer(_) { .None } else { act }
+    if act is .Go(_) | .Ask(_) | .Answer(_) | .Look { .. } { .None } else { act }
 }
 
 /// Keep the first thing that went wrong.
@@ -2121,4 +2147,43 @@ test "whatever is done in whatever order, the palette never surprises" {
         }
     }
     assert wrong == ""
+}
+
+test "a page goes as far as the list is high, and ends at its ends" {
+    let s = State { apps: [AppEntry { name: "App $i", path: "/$i" } for i in 10..99] }
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("app"))
+    let last = s.results.len() - 1u64
+    update(mut s, .Page(1))
+    let one = s.sel
+    assert one > 4u64 && item_top(s, one) <= LIST_H - FOOTER_H - cell_height(s, 0u64) && selection_in_view(s)
+    update(mut s, .Page(1))
+    assert s.sel >= 2u64 * one && selection_in_view(s)
+    update(mut s, .Page(-1))
+    update(mut s, .Page(-1))
+    assert s.sel == 0u64 && s.scroll == 0.0
+    update(mut s, .Jump(1))
+    assert s.sel == last && selection_in_view(s)
+    update(mut s, .Page(1))
+    assert s.sel == last
+    update(mut s, .Jump(-1))
+    assert s.sel == 0u64
+    // In a menu both go to its ends.
+    update(mut s, .OpenActions)
+    update(mut s, .Page(1))
+    assert s.menu.sel == s.menu.items.len() - 1u64 && s.sel == 0u64
+    update(mut s, .Jump(-1))
+    assert s.menu.sel == 0u64
+    // In a grid it stays in its column.
+    s = State {}
+    update(mut s, .SetMode(.Emoji))
+    update(mut s, .Side(1))
+    update(mut s, .Page(1))
+    assert s.sel > 10u64 && s.results[s.sel].col == 1u64 && selection_in_view(s)
+    let empty = State {}
+    update(mut empty, .SetQuery("zzzzqqq"))
+    empty.results = []
+    update(mut empty, .Page(1))
+    update(mut empty, .Jump(-1))
+    assert empty.sel == 0u64
 }

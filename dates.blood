@@ -112,6 +112,9 @@ priv fn date_text(day: i64, m: Moment) -> str {
 /// `Wednesday, March 3, 2027`
 pub fn day_text(day: i64, m: Moment) -> str { "${weekday_name(day)}, ${date_text(day, m)}" }
 
+/// The day that `at` falls on for the user.
+pub fn day_at(at: i64, m: Moment) -> i64 { floor_div(at + here(m).zone.ahead(at), 86400) }
+
 /// `Mar 3`
 pub fn short_day(day: i64, m: Moment) -> str {
     let c = civil(day)
@@ -506,12 +509,201 @@ priv fn Reader.read_clock(mut r: Reader) -> Option<i64> {
         }
     }
     let half = r.one_of("am pm")
+    // 6p is on its way to 6pm, or means it.
+    if half is .None && r.is_tight(0u64) { half = r.one_of("a p") }
     if half is .Some(n) {
         if hour < 1 || hour > 12 { return .None }
         return .Some(secs % 43200 + if n == 1u64 { 43200 } else { 0 })
     }
     if (!exact && !r.any("oclock|o clock")) || hour > 23 { return .None }
     .Some(secs)
+}
+
+/// A day named beside a time, in days from today, and whether that leaves only the morning (1) or the rest of the day (2).
+priv fn Reader.day_part(mut r: Reader) -> Option<(i64, i64)> {
+    if r.phrase("tomorrow morning") { return .Some((1, 1)) }
+    if r.any("tomorrow afternoon|tomorrow evening|tomorrow night") { return .Some((1, 2)) }
+    if r.phrase("tomorrow") { return .Some((1, 0)) }
+    if r.any("tonight|this evening|this afternoon") { return .Some((0, 2)) }
+    if r.phrase("this morning") { return .Some((0, 1)) }
+    if r.phrase("today") { .Some((0, 0)) } else { .None }
+}
+
+/// The moments that `text` can stand for within a day from now or tomorrow, in seconds since 1970, the next one first:
+/// `5pm`, `tomorrow at 9:30`, and `at 5`, which comes in the morning and in the evening. With `loose`, `5` is a time too.
+pub fn times_meant(text: str, m: Moment, loose: bool) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let r = read(text)
+    let part = r.day_part()
+    let _ = r.phrase(",")
+    let told_hour = r.any("at|by") || loose
+    let from = r.at
+    let hour = r.peek(0u64)
+    let secs = r.clock()
+    let half = r.at > from && ends_hour(r.tokens[r.at - 1u64].text)
+    if secs is .None && told_hour && hour.len() <= 2u64 && !r.is_tight(1u64) { if r.digits(0u64) is .Some(n) { if n < 24 {
+        secs = .Some(n * 3600)
+        r.at += 1
+    } } }
+    let .Some(first) = secs else { return out }
+    if part is .None {
+        let _ = r.phrase("on")
+        part = r.day_part()
+    }
+    let morning = r.phrase("in the morning")
+    let later = !morning && r.any("in the afternoon|in the evening|at night")
+    if !r.done() { return out }
+    let told = part ?? (-1, 0)
+    let only: i64 = if morning { 1 } else if later { 2 } else { told.1 }
+    // 5:30 is in the evening too for whoever writes 5:30 pm.
+    let both = !half && first >= 3600 && first < 46800 && (hour.len() < 2u64 || hour.byte(0u64) != 48u8) && (r.tokens.len() == 1u64 || only > 0 || !r.tokens.any(|t| t.text == ":") || writes_twelve(m))
+    let choices: Vec<i64> = if both { [first % 43200, first % 43200 + 43200] } else { [first] }
+    let zone = here(m).zone
+    for day in 0..2i64 {
+        for c in choices {
+            if (told.0 >= 0 && told.0 != day) || (only == 1 && c >= 43200) || (only == 2 && c < 43200) { continue }
+            let at = zone.utc(local_day(m) + day, c)
+            if at > m.now && (at - m.now <= 86400 || told.0 == day) { out.push(at) }
+        }
+    }
+    if told.0 == 1 { day_first(mut out, m) }
+    out
+}
+
+/// Put 3 in the afternoon before 3 at night. Today the next one comes first.
+priv fn day_first(mut at: Vec<i64>, m: Moment) {
+    if at.len() != 2u64 { return }
+    let zone = here(m).zone
+    let hour = floor_mod(at[0u64] + zone.ahead(at[0u64]), 86400) / 3600
+    if hour < 7 { at.reverse() }
+}
+
+/// When a day begins, or the part of one that `r` names.
+priv fn usual_hour(r: Reader) -> i64 {
+    for t in r.tokens {
+        match t.text {
+            "afternoon" => return 54000
+            "evening" => return 64800
+            "night" | "tonight" => return 72000
+            _ => {}
+        }
+    }
+    32400
+}
+
+/// Whether the word `ahead` of the next one is in `list`.
+priv fn Reader.names(mut r: Reader, ahead: u64, list: str) -> bool {
+    let start = r.at
+    r.at += ahead
+    let found = r.at < r.tokens.len() && r.one_of(list) is .Some(_)
+    r.at = start
+    found
+}
+
+/// Whether the last word of a time tells which half of the day it is in.
+priv fn ends_hour(word: str) -> bool { ["am", "pm", "a", "p", "noon", "midday", "midnight"].any(|w| word == w) }
+
+/// How little is enough for a moment.
+@derive(Copy)
+pub struct Enough {
+    /// `5` is a time.
+    pub hour: bool = false
+    /// `friday` and `tonight` are too, and their hour is the usual one.
+    pub day: bool = false
+}
+
+/// The same for up to a year ahead, where a day is told as well: `friday at 3pm`, `9:30 on march 3`, `in 3 days`.
+pub fn moments_meant(text: str, m: Moment, enough: Enough) -> Vec<i64> {
+    let near = times_meant(text, m, enough.hour)
+    if near.len() > 0u64 { return near }
+    let r = read(text)
+    let today = local_day(m)
+    let day: Option<i64> = .None
+    let secs: Option<i64> = .None
+    // A weekday that is today too: friday at 5pm on a Friday
+    let may_be_today = false
+    let same_hour = false
+    let half = false
+    let open = false
+    let only: i64 = 0
+    while !r.done() {
+        if r.phrase(",") { continue }
+        if day is .None {
+            if r.day_part() is .Some(p) {
+                day = .Some(today + p.0)
+                only = p.1
+                continue
+            }
+        }
+        if secs is .None {
+            let start = r.at
+            let told = r.any("at|by") || (enough.hour && start == 0u64)
+            let hour = r.peek(0u64)
+            if r.clock() is .Some(c) {
+                secs = .Some(c)
+                half = ends_hour(r.tokens[r.at - 1u64].text)
+                open = hour.byte(0u64) != 48u8 && (writes_twelve(m) || !r.tokens.any(|t| t.text == ":"))
+                continue
+            }
+            if told && hour.len() <= 2u64 && !r.is_tight(1u64) { if r.digits(0u64) is .Some(n) { if n < 24 && !(start == r.at && r.names(1u64, MONTHS)) {
+                secs = .Some(n * 3600)
+                open = hour.byte(0u64) != 48u8
+                r.at += 1
+                continue
+            } } }
+            r.at = start
+        }
+        if only == 0 && day is .Some(_) {
+            if r.any("in the morning|morning") { only = 1 } else if r.any("in the afternoon|in the evening|at night|afternoon|evening|night") { only = 2 }
+            if only > 0 { continue }
+        }
+        if day is .Some(_) { return near }
+        if r.phrase("next week") {
+            day = .Some(today - weekday(today) + 7)
+            continue
+        }
+        if r.phrase("next month") {
+            day = add_months(today - civil(today).day + 1, 1)
+            continue
+        }
+        if r.phrase("in") {
+            let .Some(l) = r.length(false) else { return near }
+            if l.fine || l.work > 0 { return near }
+            day = add_months(today, l.months).map { move d => d + l.days }
+            same_hour = true
+            if day is .None { return near }
+            continue
+        }
+        let _ = r.phrase("on")
+        // The sun and the sat are short for a day only with something else beside them.
+        let short = r.peek(0u64).len() < 4u64 && r.at + 1u64 == r.tokens.len() && r.at == 0u64
+        may_be_today = r.names(0u64, WEEKDAYS)
+        let .Some(d) = r.day(m, .Ahead, today) else { return near }
+        if short { return near }
+        day = .Some(d.day)
+        may_be_today = may_be_today && d.day == today + 7
+    }
+    let .Some(on) = day else { return near }
+    let zone = here(m).zone
+    let choices: Vec<i64> = []
+    if secs is .Some(c) {
+        if !half && open && c >= 3600 && c < 46800 {
+            choices.push(c % 43200)
+            choices.push(c % 43200 + 43200)
+        } else { choices.push(c) }
+        choices.retain(|h| only == 0 || (only == 1) == (h < 43200))
+    } else {
+        if !enough.day && !same_hour { return near }
+        choices.push(if same_hour { local_secs(m) / 60 * 60 } else { usual_hour(r) })
+    }
+    let out: Vec<i64> = []
+    for c in choices {
+        let early = zone.utc(today, c)
+        let at = if may_be_today && early > m.now { early } else { zone.utc(on, c) }
+        if at > m.now && at - m.now <= 366 * 86400 { out.push(at) }
+    }
+    day_first(mut out, m)
+    out
 }
 
 priv fn Reader.when(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<When> {
@@ -681,7 +873,9 @@ priv fn until_day(mut r: Reader, m: Moment) -> Option<Answer> {
     let unit = r.unit()
     let ask = unit is .Some(_)
     if many && !ask { return .None }
-    if !ask && !r.any("how long is it|how long|how much time|time|countdown") { return .None }
+    // Until christmas
+    let bare = !ask && ["until", "till", "til"].any(|w| r.peek(0u64) == w)
+    if !ask && !bare && !r.any("how long is it|how long|how much time|time|countdown") { return .None }
     let _ = r.any("are there|is there|is it|do i have|are left|is left|left|remaining|to go")
     let _ = r.any("left|remaining")
     // The days left in the year count its last one.
@@ -847,6 +1041,8 @@ priv fn shifted(mut r: Reader, m: Moment) -> Option<Answer> {
 
 priv fn which_day(mut r: Reader, m: Moment) -> Option<Answer> {
     let today = local_day(m)
+    if r.any("what time is it right now|what time is it now|what time is it|what is the current time|what is the time now|what is the time|whats the current time|whats the time now|whats the time|current time|time now|the time now") && r.done() { return .Some(clock_now(r, m)) }
+    r.at = 0
     if r.any("what day is it today|what day is it|what day is today|what is todays date|whats todays date|todays date|what is the date today|whats the date today|what is the date|whats the date|what date is it today|what date is it|date today|current date|what is today") && r.done() { return .Some(about_today(m)) }
     r.at = 0
     let past = r.any("what day of the week was|what weekday was|what day was|what date was|when was")
@@ -870,7 +1066,7 @@ priv fn about_today(m: Moment) -> Answer {
 /// `march 3`, `2027-03-03` or `tomorrow` and nothing else.
 priv fn lone_day(mut r: Reader, m: Moment) -> Option<Answer> {
     let n = r.tokens.len()
-    let named = r.any("today|tomorrow|yesterday") && r.done()
+    let named = (r.any("today|tomorrow|yesterday") || r.one_of(WEEKDAYS) is .Some(_) || r.holiday() is .Some(_)) && r.done()
     r.at = 0
     if !named && !has_digits(r) { return .None }
     // March 2027 is a month, and 1.2.34 a version.
@@ -912,7 +1108,7 @@ priv fn which_week(mut r: Reader, m: Moment) -> Option<Answer> {
 }
 
 priv fn age(mut r: Reader, m: Moment) -> Option<Answer> {
-    if !r.any("how old is someone born on|how old is someone born in|how old is someone born|how old am i if i was born on|how old am i if born on|how old am i if i was born in|how old am i if i was born|how old am i born|born on|born in|born|age of|age") { return .None }
+    if !r.any("how old is someone born on|how old is someone born in|how old is someone born|how old am i if i was born on|how old am i if born on|how old am i if i was born in|how old am i if i was born|how old am i born|how old is|how old|born on|born in|born|age of|age") { return .None }
     let today = local_day(m)
     let .Some(d) = r.day(m, .Behind, today) else { return .None }
     if !r.done() || !d.sure || d.day > today || today - d.day > 47500 { return .None }
@@ -993,6 +1189,41 @@ priv fn lengths(mut r: Reader) -> Option<Answer> {
     .Some(Answer { text })
 }
 
+/// What the clock shows now.
+priv fn clock_now(r: Reader, m: Moment) -> Answer { Answer { text: clock_text(local_secs(m) / 60 * 60, r.twelve(m)), note: day_text(local_day(m), m) } }
+
+/// `now`, `week`, `epoch`, `5pm` or a number of seconds since 1970.
+priv fn lone_moment(mut r: Reader, m: Moment) -> Option<Answer> {
+    if r.any("now|time|the time") && r.done() { return .Some(clock_now(r, m)) }
+    r.at = 0
+    if r.any("epoch|unix|timestamp") && r.done() { return .Some(Answer { text: "${m.now}", note: "Seconds since January 1, 1970" }) }
+    r.at = 0
+    if r.any("week|weeks") && r.done() {
+        let which = read("week number")
+        return which_week(mut which, m)
+    }
+    r.at = 0
+    if r.digits(0u64) is .Some(n) { if r.tokens.len() == 1u64 && r.peek(0u64).len() == 10u64 && n < 4102444800 {
+        // From 2001 to 2099
+        let asked = read("unix $n")
+        return unix_time(mut asked, m)
+    } }
+    let .Some(at) = lone_clock(r, m) else { return .None }
+    let local = at + here(m).zone.ahead(at)
+    .Some(Answer { text: "In ${length_text((at - m.now + 59) / 60 * 60)}", note: "${clock_text(floor_mod(local, 86400), r.twelve(m))} ${if floor_div(local, 86400) == local_day(m) { "today" } else { "tomorrow" }}" })
+}
+
+/// When it is `r` next, if that is nothing but a time of the day: `5pm`, `17:30`. `5:30` can be something else too.
+pub fn lone_clock(r: Reader, m: Moment) -> Option<i64> {
+    if r.tokens.len() == 0u64 || r.tokens.len() > 5u64 { return .None }
+    let first = if r.tokens[0u64].sort is .Digits { r.tokens[0u64].value } else { 0 }
+    if first < 13 && !r.tokens.any(|t| t.text == "am" || t.text == "pm") { return .None }
+    let text = ""
+    for t in r.tokens { text.push("${if t.tight || text.len() == 0u64 { "" } else { " " }}${t.text}") }
+    let at = times_meant(text, m, false)
+    if at.len() == 1u64 { .Some(at[0u64]) } else { .None }
+}
+
 /// `1.5 hours`, with two digits after the point at most.
 priv fn in_decimals(secs: i64, per: i64, unit: str) -> str {
     let n = std.f64.round(secs.to_f64() / per.to_f64() * 100.0) / 100.0
@@ -1048,6 +1279,9 @@ pub fn tell_dates(mut r: Reader, m: Moment) -> Option<Answer> {
     r.year = civil(local_day(m)).year
     let day = lone_day(mut r, m)
     if day is .Some(_) { return day }
+    r.at = 0
+    let at = lone_moment(mut r, m)
+    if at is .Some(_) { return at }
     r.at = 0
     lone_length(mut r)
 }

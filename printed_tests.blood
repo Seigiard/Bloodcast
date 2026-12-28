@@ -32,7 +32,7 @@ test "a command shows its lines, which are found, copied and run again" {
     show_printed(mut s, sh, 5u64)
     assert is_showing(s) && is_inside(s) && s.query == "" && s.results.len() == 0u64 && field_hint(s) == "Disk…"
     assert empty_title(s) == "Disk" && empty_subtitle(s) == "Running…" && wanted_files(s) == ""
-    assert take_printed(mut s, 5u64, 0u64, "Size  Used\n\n10G   4G\r\n\u{1B}[31m20G\u{1B}[0m   9G \n", true) == ""
+    take_text(mut s, "Size  Used\n\n10G   4G\r\n\u{1B}[31m20G\u{1B}[0m   9G \n", 50u64, .Some(0u64))
     assert s.results.len() == 3u64 && s.results[2u64].title == "20G   9G" && s.results[0u64].section == "Disk" && s.status == ""
     assert item_height(s, 0u64) == LINE_H && primary_label(s, s.results[0u64]) == "Copy" && second_label(s, s.results[0u64]) == "Copy All"
     update(mut s, .SetQuery("20g"))
@@ -43,7 +43,7 @@ test "a command shows its lines, which are found, copied and run again" {
     assert s.action == Action.Copy("Size  Used\n10G   4G\n20G   9G")
     update(mut s, .OpenActions)
     let labels: Vec<str> = [m.label.clone() for m in s.menu.items]
-    assert labels == ["Copy", "Copy All", "Run Again"]
+    assert labels == ["Copy", "Copy All", "Run Again", "Run in Terminal"]
     update(mut s, .Pick(2u64))
     assert s.action is .RunShell(_)
     // One step back at a time.
@@ -61,7 +61,7 @@ test "a command that prints nothing, too much or fails says so" {
     ] {
         started(mut s, 7u64, "Disk", .Showing)
         show_printed(mut s, sh, 7u64)
-        let _ = take_printed(mut s, 7u64, code, text, true)
+        take_text(mut s, text, text.len(), .Some(code))
         assert s.status == says && s.status_bad == (says.len() > 0u64) && s.runs.len() == 0u64
         assert if title.len() > 0u64 { empty_subtitle(s) == title && s.results.len() == 0u64 } else { s.results.len() == 1u64 }
     }
@@ -69,8 +69,9 @@ test "a command that prints nothing, too much or fails says so" {
     show_printed(mut s, sh, 8u64)
     let long = ""
     for i in 0..1005u64 { long.push("line $i\n") }
-    let _ = take_printed(mut s, 8u64, 0u64, long, true)
-    assert s.results.len() == 1000u64 && s.showing.more == 5u64 && s.status == "Only the first 1000 lines are here"
+    take_text(mut s, long, long.len(), .Some(0u64))
+    // The end of it is what tells how it went.
+    assert s.results.len() == 1000u64 && s.showing.cut && s.status == "Only the last 1000 lines are here" && s.results[999u64].title == "line 1004"
 }
 
 test "what ends after the user went on is told, and never takes over" {
@@ -80,10 +81,10 @@ test "what ends after the user went on is told, and never takes over" {
     show_printed(mut s, sh, 7u64)
     reset_after_hide(mut s)
     assert !is_showing(s)
-    assert take_printed(mut s, 7u64, 0u64, "text", false) == "" && !is_showing(s) && s.told == "“Disk” is done"
+    assert ended_alone(mut s, false, 7u64, 0u64) && !is_showing(s) && s.told == "“Disk” is done"
     // A run that nobody knows changes nothing.
     s.told = ""
-    assert take_printed(mut s, 99u64, 0u64, "text", false) == "" && s.told == ""
+    assert !ended_alone(mut s, false, 99u64, 0u64) && take_copied(mut s, false, 99u64, 0u64, "text") == "" && s.told == ""
 }
 
 test "what a command prints can go to the clipboard, unless it failed" {
@@ -91,14 +92,12 @@ test "what a command prints can go to the clipboard, unless it failed" {
     let .RunShell(sh) = pressed(mut s, "stamp") else { return assert false }
     assert sh.printed is .Copied
     started(mut s, 1u64, "Stamp", .Copying)
-    assert take_printed(mut s, 1u64, 0u64, "a\nb\n\n", false) == "a\nb" && s.told == "What “Stamp” printed is copied"
+    assert take_copied(mut s, false, 1u64, 0u64, "a\nb\n\n") == "a\nb" && s.told == "What “Stamp” printed is copied"
     started(mut s, 2u64, "Stamp", .Copying)
-    assert take_printed(mut s, 2u64, 0u64, "\n", false) == "" && s.told == "“Stamp” is done and printed nothing"
+    assert take_copied(mut s, false, 2u64, 0u64, "\n") == "" && s.told == "“Stamp” is done and printed nothing"
     s.told = ""
     started(mut s, 3u64, "Stamp", .Copying)
-    assert take_printed(mut s, 3u64, 1u64, "half", false) == "" && s.told == ""
-    show_notices(mut s)
-    assert s.status_bad && s.status == "“Stamp” failed with exit code 1"
+    assert take_copied(mut s, false, 3u64, 1u64, "half") == "" && s.told == "" && s.notices == [PaletteNotice.Problem("“Stamp” failed with exit code 1")]
 }
 
 test "a command that wants to be confirmed asks first, after its questions" {
@@ -132,8 +131,36 @@ test "lines are shown as a terminal would leave them" {
         ("\u{1B}]0;title\u{7}x", "x"), ("\u{1B}]8;;https://x\u{1B}\\link\u{1B}]8;;\u{1B}\\", "link"), ("bell\u{7}", "bell"), ("\u{1B}", ""), ("\u{1B}[", ""), ("é\u{1B}é🙂  ", "éé🙂"), ("\u{1B}(Bx", "x"), ("\u{1B}(", "")
     ] {
         let (lines, more) = printed_lines(raw)
-        assert more == 0u64 && std.text.join(lines, "|") == want
+        assert !more && std.text.join(lines, "|") == want
     }
     let wide = "x".repeat(5000u64)
     assert text_counts(printed_lines(wide).0[0u64]).0 == 2001u64
+}
+
+test "the text in a picture can be copied" {
+    for path in ["/a/b.png", "/a/Photo.JPEG", "/a.b/c.heic"] { assert is_picture(path) }
+    for path in ["/a/png", "/a/b.pdf", "/a/b.png/notes.txt", ".png2"] { assert !is_picture(path) }
+    let s = State { now: 1700000000 }
+    // A long reading is not forgotten over what is started meanwhile.
+    started(mut s, 4, "", .Reading)
+    for run in 5..40u64 { started(mut s, run, "Something", .Opening) }
+    assert is_copying(s, 4) && take_copied(mut s, false, 4, 0, "First line\nSecond line\n\x0c") == "First line\nSecond line" && s.told == "Copied the text in the image"
+    started(mut s, 41, "", .Reading)
+    assert take_copied(mut s, false, 41, 0, " \n\x0c") == "" && s.told == "There is no text in that image" && !is_copying(s, 41)
+    started(mut s, 42, "", .Reading)
+    assert take_copied(mut s, true, 42, 1, "") == "" && s.status == NOT_READ && s.status_bad
+}
+
+test "Copy Text is there for pictures only" {
+    let s = State { mode: .Clipboard }
+    remember_copy(mut s, "words")
+    update(mut s, .PictureCaptured { image: Picture { id: 9, w: 10, h: 10, bytes: 99 }, from: "Preview" })
+    update(mut s, .Jump(-1))
+    open_actions(mut s, .None)
+    let at = s.menu.items.find_index(|m| m.label == "Copy Text in Image")
+    assert at is .Some(i) && s.menu.items[i].act == MenuAct.Run(.CopyWords { id: 9, path: "" })
+    update(mut s, .CloseMenu)
+    update(mut s, .Jump(1))
+    open_actions(mut s, .None)
+    assert !s.menu.items.any(|m| m.label == "Copy Text in Image") && s.menu.items.len() > 1u64
 }

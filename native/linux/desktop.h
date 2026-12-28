@@ -33,3 +33,5 @@ uint64_t bloodcast_launch(const char *desktop_file, const char *what, const char
 bool bloodcast_in_path(const char *name);
 // Starts a program in the user's home folder, without input or output.
 uint64_t bloodcast_spawn(char *const *argv, const char *folder, const char *unit, bool is_app);
+// The same for a command that reads from `in`. What it prints is kept for `bloodcast_run_read`.
+uint64_t bloodcast_spawn_kept(char *const *argv, int in);

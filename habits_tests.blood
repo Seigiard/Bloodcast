@@ -55,3 +55,13 @@ test "no habit lifts the start of a longer name over an exact name" {
 test "of two things used a lot, the one used more has more points" {
     assert habit_points(20.0) > habit_points(8.0) + 5 && habit_points(1.0) > 14 && habit_points(0.0) == 0
 }
+
+test "what did not work is no habit" {
+    let s = State { now: 1000 }
+    note_use(mut s.habits, "sys:Keep Awake", 1000)
+    run_item(mut s, "sys:Keep Awake", .Carry(.KeepAwake(0)))
+    run_item(mut s, "sys:Pick Color", .Carry(.PickColor))
+    not_used(mut s)
+    not_used(mut s)
+    assert heat_of(s.habits, "sys:Pick Color", 1000) == 0.0 && heat_of(s.habits, "sys:Keep Awake", 1000) > 1.9
+}

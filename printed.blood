@@ -7,18 +7,50 @@ pub enum Printed {
     Dropped
     Shown
     Copied
+    /// Its last line is told once it ends.
+    Told
+    Inline
 }
 
-/// The command whose lines are on screen, from its start on.
+fn shell_started(mut s: State, cmd: Shell, run: u64) {
+    if run > 0u64 {
+        let doing: Doing = match cmd.printed {
+            .Shown => Doing.Showing
+            .Copied => .Copying
+            .Told => .Telling
+            .Inline => .Inline
+            .Dropped => if runs_shortcut(cmd) { .Shortcut } else if cmd.users { .Users } else { .BuiltIn }
+        }
+        started(mut s, run, cmd.name, doing)
+    }
+    if !(cmd.printed is .Inline) { return }
+    if run > 0u64 && is_asking(s) {
+        update(mut s, .SetMode(.All))
+        update(mut s, .SetQuery(cmd.name.clone()))
+    }
+    if s.scripts.find_index(|c| c.file == cmd.script_file) is .Some(at) {
+        set_inline(mut s, at, run, "")
+    }
+}
+
+/// A command that was started to see what it prints.
 pub struct Showing {
     pub shell: Shell = Shell { name: "", command: "", users: true }
     /// The number of its run, or 0 while nothing is shown.
     pub run: u64 = 0
     pub over: bool = false
     pub code: u64 = 0
+    /// How often it was asked to stop.
+    pub stops: u64 = 0
+    /// When it was started, on the clock that never goes back, or 0 when that is long ago.
+    pub since: u64 = 0
+    /// How many bytes it had printed at the last look, and the lines of them.
+    pub size: u64 = 0
     pub lines: Vec<str> = []
-    /// Lines that are left out because there are too many.
-    pub more: u64 = 0
+    /// Lines before these are left out because there are too many.
+    pub cut: bool = false
+    /// When it ended, in seconds since 1970, if nobody was looking.
+    pub ended_at: i64 = 0
 }
 
 pub fn is_showing(s: State) -> bool { s.showing.run > 0u64 }
@@ -26,7 +58,7 @@ pub fn is_showing(s: State) -> bool { s.showing.run > 0u64 }
 /// Whether something has taken the place of the search: a question, or what a command printed.
 pub fn is_busy(s: State) -> bool { is_asking(s) || is_showing(s) }
 
-/// The most bytes of it that are kept.
+/// The most bytes of it that are looked at, those at its end.
 pub const MOST_PRINTED: u64 = 262144
 priv const MOST_LINES: u64 = 1000
 /// Longer lines are cut: no window shows more, and nobody reads it.
@@ -105,67 +137,243 @@ priv fn after_escape(line: str, at: u64) -> u64 {
     i
 }
 
-/// The lines of `text` that have something on them, and how many are left out.
-pub fn printed_lines(text: str) -> (Vec<str>, u64) {
+/// The last lines of `text` that have something on them, and whether there are more before them.
+pub fn printed_lines(text: str) -> (Vec<str>, bool) {
     let out: Vec<str> = []
-    let more: u64 = 0
-    for raw in text.split("\n") {
-        let line = as_shown(raw)
-        if line.trim().len() == 0u64 { continue }
-        if out.len() == MOST_LINES { more += 1u64 } else { out.push(line) }
+    let end = text.len()
+    let cut = false
+    loop {
+        let start = end
+        while start > 0u64 && text.byte(start - 1u64) != 10u8 { start -= 1u64 }
+        let line = as_shown(text[start..end])
+        if line.trim().len() > 0u64 {
+            if out.len() == MOST_LINES {
+                cut = true
+                break
+            }
+            out.push(line)
+        }
+        if start == 0u64 { break }
+        end = start - 1u64
     }
-    (out, more)
+    out.reverse()
+    (out, cut)
 }
 
-/// Show the lines of `shell` as soon as it ends. It has started as `run`.
-pub fn show_printed(mut s: State, shell: Shell, run: u64) {
+/// Show the lines of `shell` as they come. It has started as `run`.
+pub fn show_printed(mut s: State, shell: Shell, run: u64) { bring(mut s, Showing { shell: shell.clone(), run }) }
+
+/// Put `what` in place of the search.
+priv fn bring(mut s: State, what: Showing) {
     update(mut s, .SetMode(.All))
     s.query = ""
     s.views += 1
-    s.showing = Showing { shell: shell.clone(), run }
+    s.sel = 0
+    s.showing = Showing { shell: what.shell.clone(), run: what.run, over: what.over, code: what.code, stops: what.stops }
     rebuild(mut s)
 }
 
+/// Leave what a command prints. While it runs it stays at hand.
+pub fn leave_printed(mut s: State) {
+    if is_showing(s) && !s.showing.over { s.jobs.push(Showing { shell: s.showing.shell.clone(), run: s.showing.run, stops: s.showing.stops }) }
+    s.showing = Showing {}
+}
+
+/// Go back to what the command that was left as `run` prints. Returns false when nobody knows it any more.
+pub fn show_again(mut s: State, run: u64) -> bool {
+    let .Some(at) = s.jobs.find_index(|j| j.run == run) else { return false }
+    let job = s.jobs[at].clone()
+    s.jobs.retain(|j| j.run != run)
+    bring(mut s, job)
+    true
+}
+
+/// Take what the command on screen has printed so far: `text` is the end of its `size` bytes. It has ended when it has
+/// an exit code.
+pub fn take_text(mut s: State, text: str, size: u64, code: Option<u64>) {
+    let from: u64 = if size > MOST_PRINTED { (text.find("\n") ?? 0u64) + 1u64 } else { 0u64 }
+    let (lines, cut) = printed_lines(text[from..])
+    // Whoever is at the end stays there, as in a terminal. What was all there at the first look is read from its start.
+    let first = s.results.len() == 0u64
+    let follows = s.sel + 1u64 >= s.results.len() && !s.menu.open
+    let seen = first || selection_in_view(s)
+    let held = if s.results.get_view(s.sel) is .Some(r) { r.title.clone() } else { "" }
+    s.showing.size = size
+    s.showing.lines = lines
+    s.showing.cut = cut || from > 0u64
+    if code is .Some(c) {
+        s.showing.over = true
+        s.showing.code = c
+        let run = s.showing.run
+        s.runs.retain(|r| r.run != run)
+    }
+    s.dirty = true
+    rebuild(mut s)
+    if s.results.len() > 0u64 {
+        if follows { if !(first && s.showing.over) { s.sel = s.results.len() - 1u64 } } else {
+            // Lines at the start can have dropped out.
+            for i in 0..s.sel + 1u64 {
+                let at = s.sel - i
+                if at < s.results.len() && s.results[at].title == held {
+                    s.sel = at
+                    break
+                }
+            }
+        }
+        if seen { reveal_selection(mut s) }
+    }
+    if !s.showing.over { return }
+    let failed = s.showing.code != 0u64
+    if s.showing.stops > 0u64 { say(mut s, "Stopped") } else if failed { complain(mut s, "“${s.showing.shell.name}” failed with exit code ${s.showing.code}") } else if s.showing.cut { say(mut s, "Only the last ${s.showing.lines.len()} lines are here") }
+}
+
+/// Whether what `run` prints goes to the clipboard.
+pub fn is_copying(s: State, run: u64) -> bool { s.runs.any(|r| r.run == run && r.doing is .Copying | .Reading | .Telling | .Inline) }
+
+/// What is said when the text in a picture could not be read.
+pub const NOT_READ: str = "Could not read that image"
+
+/// Whether the file at `path` is a picture, by its name.
+pub fn is_picture(path: str) -> bool {
+    for end in ["png", "jpg", "jpeg", "heic", "heif", "webp", "tif", "tiff", "gif", "bmp", "avif"] { if ends_with_ci(path, ".$end") { return true } }
+    false
+}
+
+/// The last line of `text` that has something on it, no longer than a message can be.
+priv fn end_of_it(text: str) -> str {
+    let lines = text.split("\n")
+    let i = lines.len()
+    while i > 0u64 {
+        i -= 1u64
+        let line = as_shown(lines[i]).trim()
+        if line.len() > 0u64 { return head_of(line, 120u64) }
+    }
+    ""
+}
+
 /// Take what `run` printed, now that it has ended with `code`. Returns what to put on the clipboard, or `""`.
-pub fn take_printed(mut s: State, run: u64, code: u64, text: str, visible: bool) -> str {
+pub fn take_copied(mut s: State, visible: bool, run: u64, code: u64, text: str) -> str {
     let .Some(at) = s.runs.find_index(|r| r.run == run) else { return "" }
     let name = s.runs[at].name.clone()
-    let copied = s.runs[at].doing is .Copying
-    s.dirty = true
-    if copied {
-        let whole = text.trim_end()
-        if code != 0u64 || whole.trim().len() == 0u64 {
-            if code != 0u64 { update(mut s, .CommandFailed { run, code, visible }) } else { s.told = "“$name” is done and printed nothing" }
+    let reads = s.runs[at].doing is .Reading
+    if s.runs[at].doing is .Inline {
+        let .Some(i) = s.scripts.find_index(|c| c.inline_run == run) else {
+            s.runs.retain(|r| r.run != run)
             return ""
         }
-        s.runs.retain(|r| r.run != run)
-        s.told = "What “$name” printed is copied"
-        return whole
+        set_inline(mut s, i, 0u64, if code == 0u64 { end_of_it(text) } else { "" })
+        if code == 0u64 {
+            s.runs.retain(|r| r.run != run)
+            return ""
+        }
     }
-    if s.showing.run != run {
-        // The user has gone on to something else.
-        if code != 0u64 { update(mut s, .CommandFailed { run, code, visible }) } else { s.told = "“$name” is done" }
+    let tells = s.runs[at].doing is .Telling
+    let whole = text.trim_end()
+    s.dirty = true
+    let last = if tells { end_of_it(whole) } else { "" }
+    if code != 0u64 && last.len() > 0u64 {
+        s.runs.retain(|r| r.run != run)
+        let why = "“$name” failed: $last"
+        complain(mut s, why)
+        s.notice = why
+        return ""
+    }
+    if code != 0u64 {
+        update(mut s, .CommandFailed { run, code, visible })
         return ""
     }
     s.runs.retain(|r| r.run != run)
-    let (lines, more) = printed_lines(text)
-    s.showing.lines = lines
-    s.showing.more = more
-    s.showing.over = true
-    s.showing.code = code
-    rebuild(mut s)
-    if code != 0u64 { complain(mut s, "“$name” failed with exit code $code") } else if more > 0u64 { say(mut s, "Only the first ${MOST_LINES} lines are here") }
-    ""
+    if tells {
+        s.told = if last.len() > 0u64 { last } else { "“$name” is done" }
+        return ""
+    }
+    if reads {
+        // Tesseract ends each page with a sign for a new one.
+        whole = whole.replace("\x0c", "").trim_end()
+        s.told = if whole.trim().len() == 0u64 { "There is no text in that image" } else { "Copied the text in the image" }
+        return if whole.trim().len() == 0u64 { "" } else { whole }
+    }
+    s.told = if whole.trim().len() == 0u64 { "“$name” is done and printed nothing" } else { "What “$name” printed is copied" }
+    if whole.trim().len() == 0u64 { "" } else { whole }
 }
+
+/// `run` ended with `code` while the user was somewhere else. What it printed waits for them. Returns false when nobody
+/// knows it any more.
+pub fn ended_alone(mut s: State, visible: bool, run: u64, code: u64) -> bool {
+    let .Some(at) = s.jobs.find_index(|j| j.run == run) else { return false }
+    let name = s.jobs[at].shell.name.clone()
+    let stopped = s.jobs[at].stops > 0u64
+    s.jobs[at].over = true
+    s.jobs[at].code = code
+    s.jobs[at].ended_at = s.now
+    if stopped { s.runs.retain(|r| r.run != run) } else if code != 0u64 { update(mut s, .CommandFailed { run, code, visible }) } else {
+        s.runs.retain(|r| r.run != run)
+        s.told = "“$name” is done"
+    }
+    s.dirty = true
+    rebuild_around(mut s)
+    true
+}
+
+/// How long what a command printed waits for somebody to look at it, in seconds.
+priv const JOB_WAITS: i64 = 600
+
+/// Forget what nobody came to see. Returns the runs it was of.
+pub fn forget_jobs(mut s: State, now: i64) -> Vec<u64> {
+    let gone: Vec<u64> = [j.run for j in s.jobs if j.over && now - j.ended_at >= JOB_WAITS]
+    if gone.len() > 0u64 {
+        s.jobs.retain(|j| !gone.contains(j.run))
+        s.dirty = true
+        rebuild_around(mut s)
+    }
+    gone
+}
+
+/// Ask the command on screen to stop, and the second time without asking.
+pub fn stop_shown(mut s: State) { if is_showing(s) && !s.showing.over { s.action = stop_of(s.showing) } }
+
+/// What stops `job`.
+pub fn stop_of(job: Showing) -> Action { .StopRun { run: job.run, force: job.stops > 0u64 } }
+
+pub fn stop_label(job: Showing) -> str { if job.stops > 0u64 { "Force Stop" } else { "Stop" } }
+
+/// `run` was asked to stop.
+pub fn note_stop(mut s: State, run: u64) {
+    if s.showing.run == run { s.showing.stops += 1u64 }
+    if s.jobs.find_index(|j| j.run == run) is .Some(at) { s.jobs[at].stops += 1u64 }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+/// How a command is doing, in words.
+pub fn how_it_goes(job: Showing) -> str {
+    if !job.over { return if job.stops > 0u64 { "Stopping" } else { "Running" } }
+    if job.stops > 0u64 { "Stopped" } else if job.code != 0u64 { "Failed with exit code ${job.code}" } else { "Done" }
+}
+
+/// The commands that were left while they ran, for the list of an empty search or as far as `typed` finds them.
+pub fn add_jobs(mut out: Vec<ResultItem>, s: State, typed: str) {
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        let fit = if typed.len() == 0u64 { JOB_SCORE + i.to_i64() } else { best_score(typed, j.shell.name, "Command") }
+        if fit <= 0 { continue }
+        out.push(ResultItem { kind: .Command, title: j.shell.name.clone(), note: how_it_goes(j), payload: "terminal", action: .ShowRun(j.run), score: fit, section: if typed.len() == 0u64 { "Shell" } else { "Results" } })
+    }
+}
+
+/// Above the timers.
+priv const JOB_SCORE: i64 = 2000000000000
 
 /// A row for each line that has `typed` in it.
 pub fn printed_rows(s: State, typed: str) -> Vec<ResultItem> {
     let q = plain(typed)
     let out: Vec<ResultItem> = []
+    let how = how_it_goes(s.showing)
+    let section = if how == "Done" { s.showing.shell.name.clone() } else { "${s.showing.shell.name}  ·  $how" }
     for i in 0..s.showing.lines.len() {
         let line = s.showing.lines[i]
         if q.len() > 0u64 && find_ci(q, plain(line), 0u64) is .None { continue }
-        out.push(ResultItem { kind: .Printed, title: line.clone(), payload: "", section: s.showing.shell.name.clone(), order: i, source: i })
+        out.push(ResultItem { kind: .Printed, title: line.clone(), payload: "", section: section.clone(), order: i, source: i })
     }
     out
 }
@@ -175,6 +383,7 @@ pub fn all_printed(s: State) -> str { std.text.join(s.showing.lines, "\n") }
 
 /// What stands where the lines would be.
 pub fn printed_help(s: State) -> str {
-    if !s.showing.over { return "Running…" }
+    if !s.showing.over { return "${how_it_goes(s.showing)}…" }
+    if s.showing.stops > 0u64 { return "Stopped. It printed nothing" }
     if s.showing.code != 0u64 { "It failed with exit code ${s.showing.code} and printed nothing" } else { "Done. It printed nothing" }
 }

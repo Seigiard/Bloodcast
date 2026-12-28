@@ -338,6 +338,7 @@ uint64_t HOST(set_visible)(uint64_t handle, uint64_t visible) {
         w->visible = true;
         w->look.more_contrast = bloodcast_more_contrast();
         if (w->gpu) bloodcast_gpu_look(w->gpu, &w->look);
+        if (bloodcast_desktop() == DESKTOP_GNOME) bloodcast_gnome_make_way();
         w->with->show(w);
         if (w->missed && w->with->ready(w)) bloodcast_draw_again(w);
         // Ticks that were due while it was away.

@@ -1,0 +1,124 @@
+namespace bloodcast
+
+priv fn filer(query: str) -> State {
+    let s = State { home: "/home/me", now: 1000000 }
+    s.folders = [AppEntry { name: "Documents", path: "/home/me/Documents" }, AppEntry { name: "Downloads", path: "/home/me/Downloads" }, AppEntry { name: "Home Folder", path: "/home/me", words: "me, User" }]
+    update(mut s, .SetQuery(query.clone()))
+    s
+}
+
+/// Do what `act` says and return the state while it asks.
+priv fn asked(act: Action) -> State {
+    let s = filer("")
+    run_item(mut s, "", act)
+    s
+}
+
+priv fn shown_titles(s: State) -> str { std.text.join([r.title.clone() for r in s.results], "|") }
+
+test "parts of a path" {
+    assert parent_of("/home/me/a.txt") == "/home/me" && parent_of("/a.txt") == "/" && path_in("/", "a") == "/a" && path_in("/b", "a") == "/b/a"
+    for (name, end) in [("a.txt", ".txt"), ("photo.tar.gz", ".gz"), (".zshrc", ""), ("Dr. Who", ""), ("v1.0 final", ""), ("a.", ""), ("plain", ""), ("x.averylongending1", ""), ("é.md", ".md")] { assert ending_of(name) == end }
+    assert copy_name("a.txt") == "a copy.txt" && copy_name("Folder") == "Folder copy" && copy_name(".zshrc") == ".zshrc copy"
+}
+
+test "a file gets another name" {
+    let s = asked(ask_rename("/home/me/Documents/plan.md"))
+    assert s.query == "plan.md" && asking_hint(s) == "Rename “plan.md”…" && s.results.len() == 0u64 && empty_subtitle(s).starts_with("Change the name")
+    update(mut s, .SetQuery("Plan 2.md"))
+    assert shown_titles(s) == "Plan 2.md" && s.results[0].note == "" && primary_label(s, s.results[0]) == "Rename"
+    assert action_of(s, s.results[0]) == Action.File { deal: .Rename, from: "/home/me/Documents/plan.md", to: "/home/me/Documents/Plan 2.md" }
+    // Whoever drops the ending is told.
+    update(mut s, .SetQuery("plan"))
+    assert s.results[0].note == "Without .md"
+    update(mut s, .SetQuery("PLAN.MD"))
+    assert s.results[0].note == ""
+    for (bad, why) in [("a/b", "A name can’t have a / in it"), ("..", "That name stands for a folder"), ("x".repeat(300u64), "That name is too long")] {
+        update(mut s, .SetQuery(bad.clone()))
+        assert s.results.len() == 0u64 && asking_problem(s) == why && empty_subtitle(s) == why
+    }
+    s.os = .Mac
+    assert name_problem(s, "a:b") == "A name can’t have a : in it"
+    s.os = .Linux
+    assert name_problem(s, "a:b") == "" && name_problem(s, " ") == ""
+}
+
+test "a folder is chosen from a few, by its name or by its path" {
+    let s = asked(ask_folder("/home/me/Downloads/plan.md", false))
+    assert asking_hint(s) == "Move “plan.md” to…" && shown_titles(s) == "Documents|Home Folder" && primary_label(s, s.results[0]) == "Move" && s.results[0].note == ""
+    assert action_of(s, s.results[0]) == Action.File { deal: .Move, from: "/home/me/Downloads/plan.md", to: "/home/me/Documents/plan.md" }
+    update(mut s, .SetQuery("docu"))
+    assert shown_titles(s) == "Documents"
+    s.look.found = [Found { path: "/mnt/usb/Documents", kind: "d" }, Found { path: "/mnt/usb/documents.txt", kind: "f" }]
+    rebuild(mut s)
+    assert shown_titles(s) == "Documents|Documents" && s.results[1].note == "/mnt/usb"
+    // Tab leads nowhere without a folder, and not out of here.
+    update(mut s, .SetQuery("zzzz"))
+    assert s.results.len() == 0u64 && empty_subtitle(s).starts_with("Type the name of a folder")
+    update(mut s, .CycleMode(false))
+    assert is_asking(s) && s.query == "zzzz"
+    update(mut s, .SetQuery("docu"))
+    // Into another one with Tab.
+    s.look.folder = Folder { path: "/home/me/Documents" }
+    update(mut s, .CycleMode(false))
+    assert s.query == "~/Documents/" && s.results.len() == 0u64
+    take_folder(mut s, "+\ndWork\ndTaxes 2026\ndNetwork\nd.cache\nfa.txt\n")
+    rebuild(mut s)
+    assert shown_titles(s) == "Documents|Network|Taxes 2026|Work" && s.results[0].section == "This folder" && s.results[1].section == "~/Documents"
+    update(mut s, .SetQuery("~/Documents/wo"))
+    assert shown_titles(s) == "Work|Network"
+    assert action_of(s, s.results[0]) == Action.File { deal: .Move, from: "/home/me/Downloads/plan.md", to: "/home/me/Documents/Work/plan.md" }
+    update(mut s, .CycleMode(false))
+    assert s.query == "~/Documents/Work/"
+    s.look.folder = Folder { path: "/home/me/Documents/Work" }
+    update(mut s, .CycleMode(true))
+    assert s.query == "~/Documents/" && is_asking(s)
+    // One that may not be looked into can't be chosen by its path.
+    s.look.folder = Folder { path: "/home/me/Documents" }
+    take_folder(mut s, "-")
+    rebuild(mut s)
+    assert s.results.len() == 0u64
+}
+
+test "a folder does not go into itself, and a copy may stay beside the original" {
+    let s = asked(ask_folder("/home/me/Documents", false))
+    assert shown_titles(s) == "Downloads"
+    let c = asked(ask_folder("/home/me/Downloads/plan.md", true))
+    assert shown_titles(c) == "Documents|Downloads|Home Folder" && c.results[1].note == "It is there now" && primary_label(c, c.results[1]) == "Copy"
+    assert action_of(c, c.results[1]) == Action.File { deal: .Copy, from: "/home/me/Downloads/plan.md", to: "/home/me/Downloads/plan copy.md" }
+}
+
+test "the menu of a file offers it, but not for the folders that everybody has" {
+    let s = filer("")
+    s.look.here = "/home/me/a.txt"
+    update(mut s, .SetQuery("~/a.txt"))
+    update(mut s, .OpenActions)
+    for label in ["Rename…", "Move to…", "Copy to…"] { assert s.menu.items.any(|m| m.label == label) }
+    let d = filer("documents")
+    update(mut d, .OpenActions)
+    assert d.menu.items.any(|m| m.label == "Copy Path") && !d.menu.items.any(|m| m.label == "Rename…")
+    s.look.here = "/home"
+    update(mut s, .CloseMenu)
+    update(mut s, .SetQuery("/home"))
+    update(mut s, .OpenActions)
+    assert s.menu.open && !s.menu.items.any(|m| m.label == "Move to…")
+}
+
+test "how it ended is told" {
+    let s = filer("~/Documents/b.md")
+    s.filed.push(Filed { run: 5u64, deal: .Rename, from: "/home/me/Documents/a.md", to: "/home/me/Documents/b.md" })
+    filing_ended(mut s, 9u64, 0u64, "")
+    assert s.filed.len() == 1u64
+    filing_ended(mut s, 5u64, 0u64, "")
+    assert s.told == "Renamed to “b.md”" && s.filed.len() == 0u64 && s.query == "~/Documents/b.md"
+    s.told = ""
+    s.filed.push(Filed { run: 6u64, deal: .Move, from: "/home/me/a.md", to: "/home/me/Documents/b.md" })
+    filing_ended(mut s, 6u64, 17u64, "")
+    assert s.told == "" && s.notice == "There is a “b.md” already" && s.status_bad && s.query == "~/a.md"
+    s.filed.push(Filed { run: 7u64, deal: .Copy, from: "/home/me/a.md", to: "/mnt/usb/a.md" })
+    filing_ended(mut s, 7u64, 1u64, "No space left on device\n")
+    assert s.notice == "Could not copy “a.md”: No space left on device" && s.query == "~/a.md"
+    s.filed.push(Filed { run: 8u64, deal: .Copy, from: "/home/me/a.md", to: "/mnt/usb/a.md" })
+    filing_ended(mut s, 8u64, 0u64, "")
+    assert s.told == "Copied to usb"
+}

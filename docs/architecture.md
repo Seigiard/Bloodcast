@@ -22,11 +22,20 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `placeholders.blood` | What `{date}` and the like stand for, and filling them in |
 | `asking.blood` | The questions that a snippet, link or command asks before it is used |
 | `bookmarks.blood` | Reading the bookmark files of web browsers, Firefox's packed ones too |
+| `projects.blood` | What the code editors on this computer had open last, from their own files |
+| `examples.blood` | What You Can Type: the examples, and which ones this computer can do |
+| `filing.blood` | Renaming, moving and copying files |
+| `notes.blood` | Quick Notes: what asks for one, its file, and the boxes in it |
+| `meaning.blood` | What a word means, from the entries of macOS or WordNet |
+| `ssh.blood` | The servers named in `~/.ssh/config` |
+| `order.blood` | The order of favorites and pinned copies, and what is hidden from the search |
 | `processes.blood` | What runs, grouped by app, with what each takes, and stopping it |
 | `recast.blood` | Paste As: other letters, lines, JSON, encodings and colours |
 | `made.blood` | What is made up on request: passwords, identifiers, random numbers, dice and coins |
-| `printed.blood` | What a command prints, line by line |
+| `shell.blood`, `printed.blood` | Commands typed after a `>`; what a command prints, line by line, while it runs |
+| `apple.blood` | Shortcuts of the Shortcuts app on a Mac: listing and running them |
 | `look.blood` | Files and screenshots: what is asked for, what came back, the grid |
+| `walk.blood` | Going through folders by typing a path |
 | `emoji.blood`, `emoji_data.blood` | Emoji and symbols: the grid, the search, skin tones, and the list that `scripts/fetch-emoji.py` writes |
 | `menusearch.blood`, `native/mac/menusearch.m` | The menus of the app in front: reading them, finding an item, choosing it |
 | `updates.blood` | Asking GitHub for the latest version, and telling of a newer one |
@@ -41,6 +50,9 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `native/plugin_preferences.inc` | Reading and atomically saving settings for approved plugins |
 | `native/windows.inc` | Validates and applies window requests from external plugins. Built-in layouts use `windows.blood`. |
 | `bindings.blood` | Aliases, and global shortcuts for what the search finds |
+| `past.blood` | The searches before, which Up brings back |
+| `links.blood` | `bloodcast://` links, and the same words after `bloodcast` in a terminal on Linux |
+| `scripts.blood` | The user's scripts: the comments at their top, asking, running them |
 | `raycast.blood` | Importing Raycast's snippets and quicklinks: reading, what becomes of each, the preview |
 | `undo.blood` | Writing an import, and undoing it |
 | `rest.blood` | Starting anew without a window once hidden for a minute, to give memory back |
@@ -60,7 +72,7 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `native/mac/emoji.m` | Drawing emoji, and which ones this macOS has |
 | `native/mac/settings_mac.m` | The settings window, in AppKit |
 | `art.blood` | Which icons a frame needs, and keeping them ready |
-| `timers.blood` | Timers: reading a question, their rows, ringing, handing them over |
+| `timers.blood`, `watch.blood` | Timers: reading a question, their rows, ringing, handing them over; the stopwatch |
 | `selfcheck.blood` | The live self-check |
 
 `native.blood` lists everything Bloodcast asks of the system. `native/mac` answers it on a Mac, and
@@ -135,8 +147,8 @@ by their numbers.
 ## Releasing
 
 Raise `version` in `package.blood`, add that version to `CHANGELOG.md`, and start
-`.github/workflows/release.yml` on `main`. It tests, builds and runs the app, records which commit the zip
-came from, and drafts a release. Nothing is public until you publish the draft. The
+`.github/workflows/release.yml` on `main`. It tests, builds and runs the app on macOS and Linux, records which
+commit each download came from, and drafts a release. Nothing is public until you publish the draft. The
 [Homebrew tap](https://github.com/ChloeVPin/homebrew-tap) follows within about an hour.
 
 Now and then, run `scripts/make-zones.py` on a system with current time zone data: countries change their rules.

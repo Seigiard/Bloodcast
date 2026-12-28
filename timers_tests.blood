@@ -72,6 +72,115 @@ test "a timer never starts with a length that was not meant" {
     assert asks_for("remind me to call 5 min", 300, "call") && asks_for("remind me to buy 2 kg in 30 minutes", 1800, "buy 2 kg") && asks_for("remind me in an hour and a half to call", 5400, "call")
 }
 
+/// Monday, December 28, 2026, 2:39 PM in New York.
+priv fn at_afternoon() -> Moment { Moment { now: 1798486778, offset: -18000, zone: "America/New_York" } }
+
+priv fn alarm_for(query: str) -> str {
+    let m = at_afternoon()
+    std.text.join(["${if t.ends - m.now > 86400 { "${day_text(day_at(t.ends, m), m)} " } else { "" }}${clock_text(floor_mod(t.ends + here(m).zone.ahead(t.ends), 86400), true)}${if t.name.len() > 0u64 { " ${t.name}" } else { "" }}" for t in asked_alarms(query, m)], ", ")
+}
+
+test "an alarm rings at a time of the day" {
+    for q in ["alarm 5pm", "alarm at 5pm", "alarm 5:00 pm", "set an alarm for 5pm", "timer until 5pm", "timer 5pm", "timer at 17:00", "alarm 17:00", "5pm alarm", "remind me at 5pm", "countdown to 5pm", "alarm today at 5 pm"] { assert alarm_for(q) == "5:00 PM" }
+    for q in ["remind me at 5pm to call Ada", "remind me to call Ada at 5pm", "remind me 5pm call Ada", "reminder at 5pm: call Ada", "remind me to call Ada at 5pm today", "5pm reminder to call Ada", "alarm call Ada 5pm", "remind me today at 5pm to call Ada"] { assert alarm_for(q) == "5:00 PM call Ada" }
+    // The hour alone comes twice a day, the next one first.
+    assert alarm_for("alarm 7") == "7:00 PM, 7:00 AM" && alarm_for("remind me at 5 to call") == "5:00 PM call, 5:00 AM call" && alarm_for("alarm 1") == "1:00 AM, 1:00 PM" && alarm_for("alarm 7:30") == "7:30 PM, 7:30 AM"
+    assert alarm_for("alarm tomorrow at 9am") == "9:00 AM" && alarm_for("remind me tomorrow morning at 8 to run") == "8:00 AM run" && alarm_for("alarm 07:30") == "7:30 AM" && alarm_for("remind me tonight at 8") == "8:00 PM" && alarm_for("alarm at 6 in the morning") == "6:00 AM"
+    assert alarm_for("alarm noon") == "12:00 PM" && alarm_for("alarm midnight") == "12:00 AM"
+    // Over already, or not a time.
+    assert alarm_for("alarm") == "7:00 AM, 8:00 AM, 9:00 AM" && alarm_for("set an alarm") == alarm_for("alarm")
+    for q in ["reminder", "alarm clock", "alarm today at 9am", "alarm friday", "alarm 25:00", "alarm 5 minutes", "alarm 5 to 6", "remind me to buy 5", "remind me at 5 minutes", "remind me to read 1984", "alarm 7 11", "timer 5:3", "remind me to leave before 5pm", "5pm"] { assert alarm_for(q) == "" }
+    assert asks_for("remind me in 5 min to call at 5pm", 300, "call at 5pm")
+}
+
+test "a reminder can be for any day of the year ahead" {
+    for q in ["remind me at 5pm friday to call", "remind me to call on friday at 5pm", "remind me friday at 5p to call", "remind me on friday, 5pm to call", "remind me on january 1 at 5pm to call", "alarm friday 5pm call", "alarm 5pm on friday call", "remind me to call in 4 days at 5pm"] { assert alarm_for(q) == "Friday, January 1, 2027 5:00 PM call" }
+    // The hour that people are awake at comes first.
+    assert alarm_for("alarm tomorrow at 3") == "Tuesday, December 29, 2026 3:00 PM, 3:00 AM" && alarm_for("alarm tomorrow at 9") == "9:00 AM, Tuesday, December 29, 2026 9:00 PM"
+    // A day alone, or a part of one, has its usual hour.
+    for c in [("remind me tomorrow to call mom", "9:00 AM call mom"), ("remind me to call mom tomorrow", "9:00 AM call mom"), ("remind me tonight to take out the trash", "8:00 PM take out the trash"), ("remind me this evening to cook", "6:00 PM cook"), ("remind me to pay 5 on friday", "Friday, January 1, 2027 9:00 AM pay 5"), ("remind me to dance friday night", "Friday, January 1, 2027 8:00 PM dance"), ("remind me next week to call", "Monday, January 4, 2027 9:00 AM call"), ("remind me next month to call", "Friday, January 1, 2027 9:00 AM call"), ("remind me on june 5 to go", "Saturday, June 5, 2027 9:00 AM go"), ("remind me in 3 days to call", "Thursday, December 31, 2026 2:39 PM call"), ("alarm in 2 days", "Wednesday, December 30, 2026 2:39 PM")] { assert alarm_for(c.0) == c.1 }
+    // On a Monday, monday is today as long as its hour is not over.
+    assert alarm_for("remind me monday at 3pm") == "3:00 PM" && alarm_for("remind me monday at 1pm") == "Monday, January 4, 2027 1:00 PM"
+    for q in ["remind me to buy tickets for saturday", "remind me about christmas", "remind me of the sun", "remind me to read may", "remind me every friday to call", "remind me to call before friday", "remind me in 2 years to call", "remind me yesterday to call", "remind me today at 1pm to call"] { assert alarm_for(q) == "" }
+}
+
+priv fn rows_at(q: str) -> str {
+    let m = at_afternoon()
+    let s = State { now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+    update(mut s, .SetQuery(q.clone()))
+    std.text.join(["${r.title}${if r.note.len() > 0u64 { " <${r.note}>" } else { "" }}" for r in s.results if r.kind is .Timer], "|")
+}
+
+test "an alarm says when it rings, starts from its row and has no length to start over with" {
+    assert rows_at("alarm 5pm") == "Set Alarm for 5:00 PM <In 2 hours 21 minutes>" && rows_at("remind me tomorrow at 9am to call") == "Set Alarm for 9:00 AM <Tomorrow · call>"
+    assert rows_at("5pm") == "Set Alarm for 5:00 PM <In 2 hours 21 minutes>" && rows_at("17:30") == "Set Alarm for 5:30 PM <In 2 hours 51 minutes>" && rows_at("2:30") == ""
+    assert rows_at("remind me friday at 3pm to call") == "Set Alarm for 3:00 PM <Friday · call>" && rows_at("remind me on june 5 at noon") == "Set Alarm for 12:00 PM <Saturday, June 5, 2027>"
+    // Without a time it asks how long.
+    for q in ["remind me", "remind me to", "remind me in"] { assert rows_at(q) == "Start 10 Minute Timer|Start 30 Minute Timer|Start 1 Hour Timer" }
+    assert rows_at("remind me to call Ada") == "Start 10 Minute Timer <call Ada>|Start 30 Minute Timer <call Ada>|Start 1 Hour Timer <call Ada>"
+    let m = at_afternoon()
+    let s = State { now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+    update(mut s, .SetQuery("alarm 5pm"))
+    assert primary_label(s, s.results[0u64]) == "Set"
+    update(mut s, .ActivateSelected)
+    let .StartTimer(t) = s.action else {
+        assert false
+        return
+    }
+    s.action = .None
+    set_timer(mut s, t, m.now)
+    update(mut s, .SetQuery(""))
+    assert s.results[0u64].title == "Alarm for 5:00 PM" && s.results[0u64].note == "2:20:22 left"
+    update(mut s, .OpenActions)
+    assert std.text.join([i.label.clone() for i in s.menu.items], " | ") == "Stop | Add 1 Minute | Add 5 Minutes"
+    update(mut s, .Pick(2u64))
+    assert s.results[0u64].title == "Alarm for 5:05 PM" && s.status == "Up at 5:05 PM"
+    update(mut s, .SetQuery("stop alarm"))
+    assert s.results[0u64].title == "Alarm for 5:05 PM"
+    let more = State {}
+    assert unpack(mut more, pack(s)) && more.timers == s.timers
+    let up = timers_up(mut s, t.ends + 300)
+    assert up_line(s, up, t.ends + 300) == "Time is up: Alarm for 5:05 PM"
+}
+
+test "an alarm for another day tells the day, and lets the computer sleep until then" {
+    let m = at_afternoon()
+    let s = State { now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+    for q in ["remind me friday at 3pm to call", "remind me on june 5 at noon to fly", "remind me tomorrow at 5pm to run", "alarm 5pm"] { set_timer(mut s, asked_alarms(q, m)[0u64], m.now) }
+    rebuild(mut s)
+    assert std.text.join(["${r.title}: ${r.note}" for r in s.results if r.action is .StopTimer(_)], "|") == "Alarm for 5:00 PM: 2:20:22 left|run: Tomorrow, 5:00 PM|call: Friday, 3:00 PM|fly: Jun 5, 12:00 PM"
+    assert spoken_left(s, s.results[2u64]) == "Friday, 3:00 PM"
+    // A day before, the time left is what counts.
+    tick(mut s, s.timers[2u64].ends - 86399)
+    assert s.results[2u64].note == "23:59:59 left" && s.results[3u64].note == "Jun 5, 12:00 PM"
+    more_time(mut s, s.timers[3u64].id, 300)
+    assert s.status == "Up on Saturday, June 5, 2027 at 12:05 PM"
+    s.now = m.now + 9 * 86400
+    assert up_line(s, [s.timers[1u64].clone()], s.now) == "Time was up on Tuesday, December 29, 2026 at 5:00 PM: run"
+}
+
+test "timers are still there after Bloodcast quits" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let m = at_afternoon()
+        let s = State { now: m.now }
+        assert save_timers(mut s)
+        set_timer(mut s, Timer { secs: 600, name: "tea for Zoë" }, m.now)
+        set_timer(mut s, Timer { secs: 0, ends: m.now + 90000 }, m.now)
+        assert s.timers_dirty && save_timers(mut s) && !s.timers_dirty
+        let bad: Vec<str> = []
+        assert load_timers(mut bad) == s.timers && bad.len() == 0u64
+        // What makes no sense is left out.
+        assert write_own("timers.txt", "x\n5 5\n\n99999999999999 60 never\n${m.now + 5} 0 b\n${m.now} 60 a\n${m.now} 60 a\tb\n${m.now} -1 c")
+        assert std.text.join([t.name.clone() for t in load_timers(mut bad)], ",") == "a,b" && load_watch() is .None
+        // The stopwatch stands in the same file.
+        s.watch = .Some(Watch { since: m.now, had: 65 })
+        s.timers_dirty = true
+        assert save_timers(mut s) && load_watch() == s.watch && load_timers(mut bad) == s.timers
+        assert write_own("timers.txt", "stopwatch 5\n${m.now} 60 a") && load_watch() is .None && load_timers(mut bad).len() == 1u64
+    }
+}
+
 test "running timers are found by their name and by what is to happen" {
     let s = State { now: 1000 }
     set_timer(mut s, Timer { secs: 240, name: "Pasta" }, 1000)
@@ -154,7 +263,7 @@ test "Return on a running timer asks before it stops" {
 }
 
 test "a running timer gets more time, or all of it again" {
-    let s = State { now: 1000 }
+    let s = State { now: 1000, zone: "Europe/London" }
     set_timer(mut s, Timer { secs: 240, name: "tea" }, 1000)
     set_timer(mut s, Timer { secs: 300, name: "eggs" }, 1000)
     rebuild(mut s)
@@ -174,7 +283,7 @@ test "a running timer gets more time, or all of it again" {
 }
 
 test "timers are up in order, also after a sleep" {
-    let s = State { now: 1800000000, utc_offset: 3600 }
+    let s = State { now: 1800000000, utc_offset: 3600, zone: "Europe/Berlin" }
     set_timer(mut s, Timer { secs: 600 }, 1800000000)
     set_timer(mut s, Timer { secs: 60, name: "tea" }, 1800000000)
     assert timers_up(mut s, 1800000059).len() == 0u64 && s.timers.len() == 2u64
@@ -184,12 +293,14 @@ test "timers are up in order, also after a sleep" {
     assert up_line(s, late, 1800009999) == "Time was up at 09:10: 10 Minute Timer" && s.timers.len() == 0u64
     // The list in memory is no reason to keep running.
     set_timer(mut s, Timer { secs: 60 }, 1800000000)
+    assert !may_rest(s)
+    s.timers_dirty = false
     assert may_rest(s)
 }
 
 test "timers are handed over" {
     let s = State {}
-    let more = State {}
+    let more = State { zone: "Europe/London" }
     set_timer(mut s, Timer { secs: 60, name: "call Zoë at 5" }, 1000)
     set_timer(mut s, Timer { secs: 6000 }, 1000)
     assert unpack(mut more, pack(s)) && more.timers == [Timer { id: 1, name: "call Zoë at 5", secs: 60, ends: 1060 }, Timer { id: 2, secs: 6000, ends: 7000 }]

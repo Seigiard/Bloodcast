@@ -1,9 +1,9 @@
-// The pointers other than the arrow on X11, where every program brings the picture itself, from the desktop's theme.
+// The pointers on X11, where every program brings the picture itself, from the desktop's theme.
 #include "desktop.h"
 #include "window.h"
 #include <xcb/render.h>
 
-static const struct { const char *names[3]; uint16_t in_font; } known[] = { [POINTER_TEXT] = { { "text", "xterm", "ibeam" }, 152 }, [POINTER_CROSS] = { { "crosshair", "cross", "tcross" }, 34 } };
+static const struct { const char *names[3]; uint16_t in_font; } known[] = { [POINTER_TEXT] = { { "text", "xterm", "ibeam" }, 152 }, [POINTER_CROSS] = { { "crosshair", "cross", "tcross" }, 34 }, [POINTER_ARROW] = { { "default", "left_ptr", "arrow" }, 68 } };
 #define COUNT (sizeof known / sizeof *known)
 
 static xcb_cursor_t made[COUNT];

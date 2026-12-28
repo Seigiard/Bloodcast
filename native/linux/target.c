@@ -66,9 +66,10 @@ static void read_known(void) {
     }
 }
 
+// Of org.gnome.Console, but not of "LibreOffice 24.2".
 static const char *last_part(const char *id) {
     const char *dot = strrchr(id, '.');
-    return dot && dot[1] ? dot + 1 : id;
+    return dot && isalpha((unsigned char)dot[1]) ? dot + 1 : id;
 }
 
 const char *bloodcast_app_of(const char *name) {
@@ -92,6 +93,13 @@ const char *bloodcast_app_of(const char *name) {
             if (hidden) return hidden->path;
         }
     }
+    return NULL;
+}
+
+// The desktop file with exactly this id, or NULL when there is none for people to see.
+const char *bloodcast_app_with_id(const char *id) {
+    if (!known) read_known();
+    for (size_t i = 0; i < known_count; i++) if (!known[i].hidden && !strcmp(known[i].id, id)) return known[i].path;
     return NULL;
 }
 
@@ -147,6 +155,16 @@ static bool x_is_ours(xcb_window_t window) {
     return false;
 }
 
+// The desktop with its icons and the bars are windows too, that nothing can be pasted into.
+static bool x_is_app(xcb_window_t window) {
+    size_t len = 0;
+    xcb_atom_t *types = bloodcast_x_property(window, bloodcast_x_atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, &len);
+    bool is = true;
+    for (size_t i = 0; i < len / 4; i++) is &= types[i] != bloodcast_x_atom("_NET_WM_WINDOW_TYPE_DESKTOP") && types[i] != bloodcast_x_atom("_NET_WM_WINDOW_TYPE_DOCK");
+    free(types);
+    return is;
+}
+
 static xcb_window_t x_active(void) {
     if (!bloodcast_x()) return 0;
     xcb_window_t window = x_number(bloodcast_x_root(), "_NET_ACTIVE_WINDOW", XCB_ATOM_WINDOW);
@@ -167,7 +185,7 @@ static uint32_t *x_windows(size_t *count) {
 // --- Wayland, where the compositor tells of other windows
 
 #define MAX_TOPS 256
-typedef struct { struct zwlr_foreign_toplevel_handle_v1 *handle; char *title, *app; bool active, minimized, full_screen, gone; } Top;
+typedef struct { struct zwlr_foreign_toplevel_handle_v1 *handle; char *title, *app; bool active, minimized, full_screen, child; } Top;
 static struct zwlr_foreign_toplevel_manager_v1 *manager;
 static Top tops[MAX_TOPS];
 static size_t top_count;
@@ -212,7 +230,7 @@ static void on_top_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h)
     Top *t = top_of(h);
     if (t) forget_top(t);
 }
-static void on_parent(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *parent) { (void)data, (void)h, (void)parent; }
+static void on_parent(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *parent) { (void)data; Top *t = top_of(h); if (t) t->child = parent; }
 static const struct zwlr_foreign_toplevel_handle_v1_listener top_events = { on_title, on_app, on_output, on_output, on_state, on_top_done, on_top_closed, on_parent };
 
 static void on_top(void *data, struct zwlr_foreign_toplevel_manager_v1 *m, struct zwlr_foreign_toplevel_handle_v1 *handle) {
@@ -276,7 +294,7 @@ size_t bloodcast_toplevels(struct toplevel *out, size_t most) {
             // The one in use comes first. Of the others nobody knows when they were.
             bool first = t->handle == chosen || (!chosen && t->active);
             if (top_is_ours(t) || first != (turn == 0)) continue;
-            out[n++] = (struct toplevel){ t->handle, (uint64_t)(uintptr_t)t->handle, t->title ? t->title : "", t->app ? t->app : "", t->minimized, t->full_screen };
+            out[n++] = (struct toplevel){ t->handle, (uint64_t)(uintptr_t)t->handle, t->title ? t->title : "", t->app ? t->app : "", t->minimized, t->full_screen, t->child };
         }
     }
     return n;
@@ -314,7 +332,7 @@ uint64_t bloodcast_front_app(uint64_t remember, uint8_t *out, size_t cap) {
         elsewhere = bloodcast_kwin_front(&called, &title);
     } else {
         xcb_window_t window = x_active();
-        if (window && x_is_ours(window)) window = 0;
+        if (window && (x_is_ours(window) || !x_is_app(window))) window = 0;
         if (remember) target = window;
         if (window) called = x_class(window), title = x_title(window);
         else if (bloodcast_wl() && !bloodcast_any_focus()) called = bloodcast_gnome_front();
@@ -432,8 +450,9 @@ static void add_scope(const char *id, const char *folder, void *all) {
 // The answer to `bloodcast_ask_around`, until it is taken.
 static Text around;
 
-static void ask_now(void *data) {
-    (void)data;
+static int by_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static void answer_around(char *more) {
     Text all = {};
     char *rights = bloodcast_format("%d\t%llu\n", bloodcast_can_paste() ? 1 : 0, (unsigned long long)bloodcast_window_powers());
     bloodcast_add(&all, rights);
@@ -450,10 +469,30 @@ static void ask_now(void *data) {
         }
         free(windows);
         if (bloodcast_wl()) each_scope(add_scope, &all);
+        char *names = bloodcast_wl() && bloodcast_kwin_apps() ? strdup(bloodcast_kwin_apps()) : NULL, *left = names;
+        for (char *name; (name = strsep(&left, "\n"));) add_path(&all, bloodcast_app_of(name));
+        free(names);
     }
+    char *rest = more;
+    for (char *path; (path = strsep(&rest, "\n"));) if (*path) add_path(&all, path);
+    free(more);
+    // Always in the same order, or the same apps look like others and the palette is drawn once more.
+    char *paths[256], *after = strchr(all.data, '\n') + 1, *left = strdup(after);
+    size_t n = 0;
+    for (char *path = strtok_r(left, "\n", &rest); path && n < 256; path = strtok_r(NULL, "\n", &rest)) paths[n++] = path;
+    qsort(paths, n, sizeof *paths, by_text);
+    for (size_t i = 0; i < n; i++) after += sprintf(after, "%s\n", paths[i]);
+    *after = 0;
+    free(left);
     free(around.data);
     around = all;
     bloodcast_wake_loop();
+}
+
+static void ask_now(void *data) {
+    (void)data;
+    if (bloodcast_wl() && bloodcast_desktop() == DESKTOP_GNOME) bloodcast_gnome_apps(answer_around);
+    else answer_around(NULL);
 }
 
 // Finds out, once the palette has its first picture, whether Bloodcast may paste into the app remembered by
@@ -472,62 +511,25 @@ uint64_t bloodcast_around(uint8_t *out, size_t cap) {
     return need;
 }
 
-// Asks the windows of one process to close, which can still ask what to do with unsaved work. Returns whether it has any.
-bool bloodcast_close_windows_of(int64_t pid) {
-    size_t count;
-    uint32_t *windows = x_windows(&count);
-    bool any = false;
-    for (size_t i = 0; i < count; i++) if (x_number(windows[i], "_NET_WM_PID", XCB_ATOM_CARDINAL) == (uint32_t)pid) {
-        bloodcast_x_tell(windows[i], "_NET_CLOSE_WINDOW", bloodcast_x_time(), 2, 0);
-        any = true;
-    }
-    free(windows);
-    return any;
-}
+typedef struct { const char *path; int *ids; size_t count, most; } Processes;
 
-typedef struct { const char *path; uint64_t asked; } Quit;
-
-static void quit_scope(const char *id, const char *folder, void *data) {
-    Quit *q = data;
-    const char *path = bloodcast_app_of(id);
-    if (!path || strcmp(path, q->path)) return;
+static void add_process(const char *id, const char *folder, void *data) {
+    Processes *p = data;
+    const char *is = bloodcast_app_of(id);
+    if (!is || strcmp(is, p->path)) return;
     char *list = bloodcast_format("%s/cgroup.procs", folder), *text = bloodcast_read_file(list, NULL);
     // Its first process started the others.
     int pid = text ? atoi(text) : 0;
-    if (pid > 1 && kill(pid, SIGTERM) == 0) q->asked++;
+    if (pid > 1 && p->count < p->most) p->ids[p->count++] = pid;
     free(list);
     free(text);
 }
 
-// Asks the app at `path` to close all its windows; it can still ask what to do with unsaved work. Returns how many
-// were asked.
-uint64_t bloodcast_quit_app(const uint8_t *bytes, size_t len) {
-    char *path = bloodcast_text_of(bytes, len);
-    Quit q = { path, 0 };
-    if (tops_open()) {
-        for (size_t i = 0; i < top_count; i++) {
-            const char *is = bloodcast_app_of(tops[i].app);
-            if (!is || strcmp(is, path)) continue;
-            zwlr_foreign_toplevel_handle_v1_close(tops[i].handle);
-            q.asked++;
-        }
-        wl_display_flush(bloodcast_wl());
-    } else {
-        size_t count;
-        uint32_t *windows = x_windows(&count);
-        for (size_t i = 0; i < count; i++) {
-            char *class = x_class(windows[i]);
-            const char *is = bloodcast_app_of(class);
-            free(class);
-            if (!is || strcmp(is, path)) continue;
-            bloodcast_x_tell(windows[i], "_NET_CLOSE_WINDOW", bloodcast_x_time(), 2, 0);
-            q.asked++;
-        }
-        free(windows);
-        if (!q.asked && bloodcast_wl()) each_scope(quit_scope, &q);
-    }
-    free(path);
-    return q.asked;
+// The processes the desktop started for the app at `path`. Returns how many.
+size_t bloodcast_processes_of(const char *path, int *ids, size_t most) {
+    Processes p = { path, ids, 0, most };
+    each_scope(add_process, &p);
+    return p.count;
 }
 
 // Where the keyboard went when the palette lost it: 0 nowhere, 2 to another app or window. Linux takes it only for good.

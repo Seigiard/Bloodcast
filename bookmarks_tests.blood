@@ -84,7 +84,7 @@ test "the site of a link" {
 }
 
 test "browsers are read from where each keeps its files" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
         let home = "/home/tester"
         for (dir, name, text) in [
             (".config/google-chrome/Default", "Bookmarks", CHROME_FILE)

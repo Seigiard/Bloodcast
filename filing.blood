@@ -1,0 +1,178 @@
+/// Renaming, moving and copying files. The palette asks for the name or the folder, a small shell script does the work,
+/// and then the search shows the file where it is now.
+namespace bloodcast
+
+@derive(Copy, Eq, Show)
+pub enum Deal {
+    Rename
+    Move
+    Copy
+}
+
+/// The work that goes on, for when it is done.
+pub struct Filed {
+    pub run: u64 = 0
+    pub deal: Deal = .Rename
+    pub from: str = ""
+    pub to: str = ""
+}
+
+/// The longest name that a disk takes, in bytes.
+priv const MAX_FILE_NAME: u64 = 255
+
+pub fn parent_of(path: str) -> str {
+    let end = path.len() - file_name(path).len()
+    if end <= 1u64 { "/" } else { path[0u64..end - 1u64].clone() }
+}
+
+pub fn path_in(folder: str, name: str) -> str { if folder == "/" { "/$name" } else { "$folder/$name" } }
+
+/// What stands behind the last dot of a name, with the dot, or `""`.
+pub fn ending_of(name: str) -> str {
+    let at = name.len()
+    while at > 0u64 && name.byte(at - 1u64) != 46u8 { at -= 1u64 }
+    // A dot at the front hides a file, and one before a space ends a sentence.
+    if at < 2u64 || at == name.len() || name[at..].contains(" ") || name.len() - at > 12u64 { "" } else { name[at - 1u64..].clone() }
+}
+
+/// The name of a copy that stays beside `name`.
+pub fn copy_name(name: str) -> str {
+    let end = ending_of(name)
+    "${name[0u64..name.len() - end.len()]} copy$end"
+}
+
+/// Whether what is asked for is a folder, which the search can walk to.
+pub fn asks_folder(s: State) -> bool { is_asking(s) && s.asking.what.then is .MoveTo | .CopyTo }
+
+/// Ask for the new name of the file at `path`, beginning with the one it has.
+pub fn ask_rename(path: str) -> Action {
+    .Ask(Asking { what: Template { name: "Rename “${head_of(file_name(path), 40u64)}”", text: path.clone(), then: .Rename }, questions: [Question { key: "name", name: "" }], start: file_name(path) })
+}
+
+/// Ask where to put the file at `path`, or with `copy` another one like it.
+pub fn ask_folder(path: str, copy: bool) -> Action {
+    .Ask(Asking { what: Template { name: "${if copy { "Copy" } else { "Move" }} “${head_of(file_name(path), 40u64)}” to", text: path.clone(), then: if copy { .CopyTo } else { .MoveTo } }, questions: [Question { key: "folder", name: "" }] })
+}
+
+/// What to do for the answer to one of these.
+pub fn filing_of(then: Then, path: str, answer: str) -> Action {
+    let name = file_name(path)
+    let folder = parent_of(path)
+    match then {
+        .Rename => if answer.trim() == name { .None } else { .File { deal: .Rename, from: path.clone(), to: path_in(folder, answer.trim()) } }
+        .MoveTo => if answer == folder { .None } else { .File { deal: .Move, from: path.clone(), to: path_in(answer, name) } }
+        .CopyTo => .File { deal: .Copy, from: path.clone(), to: path_in(answer, if answer == folder { copy_name(name) } else { name }) }
+        _ => .None
+    }
+}
+
+/// Why `typed` can't be the name of a file, or `""`.
+pub fn name_problem(s: State, typed: str) -> str {
+    let name = typed.trim()
+    if name.len() == 0u64 { "" } else if name.contains("/") { "A name can’t have a / in it" } else if s.os is .Mac && name.contains(":") { "A name can’t have a : in it" } else if name == "." || name == ".." { "That name stands for a folder" } else if name.len() > MAX_FILE_NAME { "That name is too long" } else { "" }
+}
+
+/// The row that gives the name that is typed.
+pub fn rename_rows(s: State, typed: str) -> Vec<ResultItem> {
+    let old = file_name(s.asking.what.text)
+    let name = typed.trim()
+    if name.len() == 0u64 || name == old || name_problem(s, name).len() > 0u64 { return [] }
+    let end = ending_of(old)
+    let note = if end.len() > 0u64 && !std.text.ascii_lower_str(name).ends_with(std.text.ascii_lower_str(end)) { "Without $end" } else { "" }
+    [ResultItem { kind: .Fallback, title: name.clone(), note, payload: what_symbol(s), action: .Answer(name), section: "New name" }]
+}
+
+priv fn folder_row(s: State, path: str, section: str) -> ResultItem {
+    let here = parent_of(s.asking.what.text) == path
+    ResultItem { kind: .Fallback, title: if path == s.home { "Home Folder" } else if path == "/" { "/" } else { file_name(path) }, note: if here { "It is there now" } else if section != "Folders" || path == s.home || parent_of(path) == s.home { "" } else { in_home(parent_of(path), s.home) }, payload: "folder", action: .Answer(path.clone()), section: section.clone() }
+}
+
+/// The folders to choose from: those that everybody has, the ones with what is typed in their name, or those at the
+/// path that is typed.
+pub fn folder_rows(s: State, typed: str) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    let moved = s.asking.what.text.clone()
+    let moves = s.asking.what.then is .MoveTo
+    let paths: Vec<(str, str)> = []
+    if walked_folders(s) is .Some(found) { paths = found } else {
+        for f in s.folders { if typed.len() == 0u64 || fit_score(search_for(s, typed), f.name, f.words) >= 400 { paths.push((f.path.clone(), "Folders")) } }
+        if typed.len() > 0u64 { for f in s.look.found { if f.kind == "d" && has_words(plain(typed), file_name(f.path)) { paths.push((f.path.clone(), "Folders")) } } }
+    }
+    for p in paths {
+        // It can't go into itself, and has no need to go where it is.
+        if p.0 == moved || p.0.starts_with("$moved/") || (moves && p.0 == parent_of(moved)) || out.any(|r| r.action == Action.Answer(p.0.clone())) { continue }
+        let row = folder_row(s, p.0, p.1)
+        row.order = out.len()
+        out.push(move row)
+    }
+    out
+}
+
+/// The folder in the selected row, while one is asked for.
+pub fn chosen_folder(s: State) -> str {
+    if asks_folder(s) { if s.results.get_view(s.sel) is .Some(r) { if r.action is .Answer(path) { return path.clone() } } }
+    ""
+}
+
+/// The script that does it. It ends with 17 when there is something of that name already, and prints why it failed
+/// otherwise. A name that only gets other capitals is the same file on most Macs.
+pub fn filing_script(os: Os, deal: Deal, from: str, to: str) -> str {
+    let work = match deal {
+        .Copy => os.pick("/bin/cp -Rpc", "cp -a --reflink=auto")
+        .Rename | .Move => "mv $$how"
+    }
+    let same = if deal is .Copy { "false" } else { "[ \"$$from\" -ef \"$$to\" ]" }
+    "from=${shell_quoted(from)}; to=${shell_quoted(to)}; how=-n; if [ -e \"$$to\" ] || [ -L \"$$to\" ]; then $same && how=-f || exit 17; fi; why=$$(LC_ALL=C command $work -- \"$$from\" \"$$to\" 2>&1) || { echo \"$${why##*: }\"; exit 1; }"
+}
+
+/// What the message says when it is done.
+priv fn done_text(f: Filed) -> str {
+    let place = if parent_of(f.to) == "/" { "/" } else { file_name(parent_of(f.to)) }
+    match f.deal {
+        .Rename => "Renamed to “${head_of(file_name(f.to), 60u64)}”"
+        .Move => "Moved to $place"
+        .Copy => if parent_of(f.to) == parent_of(f.from) { "Made “${head_of(file_name(f.to), 60u64)}”" } else { "Copied to $place" }
+    }
+}
+
+priv fn failed_text(f: Filed, code: u64, why: str) -> str {
+    let name = head_of(file_name(f.from), 60u64)
+    if code == 17u64 { return "There is a “${head_of(file_name(f.to), 60u64)}” already" }
+    let what = match f.deal { .Rename => "rename", .Move => "move", .Copy => "copy" }
+    "Could not $what “$name”${if why.trim().len() > 0u64 { ": ${one_line(why.trim(), 80u64)}" } else { "" }}"
+}
+
+/// The work is done, or ended with `code` and `why`: the search shows the file where it is.
+pub fn filing_ended(mut s: State, run: u64, code: u64, why: str) {
+    let .Some(at) = s.filed.find_index(|f| f.run == run) else { return }
+    let f = Filed { ..s.filed[at] }
+    s.filed.retain(|x| x.run != run)
+    s.runs.retain(|r| r.run != run)
+    // What was known about both places is old.
+    s.look.folder = Folder {}
+    s.look.path = ""
+    s.look.here = ""
+    if code == 0u64 {
+        if !(f.deal is .Copy) { s.look.found.retain(|x| x.path != f.from) }
+        s.told = done_text(f)
+    } else {
+        s.notice = failed_text(f, code, why)
+        if s.query == typed_as(s, f.to) { update(mut s, .SetQuery(typed_as(s, f.from))) }
+        complain(mut s, failed_text(f, code, why))
+    }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+/// A path as it is typed.
+pub fn typed_as(s: State, path: str) -> str { in_home(path, s.home) }
+
+fn do_filing(mut s: State, deal: Deal, from: str, to: str) needs { Native } {
+    let run = Native.run(0u64, 1u64, filing_script(s.os, deal, from, to))
+    if run == 0u64 { return complain(mut s, "Could not start it. Try again") }
+    started(mut s, run, file_name(from), .Filing)
+    s.filed.push(Filed { run, deal, from: from.clone(), to: to.clone() })
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery(typed_as(s, to)))
+    s.dirty = true
+}

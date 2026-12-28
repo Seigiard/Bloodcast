@@ -1,0 +1,38 @@
+/// What was searched for before, which the Up key brings back.
+namespace bloodcast
+
+/// How many searches are remembered, and up to which length. Like the commands, they never reach the disk.
+priv const MOST_PAST: u64 = 30
+priv const LONGEST_PAST: u64 = 300
+
+/// Whether the search holds one that was brought back, and nothing was changed about it.
+priv fn is_recalled(s: State) -> bool { s.recalled > 0u64 && s.recalled <= s.past.len() && s.past[s.recalled - 1u64] == s.query }
+
+/// Remember what is in the search, before it goes, as the newest. One that was only brought back and looked at keeps
+/// its place, so that Up goes on from there.
+pub fn remember_search(mut s: State, used: bool) {
+    let text = s.query.trim()
+    if !(s.mode is .All) || is_busy(s) || std.text.char_count(text) < 2u64 || text.len() > LONGEST_PAST || (!used && is_recalled(s)) { return }
+    let out: Vec<str> = [s.query.clone()]
+    for p in s.past { if p.trim() != text && out.len() < MOST_PAST { out.push(p.clone()) } }
+    s.past = out
+    s.recalled = 0
+}
+
+/// Put the search before this one back. That only happens from the first row of an empty search, or from one that was
+/// just put back, and not once the selection moved: whoever holds Up to get to the top wants to stay there.
+pub fn recall(mut s: State) -> bool {
+    if !(s.mode is .All) || is_busy(s) || s.sel > 0u64 || s.went { return false }
+    let next = if s.query.len() == 0u64 { 0u64 } else if is_recalled(s) { s.recalled } else { return false }
+    let .Some(text) = s.past.get_cloned(next) else { return false }
+    update(mut s, .SetQuery(text))
+    s.recalled = next + 1u64
+    true
+}
+
+/// Forget the command `line`, here too.
+pub fn forget_line(mut s: State, line: str) {
+    s.lines.retain(|l| l != line)
+    s.past.retain(|p| shell_line(p) != .Some(line.clone()))
+    s.recalled = 0
+}

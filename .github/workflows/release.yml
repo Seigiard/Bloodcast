@@ -1,5 +1,5 @@
-# Started by hand on main. Builds the version that package.blood names, runs it on four kinds of Mac, records
-# on GitHub which commit it came from, and drafts a release. Nothing is public until a person publishes the
+# Started by hand on main. Builds the version that package.blood names, runs it on four kinds of Mac and two of Linux,
+# records on GitHub which commit it came from, and drafts a release. Nothing is public until a person publishes the
 # draft, which also makes the tag. After that the Homebrew tap updates itself.
 name: Release
 
@@ -87,9 +87,15 @@ jobs:
           path: frames
           retention-days: 7
 
+  linux:
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/portable.yml
+
   # Only this job may write, and it runs nothing from the repository.
   draft:
-    needs: [build, run]
+    needs: [build, run, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -101,9 +107,20 @@ jobs:
         with:
           name: release
           path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: linux
+      # A .deb, an .rpm and a .tar.gz for each of the two.
+      - run: |
+          find linux -type f -name "bloodcast-*-linux-*" -exec mv -t out {} +
+          [ "$(find out -name "*-linux-*" | wc -l)" = 6 ]
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: out/*.zip
+          subject-path: |
+            out/*.zip
+            out/*-linux-*
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,5 +131,5 @@ jobs:
           if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" = true ]; then
             gh release delete "v$VERSION" --yes
           fi
-          gh release create "v$VERSION" out/*.zip --draft --target "$GITHUB_SHA" \
+          gh release create "v$VERSION" out/*.zip out/*-linux-* --draft --target "$GITHUB_SHA" \
             --title "Bloodcast $VERSION" --notes-file out/notes.md

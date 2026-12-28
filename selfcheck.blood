@@ -2,7 +2,7 @@
 ///
 /// It posts input into the window queues and reports PASS or FAIL for each
 /// expectation on stderr. It works on made-up data in a sandbox: the user's files are neither read nor
-/// written, nothing is opened, only one `echo` runs, and the clipboard and the shortcut are left alone.
+/// written, nothing is opened, only commands without a trace run, and the clipboard and the shortcut are left alone.
 namespace bloodcast
 
 /// Time for macOS to deliver a step's input and show what it did.
@@ -27,6 +27,9 @@ struct SelfCheck {
 
 /// Where the app `name` is, for the made-up data. On Linux it need not be there.
 priv fn sample_app(os: Os, name: str) -> str { os.pick("/System/Applications/$name.app", "/usr/share/applications/$name.desktop") }
+
+/// What the Shortcuts app of a user could have.
+const SOME_SHORTCUTS: str = "Good Morning\nResize Images\nStart Focus"
 
 /// Made-up data for the sandbox, with the apps that come with every Mac.
 fn load_fixture(mut s: State) needs { std.sys.Fs } {
@@ -83,13 +86,14 @@ fn expect(mut c: SelfCheck, name: str, ok: bool) needs { Native, std.sys.Stdio }
 
 /// Whether every icon that rows and menus can ask for exists.
 fn icons_complete() -> bool needs { Native } {
-    let names: Vec<str> = ["align-left", "back", "bloodcast", "book", "bookmark", "choice", "choice-default", "choose", "clipboard", "command", "dice", "equals", "external-link", "file-text", "globe", "info", "link", "lock", "more", "out", "return", "search", "sliders", "terminal", "timer"]
+    let names: Vec<str> = ["alarm", "align-left", "back", "bloodcast", "book", "bookmark", "choice", "choice-default", "choose", "clipboard", "code", "command", "dice", "equals", "external-link", "file-text", "globe", "info", "link", "lock", "more", "note", "out", "return", "search", "sliders", "terminal", "timer"]
     for c in builtin_commands() { names.push(c.value.clone()) }
+    for e in EXAMPLES { names.push(e.1.clone()) }
     for e in builtin_system(this_os(), Desk { tools: TOOLS.clone() }) { names.push(e.symbol.clone()) }
     for c in window_commands() { names.push(c.2.clone()) }
     let bytes = Vec.filled<u8>(4096u64, 0u8)
     for n in names {
-        if Native.draw_icon(1u64, 1u64, 16.0, 16.0, 1.0, 0xFFFFFFu32, n, mut bytes) != 16u64 { return false }
+        if Native.draw_icon(1u64, 0u64, 16.0, 16.0, 1.0, 0xFFFFFFu32, n, mut bytes) != 16u64 { return false }
     }
     true
 }
@@ -105,7 +109,7 @@ fn undrawn_emoji(s: State) -> (u64, u64) needs { Native } {
     for e in s.emoji.list {
         if e.symbol { continue }
         all += 1u64
-        if Native.draw_icon(2u64, 1u64, EMOJI_BOX, EMOJI_PT, 1.0, 0u32, e.text, mut bytes) == 0u64 { missing += 1u64 }
+        if Native.draw_icon(2u64, 0u64, EMOJI_BOX, EMOJI_PT, 1.0, 0u32, e.text, mut bytes) == 0u64 { missing += 1u64 }
     }
     (all, missing)
 }
@@ -198,10 +202,19 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         50 => p.visible
         51 => s.results.len() > 0u64 && shows_picture(s)
         55 => s.headless || Native.looking() == 0u64
-        76 => s.showing.over
+        76 | 114 | 115 => s.showing.over
+        113 => s.results.len() > 0u64 && listens_there(s)
+        // It counts only what is in sight: the app once it was opened, and again after its restart.
+        // A slow Mac needs a moment more before the app hides for good: asked too early, it stays in sight.
+        119 => now > c.due + 5000000000u64 && Native.hide_app(OTHER_APP) > 0u64
+        121 => Native.hide_app(OTHER_APP) > 0u64
+        120 => Native.hide_app(OTHER_APP) == 0u64
+        118 => s.showing.over
+        117 => s.listing == 0u64
+        122 => spoken(s).contains("All checks passed")
         _ => true
     }
-    if !there && now < c.due + 5000000000u64 { return }
+    if !there && now < c.due + (if c.step > 107u64 { 30000000000u64 } else { 5000000000u64 }) { return }
     let turns = c.turns
     c.turns = 0u64
     match c.step {
@@ -487,7 +500,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             let large = large_art(s.results[0])
             let icon = !(s.art.find(large) == ui.ImageId.none())
             let room = Vec.filled<u8>(262144u64, 0u8)
-            let coming = !icon && Native.draw_icon(0u64, 1u64, large.size, large.pt, Native.scale(0u64), large.ink, large.name, mut room) == ICON_LATER
+            let coming = !icon && Native.draw_icon(0u64, 0u64, large.size, large.pt, Native.scale(0u64), large.ink, large.name, mut room) == ICON_LATER
             if !shows_picture(s) { std.sys.Stdio.eprintln("[verify] note: the system made no picture of the file (its icon is there: $icon, or on its way: $coming)") }
             expect(mut c, "Files shows what was found, with facts and a picture or an icon", s.results.len() == 4u64 && s.look.facts.len() > 3u64 && (shows_picture(s) || icon || coming))
             save_palette(mut c, s, p, "23-files")
@@ -631,7 +644,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             // A Linux only knows the languages that were installed.
             let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { s.os is .Linux }
             expect(mut c, "the system says how dates are written", mine is .Some(_) && french && words_of("xx-XX") is .None && words_of("tlh") is .None)
-            let now = Moment { now: s.now, offset: s.utc_offset, zone: s.zone.clone(), style: s.style }
+            let now = moment_of(s)
             let facts = [fact_answer(f, fact_from_system(f), now).text.clone() for f in [Fact.Storage, .Memory, .Uptime, .System, .Name, .Address, .Battery]]
             expect(mut c, "the computer tells about itself (${facts[0]}, ${facts[1]}, on for ${facts[2]}, ${facts[3]}, battery ${facts[6]})", facts[0].ends_with(" free") && facts[1].ends_with(" in use") && facts[2] != "0 minutes" && facts[3].starts_with(s.os.pick("macOS ", "")) && facts[3] != "Unknown" && facts[4] != "Unknown" && facts[5].len() > 0u64 && facts[6].len() > 0u64)
             update(mut s, .SetMode(.Emoji))
@@ -750,6 +763,33 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         }
         95 => {
             expect(mut c, "typing finds a bookmark", s.results.len() == 1u64 && s.results[0].title == "Train times")
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.Projects))
+            s.dirty = true
+        }
+        96 => {
+            expect(mut c, "Recent Projects lists what an editor had open", s.projects.read && s.results.len() == 4u64 && primary_label(s, s.results[0]) == "Open in VS Code")
+            save_palette(mut c, s, p, "59-projects")
+            update(mut s, .SetMode(.Notes))
+            s.dirty = true
+        }
+        97 => {
+            expect(mut c, "Quick Notes shows a note beside the list", s.notes.read && s.results.len() == 4u64 && s.results[0].title == "Shopping" && facts(s).len() == 3u64)
+            save_palette(mut c, s, p, "61-notes")
+            update(mut s, .SetMode(.Examples))
+            s.dirty = true
+        }
+        98 => {
+            expect(mut c, "examples show what can be typed", s.results.len() > 25u64 && primary_label(s, s.results[0]) == "Try")
+            save_palette(mut c, s, p, "62-examples")
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("define ephemeral"))
+            s.dirty = true
+        }
+        99 => {
+            expect(mut c, "a word is explained", s.results.len() > 3u64 && s.results[0].kind is .Meaning && s.results[0].title == "lasting a very short time" && meaning_lines(s.results[1].title).len() > 1u64)
+            save_palette(mut c, s, p, "60-meaning")
+            update(mut s, .SetQuery(""))
             clipboard_push(mut s.clipboard, Clip { text: "max window size", at: s.now })
             update(mut s, .SetMode(.Clipboard))
             update(mut s, .SetQuery("max window"))
@@ -757,7 +797,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             if s.menu.items.find_index(|m| m.act is .AskRecast) is .Some(at) { update(mut s, .Pick(at)) }
             s.dirty = true
         }
-        96 => {
+        100 => {
             expect(mut c, "a copy can be turned into something else", s.menu.open && s.menu.items.any(|m| m.label == "snake_case"))
             save_palette(mut c, s, p, "47-recast")
             update(mut s, .CloseMenu)
@@ -765,20 +805,20 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             update(mut s, .SetQuery("new password"))
             s.dirty = true
         }
-        97 => {
+        101 => {
             expect(mut c, "a password is made up", s.results.len() > 0u64 && s.results[0].kind is .Calculator && s.results[0].title.len() == 20u64 && s.chance.secret == s.results[0].title)
             save_palette(mut c, s, p, "48-password")
             update(mut s, .SetQuery("#ff8800"))
             s.dirty = true
         }
-        98 => {
+        102 => {
             expect(mut c, "a color is written another way", s.results.len() > 0u64 && s.results[0].title == "rgb(255, 136, 0)")
             save_palette(mut c, s, p, "49-color")
             s.awake = -1
             update(mut s, .SetQuery("awake"))
             s.dirty = true
         }
-        99 => {
+        103 => {
             expect(mut c, "what keeps the computer awake can be stopped", s.results.len() > 3u64 && s.results[0].title == "Stop Keeping Awake")
             save_palette(mut c, s, p, "50-awake")
             s.awake = 0
@@ -786,7 +826,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             update(mut s, .SetQuery(""))
             s.dirty = true
         }
-        100 => {
+        104 => {
             expect(mut c, "what runs is listed, an app and its helpers in one row", s.results.len() == 4u64 && s.results[0].title == "Browser" && s.results[2].title == "node")
             save_palette(mut c, s, p, "51-processes")
             update(mut s, .SetMode(.All))
@@ -796,14 +836,23 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             tick(mut s, s.now + 15)
             s.dirty = true
         }
-        101 => {
+        105 => {
             expect(mut c, "running timers stand on top with the time left", s.results.len() > 2u64 && s.results[0].title == "Tea" && s.results[0].note == "3:45 left" && s.results[1].note == "1:29:45 left")
             save_palette(mut c, s, p, "52-timers")
             s.timers.clear()
+            update(mut s, .SetQuery("~/"))
+            s.dirty = true
+        }
+        106 => {
+            expect(mut c, "a typed folder shows what is in it, folders first", s.results.len() == 7u64 && s.results[0].title == "Documents" && s.results[4].title == "budget 9.ods")
+            save_palette(mut c, s, p, "58-folder")
+            update(mut s, .Move(1))
+            update(mut s, .CycleMode(false))
+            expect(mut c, "Tab goes into a folder", s.query == "~/Downloads/" && s.mode is .All)
             update(mut s, .SetQuery("timer 25 min tea"))
             s.dirty = true
         }
-        102 => {
+        107 => {
             expect(mut c, "a timer starts from the search", s.results.len() > 0u64 && s.results[0].title == "Start 25 Minute Timer")
             save_palette(mut c, s, p, "53-timer")
             // #given
@@ -816,7 +865,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             plugin_event(mut s, "status\t$notes\ntext\t50\tDraft\nbadge\t20\tSaved\n", true)
             present_feedback(mut s, .AccessDenied, true)
         }
-        103 => {
+        108 => {
             // #then
             let row = list_id().index(0u64)
             let badge = p.w.rect_of(row.child("alias")) ?? ui.Rect.zero()
@@ -831,28 +880,142 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             save_palette(mut c, s, p, "54-permission")
             plugin_event(mut s, "working\t", true)
         }
-        104 => {
+        109 => {
             expect(mut c, "no copy while a command is running", p.w.rect_of(footer_id().child("primary")) is .None)
             plugin_event(mut s, "replace\tDobrý deň. Ako sa máte?\nĎakujem za pomoc.", true)
         }
-        105 => {
+        110 => {
             let copy = p.w.rect_of(footer_id().child("primary")) ?? ui.Rect.zero()
             let replace = p.w.rect_of(footer_id().child("replace")) ?? ui.Rect.zero()
             expect(mut c, "copy and replace fit in the palette", replace.w > 0.0 && replace.x + replace.w <= copy.x && copy.w > 0.0 && copy.x + copy.w <= WIN_W)
             save_palette(mut c, s, p, "55-result")
             post_click(p.sh, copy.x + copy.w / 2.0, copy.y + copy.h / 2.0)
         }
-        106 => {
+        111 => {
             expect(mut c, "one click produces a single copy action", c.dropped == 8u64)
-            c.failed -= 1u64
-            c.finished = true
-            let _ = p.sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+            for line in ["git status", "df -h"] { remember_line(mut s, line) }
+            update(mut s, .SetQuery("> echo one; echo two; ${s.os.pick("nc -l $TEST_PORT", "sleep 60")}"))
+            s.dirty = true
+        }
+        112 => {
+            expect(mut c, "a command can be typed", s.results.len() == 1u64 && s.results[0].section == "Run a command" && key_hints(s).any(|h| h.1 == "Run in Terminal"))
+            save_palette(mut c, s, p, "54-command")
+            if s.results[0].action.clone() is .RunShell(sh) {
+                let run = Native.run(1u64, 2u64, sh.command)
+                started(mut s, run, sh.name, .Showing)
+                show_printed(mut s, sh, run)
+            }
+            s.dirty = true
+        }
+        113 => {
+            expect(mut c, "what it prints is shown while it runs", !s.showing.over && s.results.len() == 2u64 && s.results[1].title == "two" && s.sel == 1u64)
+            save_palette(mut c, s, p, "55-running")
+            expect(mut c, "it is told where a program listens", listens_there(s))
+            let run = s.showing.run
+            expect(mut c, "it is asked to stop", Native.run_stop(run, 0u64) == 1u64)
+            note_stop(mut s, run)
+        }
+        114 => {
+            expect(mut c, "and stops", s.showing.over && s.showing.code != 0u64 && s.status == "Stopped" && !s.status_bad)
+            let files = Shell { name: "Files", command: filing_trial(s.os, "/tmp/Bloodcast's check $now"), users: true, printed: .Shown }
+            let run = Native.run(0u64, 1u64, files.command)
+            started(mut s, run, files.name, .Showing)
+            show_printed(mut s, files, run)
+            s.dirty = true
+        }
+        115 => {
+            let said = std.text.join([r.title.clone() for r in s.results], "|")
+            expect(mut c, "files are renamed, copied and moved, and none is written over: $said", said == "0|0|0|17|No such file or directory|1|.|./A.txt|./sub|./sub/it's b.txt")
+            if !(s.os is .Mac) {
+                end_check(mut c, p)
+                return
+            }
+            update(mut s, .SetMode(.All))
+            s.shortcuts = read_shortcuts(SOME_SHORTCUTS)
+            update(mut s, .SetQuery("morning"))
+            s.dirty = true
+        }
+        116 => {
+            expect(mut c, "a shortcut of the Shortcuts app is found", s.results.len() > 0u64 && s.results[0].title == "Good Morning" && s.results[0].note == "Shortcut")
+            save_palette(mut c, s, p, "56-shortcut")
+            list_shortcuts(mut s, wall_seconds())
+            expect(mut c, "macOS is asked for them", s.listing > 0u64)
+            let _ = printed_entry("run")
+        }
+        117 => {
+            // Told only: which dictionaries there are depends on the Mac.
+            std.sys.Stdio.eprintln("[verify] NOTE the dictionary says: ${one_line(printed_entry("run") ?? "nothing yet", 2500u64)}")
+            // Told only: the tool wants a service that a Mac without a user may not have.
+            std.sys.Stdio.eprintln("[verify] NOTE ${if s.listing > 0u64 { "macOS does not answer" } else if s.shortcuts == read_shortcuts(SOME_SHORTCUTS) { "macOS lists no shortcuts here" } else { "macOS lists ${s.shortcuts.len()} shortcuts" }}")
+            let picture = std.path.join(c.dir, if s.headless { "56-shortcut.png" } else { "56-shortcut-window.png" })
+            let run = Native.read_picture(0u64, picture)
+            expect(mut c, "the text in an image is read", run > 0u64)
+            started(mut s, run, "Text in an image", .Showing)
+            show_printed(mut s, Shell { name: "Text in an image", command: "", users: true, printed: .Shown }, run)
+            s.dirty = true
+        }
+        118 => {
+            // Told only: the first time on a Mac this can take a minute.
+            std.sys.Stdio.eprintln("[verify] NOTE ${if !s.showing.over { "macOS is still reading" } else { "macOS read, with exit code ${s.showing.code}: ${std.text.join([r.title.clone() for r in s.results], " | ")}" }}")
+            save_palette(mut c, s, p, "57-read")
+            if s.headless {
+                update(mut s, .SetMode(.All))
+                s.scripts = [Script { name: "Build status", file: "build.sh", command: "printf 'Checking…\\nAll checks passed\\n'", printed: .Inline }]
+                s.bindings = [Binding { target: "script:build.sh", alias: "bs", shortcut: "shift+cmd+b" }]
+                update(mut s, .SetQuery("Build status"))
+                if s.results[0].action.clone() is .RunShell(sh) {
+                    let run = Native.run(1u64, 1u64, sh.command)
+                    expect(mut c, "the inline script starts", run > 0u64)
+                    shell_started(mut s, sh, run)
+                }
+                c.step = 121u64
+            } else {
+                expect(mut c, "another app opens", Native.open(0u64, OTHER_APP) > 0u64)
+            }
+        }
+        119 => expect(mut c, "an app that runs is hidden", there),
+        120 => {
+            expect(mut c, "and has nothing to hide then", there)
+            expect(mut c, "it is asked to quit for a restart", Native.restart_app(OTHER_APP) > 0u64)
+        }
+        121 => {
+            expect(mut c, "it is there again after the restart", there)
+            let _ = Native.quit_app(OTHER_APP)
+            end_check(mut c, p)
+            return
+        }
+        122 => {
+            expect(mut c, "the inline result is visible beside its script", there && p.w.rect_of(list_id().index(0u64).child("accessories")) is .Some(_))
+            save_palette(mut c, s, p, "63-inline")
+            end_check(mut c, p)
+            return
         }
         _ => {}
     }
     c.step += 1u64
     // Capturing a window can take longer than the delay before the next input.
     c.due = std.sys.Clock.now() + step_delay(c, s.headless)
+}
+
+/// Where the command that is stopped again listens. Not every Linux has a tool for that.
+priv const TEST_PORT: u64 = 38471
+
+/// Try the scripts that rename, copy and move with files in `dir`, and print how each ended and what is there then.
+fn filing_trial(os: Os, dir: str) -> str {
+    let out = "mkdir -p ${shell_quoted("$dir/sub")} && cd ${shell_quoted(dir)} && echo one > a.txt; "
+    for (deal, from, to) in [(Deal.Rename, "a.txt", "A.txt"), (.Copy, "A.txt", "it's b.txt"), (.Move, "it's b.txt", "sub/it's b.txt"), (.Rename, "A.txt", "sub"), (.Move, "A.txt", "none/A.txt")] { out.push("(${filing_script(os, deal, "$dir/$from", "$dir/$to")}); echo $$?; ") }
+    "${out}find . | LC_ALL=C sort; rm A.txt sub/*; rmdir sub; cd /; rmdir ${shell_quoted(dir)}"
+}
+
+fn listens_there(s: State) -> bool needs { Native } { s.os is .Linux || text_from(524288u64) { mut out => Native.processes(mut out) }.contains("\t$TEST_PORT\n") }
+
+/// One that every Mac has, and that asks nothing when it quits.
+priv const OTHER_APP: str = "/System/Applications/TextEdit.app"
+
+fn end_check(mut c: SelfCheck, p: PaletteWindow) needs { ui.WindowHost } {
+    c.failed -= 1u64
+    c.finished = true
+    let _ = p.sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
 }
 
 /// A preview as Settings shows it after a file was chosen. Nothing here is read from the user's files.

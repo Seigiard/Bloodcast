@@ -294,20 +294,39 @@ uint64_t bloodcast_date_words(const uint8_t *locale, size_t len, uint8_t *out, s
     }
 }
 
-// Asks the running app at `path` to quit; it can still show its save sheet. macOS may report another
-// path for an app than the one it was found under, so its identifier counts too, but never its name
-// alone: another app can share that. Returns how many instances were asked.
-uint64_t bloodcast_quit_app(const uint8_t *path, size_t len) {
-    NSString *p = bloodcast_text_of(path, len).stringByResolvingSymlinksInPath;
-    if (!p.length) return 0;
+// The running instances of the app at `path`. macOS may report another path for an app than the one it was
+// found under, so its identifier counts too, but never its name alone: another app can share that.
+static NSArray<NSRunningApplication *> *running_at(NSString *path) {
+    NSMutableArray *found = [NSMutableArray array];
+    NSString *p = path.stringByResolvingSymlinksInPath;
+    if (!p.length) return found;
     NSString *identifier = [NSBundle bundleWithPath:p].bundleIdentifier;
-    uint64_t n = 0;
     for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-        if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+        if (app.terminated || app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
         NSString *at = app.bundleURL.path.stringByResolvingSymlinksInPath;
-        bool same = [at isEqualToString:p] || (identifier && [app.bundleIdentifier isEqualToString:identifier]
-                                               && [at.lastPathComponent isEqualToString:p.lastPathComponent]);
-        if (same && [app terminate]) n++;
+        if ([at isEqualToString:p] || (identifier && [app.bundleIdentifier isEqualToString:identifier]
+                                       && [at.lastPathComponent isEqualToString:p.lastPathComponent])) [found addObject:app];
+    }
+    return found;
+}
+
+// Asks the running app at `path` to quit; it can still show its save sheet. Returns how many instances were asked.
+uint64_t bloodcast_quit_app(const uint8_t *path, size_t len) {
+    uint64_t n = 0;
+    for (NSRunningApplication *app in running_at(bloodcast_text_of(path, len))) if ([app terminate]) n++;
+    return n;
+}
+
+// Hides the running app at `path`. Returns how many instances were in sight.
+uint64_t bloodcast_hide_app(const uint8_t *path, size_t len) {
+    uint64_t n = 0;
+    for (NSRunningApplication *app in running_at(bloodcast_text_of(path, len))) {
+        // One that is asked while it still starts takes itself for hidden, shows its windows all the same, and does not
+        // listen any more.
+        if (app.hidden || !app.finishedLaunching) continue;
+        // It says no even when it does it.
+        [app hide];
+        n++;
     }
     return n;
 }
@@ -368,24 +387,58 @@ uint64_t bloodcast_open(uint64_t as_text, const uint8_t *what, size_t len) {
     return run;
 }
 
-// What runs printed that have ended, until Bloodcast takes it.
-static NSMutableDictionary<NSNumber *, NSData *> *g_printed;
-static NSMutableArray<NSNumber *> *g_over;
-// The most bytes that are kept of one.
-#define MOST_PRINTED 262144
+static int g_restarting;
 
-// Keeps the start of what was written to the file `kept`, and closes it.
-static void note_printed(uint64_t run, int code, int kept) {
-    NSMutableData *text = [NSMutableData dataWithLength:MOST_PRINTED];
-    ssize_t n = pread(kept, text.mutableBytes, MOST_PRINTED, 0);
-    close(kept);
-    text.length = n > 0 ? (NSUInteger)n : 0;
-    if (!g_printed) { g_printed = [NSMutableDictionary dictionary]; g_over = [NSMutableArray array]; }
-    g_printed[@(run)] = text;
-    [g_over addObject:@(run * 256 + (uint64_t)(code & 255))];
+// Opens the app at `path` once it runs no more. After `left` more looks it stays closed, or open.
+static void open_once_over(NSString *path, int left) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        bool runs = running_at(path).count > 0;
+        if (runs && left > 0) { open_once_over(path, left - 1); return; }
+        g_restarting--;
+        NSData *what = [path dataUsingEncoding:NSUTF8StringEncoding];
+        if (!runs) bloodcast_open(0, what.bytes, what.length);
+    });
 }
 
-// The next run that ended whose output was kept, with its exit code, or 0.
+// Quits the running app at `path` and opens it again. When it asks about unsaved work and gets no answer for a minute,
+// it just stays. Returns how many instances were asked.
+uint64_t bloodcast_restart_app(const uint8_t *path, size_t len) {
+    uint64_t n = bloodcast_quit_app(path, len);
+    if (!n) return 0;
+    g_restarting++;
+    open_once_over(bloodcast_text_of(path, len), 240);
+    return n;
+}
+
+// Every app can be asked to quit here.
+uint64_t bloodcast_end_app(uint64_t anew, const uint8_t *path, size_t len) { return 0; }
+
+// What a run prints, kept in a file until Bloodcast drops it.
+@interface BloodcastKept : NSObject {
+@public
+    pid_t pid;
+    int fd;
+    uint64_t cut;
+    bool over;
+}
+@end
+@implementation BloodcastKept
+- (void)dealloc { close(fd); }
+@end
+
+static NSMutableDictionary<NSNumber *, BloodcastKept *> *g_kept_runs;
+// Those that ended, with their exit codes, until Bloodcast has been told.
+static NSMutableArray<NSNumber *> *g_over;
+
+static void keep_run(uint64_t run, pid_t pid, int fd) {
+    if (!g_kept_runs) { g_kept_runs = [NSMutableDictionary dictionary]; g_over = [NSMutableArray array]; }
+    BloodcastKept *k = [BloodcastKept new];
+    k->pid = pid;
+    k->fd = fd;
+    g_kept_runs[@(run)] = k;
+}
+
+// The next run that ended whose output is kept, as its number * 256 + exit code, or 0.
 uint64_t bloodcast_run_over(void) {
     NSNumber *first = g_over.firstObject;
     if (!first) return 0;
@@ -393,13 +446,37 @@ uint64_t bloodcast_run_over(void) {
     return first.unsignedLongLongValue;
 }
 
-// Writes what `run` printed, once. Returns how many bytes that is.
-uint64_t bloodcast_run_text(uint64_t run, uint8_t *out, size_t cap) {
-    NSData *text = g_printed[@(run)];
-    [g_printed removeObjectForKey:@(run)];
-    size_t n = text.length < cap ? text.length : cap;
-    if (n) memcpy(out, text.bytes, n);
-    return n;
+// The most of it that stays on the disk, so that a command that prints without end does not fill it.
+#define MOST_KEPT (64ull << 20)
+
+// How many bytes `run` has printed so far.
+uint64_t bloodcast_run_size(uint64_t run) {
+    BloodcastKept *k = g_kept_runs[@(run)];
+    struct stat st;
+    if (!k || fstat(k->fd, &st)) return 0;
+    uint64_t size = (uint64_t)st.st_size;
+    if (size > k->cut + MOST_KEPT) {
+        uint64_t cut = (size - (1ull << 20)) & ~0xffffull;
+        fpunchhole_t hole = { .fp_offset = (off_t)k->cut, .fp_length = (off_t)(cut - k->cut) };
+        if (fcntl(k->fd, F_PUNCHHOLE, &hole) == 0) k->cut = cut;
+    }
+    return size;
+}
+
+// Writes what `run` printed, from the byte `from` on. Returns how many bytes that is.
+uint64_t bloodcast_run_read(uint64_t run, uint64_t from, uint8_t *out, size_t cap) {
+    BloodcastKept *k = g_kept_runs[@(run)];
+    ssize_t n = k ? pread(k->fd, out, cap, (off_t)from) : 0;
+    return n > 0 ? (uint64_t)n : 0;
+}
+
+// Forgets what `run` printed.
+void bloodcast_run_drop(uint64_t run) { [g_kept_runs removeObjectForKey:@(run)]; }
+
+// Ends `run` and what it started, as Ctrl+C in a terminal does, or with `force` without asking. Returns whether it ran.
+uint64_t bloodcast_run_stop(uint64_t run, uint64_t force) {
+    BloodcastKept *k = g_kept_runs[@(run)];
+    return k && !k->over && kill(-k->pid, force ? SIGKILL : SIGINT) == 0;
 }
 
 // A file without a name for what a command prints. Unlike a pipe it never fills up, and nobody waits for
@@ -412,16 +489,8 @@ static int unnamed_file(void) {
     return fd;
 }
 
-// Runs `command` through `zsh -lc`, in its own session and without input. What it prints goes nowhere, or is
-// kept for `bloodcast_run_text`: with `keep` 1 its output, with 2 its error messages too. Returns its run number,
-// or 0 when it did not start.
-//
-// macOS lets a child use its parent's permissions, such as Accessibility. With `own_rights` the child
-// gives them up and has to ask for its own. The call for that is private, so it is looked up at run
-// time, and without it such a command does not run at all.
-uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *command, size_t len) {
-    NSString *text = bloodcast_text_of(command, len);
-    if (!text.length || memchr(command, 0, len)) return 0;
+// Runs `program` in its own session, with `in` for its input, or with -1 without any. The rest is as in `bloodcast_run`.
+static uint64_t spawn(const char *program, char *const argv[], bool own_rights, uint64_t keep, int in) {
     int (*disclaim)(posix_spawnattr_t *, int) = NULL;
     if (own_rights) {
         disclaim = (int (*)(posix_spawnattr_t *, int))dlsym(RTLD_DEFAULT, "responsibility_spawnattrs_setdisclaim");
@@ -438,13 +507,13 @@ uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *comman
     sigdelset(&usual, SIGKILL);
     sigdelset(&usual, SIGSTOP);
     short flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
-    char *argv[] = {"zsh", "-lc", (char *)text.UTF8String, NULL};
     pid_t pid = 0;
     int bad = keep && kept < 0 ? EIO : posix_spawnattr_setflags(&attr, flags);
     if (!bad) bad = posix_spawnattr_setsigmask(&attr, &none);
     if (!bad) bad = posix_spawnattr_setsigdefault(&attr, &usual);
     if (!bad && disclaim) bad = disclaim(&attr, 1);
-    if (!bad) bad = posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (!bad) bad = in >= 0 ? posix_spawn_file_actions_adddup2(&files, in, STDIN_FILENO)
+                            : posix_spawn_file_actions_addopen(&files, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     if (!bad) bad = keep ? posix_spawn_file_actions_adddup2(&files, kept, STDOUT_FILENO)
                          : posix_spawn_file_actions_addopen(&files, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
     if (!bad) bad = keep == 2 ? posix_spawn_file_actions_adddup2(&files, kept, STDERR_FILENO)
@@ -455,7 +524,7 @@ uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *comman
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     if (!bad) bad = posix_spawn_file_actions_addchdir_np(&files, NSHomeDirectory().fileSystemRepresentation);
 #pragma clang diagnostic pop
-    if (!bad) bad = posix_spawn(&pid, "/bin/zsh", &files, &attr, argv, *_NSGetEnviron());
+    if (!bad) bad = posix_spawn(&pid, program, &files, &attr, argv, *_NSGetEnviron());
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attr);
     if (bad) {
@@ -463,6 +532,7 @@ uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *comman
         return 0;
     }
     uint64_t run = ++g_runs;
+    if (keep) keep_run(run, pid, kept);
     // Collect it when it ends: that prevents zombies and tells whether it worked.
     dispatch_source_t ended = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
     dispatch_source_set_event_handler(ended, ^{
@@ -471,12 +541,45 @@ uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *comman
         dispatch_source_cancel(ended);
         g_under_way--;
         int code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-        if (keep) note_printed(run, code, kept);
-        else if (code != 0) note_failure(run, code);
+        BloodcastKept *k = g_kept_runs[@(run)];
+        if (k) {
+            k->over = true;
+            [g_over addObject:@(run * 256 + (uint64_t)(code & 255))];
+        } else if (code != 0) note_failure(run, code);
     });
     dispatch_resume(ended);
     g_under_way++;
     return run;
+}
+
+uint64_t bloodcast_spawn_kept(const char *program, char *const argv[], int in) { return spawn(program, argv, false, 1, in); }
+
+// Runs `command` through `zsh -lc`, in its own session and without input. What it prints goes nowhere, or is
+// kept for `bloodcast_run_read`: with `keep` 1 its output, with 2 its error messages too. Returns its run number,
+// or 0 when it did not start.
+//
+// macOS lets a child use its parent's permissions, such as Accessibility. With `own_rights` the child
+// gives them up and has to ask for its own. The call for that is private, so it is looked up at run
+// time, and without it such a command does not run at all.
+uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *command, size_t len) {
+    NSString *text = bloodcast_text_of(command, len);
+    if (!text.length || memchr(command, 0, len)) return 0;
+    return spawn("/bin/zsh", (char *[]){"zsh", "-lc", (char *)text.UTF8String, NULL}, own_rights, keep, -1);
+}
+
+// Runs `command` in a new window of the terminal, where it can ask for things, and leaves the user a shell there.
+// Terminals open files, so it gets one with the command, which is gone half a minute later. Returns its run number, or 0
+// when that failed.
+uint64_t bloodcast_run_in_terminal(const uint8_t *command, size_t len) {
+    NSString *text = bloodcast_text_of(command, len);
+    if (!text.length || memchr(command, 0, len)) return 0;
+    NSString *quoted = [NSString stringWithFormat:@"'%@'", [text stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+    NSString *script = [NSString stringWithFormat:@"#!/bin/zsh -l\ncd\nclear\nprint -r -- '%%' %@\neval %@\nexec \"$SHELL\" -l\n", quoted, quoted];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Bloodcast %@.command", NSUUID.UUID.UUIDString]];
+    if (![NSFileManager.defaultManager createFileAtPath:path contents:[script dataUsingEncoding:NSUTF8StringEncoding] attributes:@{ NSFilePosixPermissions: @0700 }]) return 0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [NSFileManager.defaultManager removeItemAtPath:path error:nil]; });
+    NSData *what = [path dataUsingEncoding:NSUTF8StringEncoding];
+    return bloodcast_open(0, what.bytes, what.length);
 }
 
 // The clipboard's change count, negative while its owner marks the content as secret or temporary (the
@@ -1224,10 +1327,16 @@ uint64_t bloodcast_menu_icon(uint64_t show) {
 @end
 
 static bool g_reopened;
+static NSString *g_wanted; // A link that was opened.
 
 @interface BloodcastRest : NSObject <NSApplicationDelegate>
 @end
 @implementation BloodcastRest
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)links {
+    (void)app;
+    g_wanted = links.lastObject.absoluteString;
+    bloodcast_wake_loop();
+}
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)any {
     (void)app; (void)any;
     g_reopened = true;
@@ -1290,6 +1399,16 @@ NSString *bc_running(NSString *bundle, NSArray *visible) {
     return nil;
 }
 
+// Takes the link that was opened since, for `wanted_by` in links.blood. With no room for it, only its length.
+uint64_t bloodcast_wanted(uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        if (!g_wanted || !cap) return [g_wanted lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        uint64_t n = bloodcast_put_text(g_wanted, out, cap);
+        g_wanted = nil;
+        return n;
+    }
+}
+
 // Whether the user opened the app again, once.
 uint64_t bloodcast_reopened(void) {
     bool was = g_reopened;
@@ -1303,7 +1422,7 @@ static bool g_gave_up;
 // Whether a new start would lose something under way, or a shortcut pressed just then: it waits until the
 // user pauses.
 uint64_t bloodcast_busy(void) {
-    return bc_secret_stamp >= 0 || g_gave_up || bloodcast_texts_unread() > 0 || g_under_way > 0 || bloodcast_clipboard_lent() || g_failure_count > 0 || g_over.count > 0 || g_tell.visible || bloodcast_picks_color()
+    return bc_secret_stamp >= 0 || g_gave_up || bloodcast_texts_unread() > 0 || g_under_way > 0 || g_restarting > 0 || bloodcast_clipboard_lent() || g_failure_count > 0 || g_over.count > 0 || g_tell.visible || bloodcast_picks_color()
         || CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType) < 5.0;
 }
 
@@ -1341,7 +1460,8 @@ struct handover {
     uint64_t length;
     uint64_t pictures; // How many bytes of copied pictures follow the text.
     uint64_t icons; // And how many of drawn icons after those.
-    uint32_t reopened; // The user opened the app while the old one was already leaving.
+    uint32_t reopened; // The user opened the app while the old one was already leaving,
+    char link[1024]; // perhaps with a link.
 };
 
 // Takes the place of the app's delegate while a process is on its way out. When the user opens the app then,
@@ -1355,6 +1475,11 @@ struct handover {
     (void)app; (void)any;
     self.opened = YES;
     return NO;
+}
+- (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)links {
+    (void)app;
+    g_wanted = links.lastObject.absoluteString;
+    self.opened = YES;
 }
 @end
 
@@ -1415,6 +1540,7 @@ uint64_t bloodcast_renew(const uint8_t *keep, size_t len) {
     h->pictures = pictures.length;
     h->icons = g_kept.length;
     h->reopened = false;
+    h->link[0] = 0;
     memcpy(h + 1, keep, len);
     memcpy((uint8_t *)(h + 1) + len, pictures.bytes, pictures.length);
     memcpy((uint8_t *)(h + 1) + len + pictures.length, g_kept.bytes, g_kept.length);
@@ -1433,6 +1559,7 @@ uint64_t bloodcast_renew(const uint8_t *keep, size_t len) {
     // Too late to take it back: the new one is waiting for this one to go.
     if (!atomic_compare_exchange_strong(&h->state, &offered, 2)) {
         h->reopened = opened_meanwhile();
+        if (g_wanted) strlcpy(h->link, g_wanted.UTF8String, sizeof h->link);
         _exit(0);
     }
     shm_unlink(name);
@@ -1461,6 +1588,7 @@ uint64_t bloodcast_renewed(void) {
     // Until it is gone, its shortcuts and its icon are in the way.
     for (int i = 0; i < 1000 && kill(h->old, 0) == 0; i++) usleep(2000);
     if (h->reopened) g_reopened = true;
+    if (h->link[0]) g_wanted = @(h->link);
     g_handover = h;
     g_handover_size = size;
     return 1;
@@ -1599,9 +1727,9 @@ void bloodcast_file_icon(NSString *path, CGFloat pt, CGFloat scale, void (^done)
 }
 
 // The pixels of a file's icon for the palette, or nil while they are being made: the loop is woken when they
-// are there. They nearly always are within a few milliseconds, so with `wait` it waits for them, but not for long,
-// and not again while macOS is being slow.
-static NSData *file_icon(NSString *path, size_t side, bool wait) {
+// are there. They nearly always are within a few milliseconds, so it waits for them for up to `wait` ms, but not
+// while macOS is being slow.
+static NSData *file_icon(NSString *path, size_t side, uint64_t wait) {
     static NSMutableDictionary *made;
     static NSMutableSet *making;
     static bool slow;
@@ -1613,13 +1741,18 @@ static NSData *file_icon(NSString *path, size_t side, bool wait) {
     [making addObject:key];
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     __block NSData *now = nil;
+    uint64_t asked = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     make_file_icon(path, side, ^(NSData *d) {
         now = d;
         dispatch_semaphore_signal(ready);
+        // They are made one after the other. This is how long this one took by itself.
+        static uint64_t last;
+        uint64_t done = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), took = done - MAX(asked, last);
+        last = done;
         dispatch_async(dispatch_get_main_queue(), ^{
+            slow = took > 40 * NSEC_PER_MSEC;
             if (![making containsObject:key]) return;
             [making removeObject:key];
-            if (!making.count) slow = false;
             // Those that scrolled away before they were done are nobody's any more.
             if (made.count > 100) [made removeAllObjects];
             made[key] = d;
@@ -1627,7 +1760,7 @@ static NSData *file_icon(NSString *path, size_t side, bool wait) {
         });
     });
     if (!wait || slow) return nil;
-    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC)) != 0) { slow = true; return nil; }
+    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_MSEC))) != 0) { slow = true; return nil; }
     [making removeObject:key];
     return now;
 }
@@ -1656,7 +1789,7 @@ static NSData *icon_key(uint64_t kind, float box, float pt, float scale, uint32_
 }
 
 // Draws one icon as straight-alpha sRGB RGBA in a square of `box` points at `scale`, and returns its
-// side in pixels, 0 when `name` has no icon, or all ones while it is being made: `wait` 1 waits for that a little.
+// side in pixels, 0 when `name` has no icon, or all ones while it is being made. It waits up to `wait` ms for it.
 //   kind 0: the icon of the app or file at path `name`, or of Bloodcast itself when `name` is empty
 //   kind 1: icon `name` in colour `ink`
 //   kind 2: the emoji `name`
@@ -1708,7 +1841,7 @@ void bloodcast_keep_icon(uint64_t kind, float box, float pt, float scale, uint32
     @autoreleasepool {
         size_t side = (size_t)lroundf(box * scale);
         NSMutableData *px = [NSMutableData dataWithLength:side * side * 4];
-        if (bloodcast_draw_icon(kind, 1, box, pt, scale, ink, name, name_len, px.mutableBytes, px.length) != side) return;
+        if (bloodcast_draw_icon(kind, 100, box, pt, scale, ink, name, name_len, px.mutableBytes, px.length) != side) return;
         NSData *key = icon_key(kind, box, pt, scale, ink, name, name_len);
         uint32_t n[2] = {(uint32_t)key.length, (uint32_t)px.length};
         if (!g_kept) g_kept = [NSMutableData data];

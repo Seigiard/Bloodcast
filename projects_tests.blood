@@ -1,0 +1,170 @@
+namespace bloodcast
+
+priv const IDEA_LIST: str = """
+<application>
+  <component name="RecentProjectsManager">
+    <option name="additionalInfo">
+      <map>
+        <entry key="$$USER_HOME$$/Code/garden &amp; co">
+          <value>
+            <RecentProjectMetaInfo frameTitle="garden – Main.kt" projectWorkspaceId="2abc">
+              <option name="activationTimestamp" value="1700000300000" />
+              <option name="projectOpenTimestamp" value="1700000200000" />
+            </RecentProjectMetaInfo>
+          </value>
+        </entry>
+        <entry key="/srv/old">
+          <value>
+            <RecentProjectMetaInfo hidden="true">
+              <option name="projectOpenTimestamp" value="1700000900000" />
+            </RecentProjectMetaInfo>
+          </value>
+        </entry>
+        <entry key="$$APPLICATION_CONFIG_DIR$$/light-edit" />
+        <entry key="/srv/shop/Shop.sln" />
+      </map>
+    </option>
+  </component>
+</application>
+"""
+
+priv fn app_named(name: str) -> AppEntry { AppEntry { name: name.clone(), path: "/Applications/$name.app" } }
+
+test "an address of an editor is a folder here or on another computer" {
+    let .Some(p) = project_at("file:///home/me/My%20App%C3%A9/", "/home/me", "cursor") else { return assert false }
+    assert p.path == "/home/me/My Appé" && p.name == "My Appé" && p.place == "~/My Appé" && p.host == "" && p.link == ""
+    let .Some(w) = project_at("file:///home/me/all.code-workspace", "/home/me", "cursor") else { return assert false }
+    assert w.name == "all" && w.path == "/home/me/all.code-workspace"
+    let .Some(r) = project_at("vscode-remote://ssh-remote%2Bshop.example/srv/my%20shop", "/home/me", "cursor") else { return assert false }
+    assert r.name == "my shop" && r.host == "shop.example" && r.place == "shop.example · /srv/my shop" && r.path == "/srv/my shop"
+    assert r.link == "cursor://vscode-remote/ssh-remote+shop.example/srv/my%20shop"
+    for odd in ["", "file://", "file:///", "untitled:Untitled-1", "/home/me/app", "vscode-remote://", "vscode-remote://dev-container%2B7b22/app", "vscode-remote://ssh-remote%2B-oProxyCommand/x", "vscode-remote://ssh-remote%2Bhost", "file:///a%0Ab", "file:///home/me/.config/Code/Workspaces/170/workspace.json"] {
+        assert project_at(odd, "/home/me", "vscode") is .None
+    }
+}
+
+test "what an editor writes about a folder is read, and nonsense is not" {
+    assert workspace_uri("{\n  \"folder\": \"file:///home/me/app\"\n}") == "file:///home/me/app"
+    assert workspace_uri("{\"workspace\": \"file:///home/me/all.code-workspace\"}") == "file:///home/me/all.code-workspace"
+    for odd in ["", "{", "[]", "{\"folder\": 3}", "{\"folder\": {\"a\": 1}}", "null", "{\"other\": \"x\"}"] { assert workspace_uri(odd) == "" }
+}
+
+test "a list of JetBrains tells what was open and when" {
+    let all = listed_projects(IDEA_LIST, "/home/me")
+    assert all.len() == 2u64
+    assert all[0].name == "garden & co" && all[0].path == "/home/me/Code/garden & co" && all[0].place == "~/Code/garden & co" && all[0].at == 1700000300
+    assert all[1].name == "Shop" && all[1].at == 0
+    // Cut off anywhere, it gives less and never fails.
+    for n in 0..IDEA_LIST.len() { if IDEA_LIST.is_char_boundary(n) { assert listed_projects(IDEA_LIST[0u64..n].clone(), "/home/me").len() <= 3u64 } }
+}
+
+test "the editor is found by its name, and a longer one of the same maker" {
+    let apps = [app_named(n) for n in ["Visual Studio Code - Insiders", "PyCharm Professional Edition", "IntelliJ IDEA CE", "IntelliJ IDEA Ultimate", "Riders Republic"]]
+    assert editor_app(apps, "Visual Studio Code", false) is .None
+    assert editor_app(apps, "PyCharm", true) == .Some("/Applications/PyCharm Professional Edition.app")
+    assert editor_app(apps, "PyCharm Community", true) == .Some("/Applications/PyCharm Professional Edition.app")
+    assert editor_app(apps, "IntelliJ IDEA", true) == .Some("/Applications/IntelliJ IDEA Ultimate.app")
+    assert editor_app(apps, "IntelliJ IDEA Community", true) == .Some("/Applications/IntelliJ IDEA CE.app")
+    assert editor_app(apps, "Rider", true) is .None
+    assert has_editor(apps) && !has_editor([app_named("Notes"), app_named("Riders Republic")])
+}
+
+test "projects are read from the files of the editors that are there" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for (dir, text) in [("a1", "{\"folder\": \"file:///home/me/app\"}"), ("b2", "{\"folder\": \"file:///home/me/gone\"}"), ("c3", "broken"), ("d4", "{\"folder\": \"vscode-remote://ssh-remote%2Bshop/srv/shop\"}")] {
+            for editor in ["Code", "Cursor"] {
+                let store = "/home/me/.config/$editor/User/workspaceStorage/$dir"
+                std.sys.Fs.make_dir_all(store)?
+                std.sys.write_text("$store/workspace.json", text)?
+                std.sys.write_text("$store/state.vscdb", "")?
+            }
+        }
+        std.sys.Fs.make_dir_all("/home/me/.config/JetBrains/IntelliJIdea2025.3/options")?
+        std.sys.Fs.make_dir_all("/home/me/.config/JetBrains/consentOptions")?
+        std.sys.write_text("/home/me/.config/JetBrains/IntelliJIdea2025.3/options/recentProjects.xml", IDEA_LIST)?
+        std.sys.Fs.make_dir_all("/home/me/Code/garden & co")?
+        std.sys.Fs.make_dir_all("/home/me/app")?
+        let apps: Vec<AppEntry> = [AppEntry { name: "Cursor", path: "/usr/share/applications/cursor.desktop" }, AppEntry { name: "IntelliJ IDEA Ultimate Edition", path: "/idea.desktop" }]
+        let all = read_projects(.Linux, "/home/me", apps)
+        // Nothing of an editor that is gone, nor what was deleted, and each once.
+        assert all.len() == 3u64 && !all.any(|p| p.editor == "VS Code" || p.name == "gone")
+        assert all.any(|p| p.name == "app" && p.editor == "Cursor" && p.app == "/usr/share/applications/cursor.desktop")
+        assert all.any(|p| p.host == "shop" && p.link.starts_with("cursor://"))
+        assert all.any(|p| p.name == "garden & co" && p.editor == "IntelliJ IDEA")
+        // The editors go along when that folder is somewhere else.
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/data/config")
+        assert read_projects(.Linux, "/home/me", apps).len() == 0u64
+        // One from Flathub has its own.
+        let own = "/home/me/.var/app/com.jetbrains.IntelliJ-IDEA-Ultimate/config/JetBrains/IntelliJIdea2025.3/options"
+        std.sys.Fs.make_dir_all(own)?
+        std.sys.write_text("$own/recentProjects.xml", IDEA_LIST)?
+        assert std.text.join([p.name.clone() for p in read_projects(.Linux, "/home/me", apps)], ", ") == "garden & co"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/me/.config")
+        assert read_projects(.Linux, "/home/me", apps).len() == 3u64
+        assert read_projects(.Linux, "/home/me", []).len() == 0u64 && read_projects(.Mac, "/home/me", apps).len() == 0u64 && read_projects(.Linux, "", apps).len() == 0u64
+    }
+}
+
+test "the newest stands first, with the editor that had it last" {
+    let p = Project { name: "app", place: "~/app", path: "/home/me/app", editor: "VS Code", app: "/a", at: 10 }
+    let all = newest_projects([p.clone(), Project { editor: "Cursor", at: 30, ..p.clone() }, Project { name: "b", place: "~/b", at: 20, ..p.clone() }])
+    assert std.text.join(["${x.name} ${x.editor}" for x in all], ", ") == "app Cursor, b VS Code"
+}
+
+priv fn project_desk() -> State {
+    let s = State { now: 1000000, home: "/Users/me", apps: [app_named("Visual Studio Code"), app_named("IntelliJ IDEA")] }
+    update(mut s, .SetMode(.Projects))
+    assert projects_pending(s) && s.results.len() == 0u64
+    take_projects(mut s, made_up_projects(s.now))
+    s
+}
+
+test "the view lists them by day, and Return opens one in its editor" {
+    let s = project_desk()
+    assert !projects_pending(s) && std.text.join(["${r.section}: ${r.title}" for r in s.results], ", ") == "Today: bread-timer, Today: night-sky, Yesterday: website, Earlier: garden-planner"
+    assert primary_label(s, s.results[0]) == "Open in VS Code" && second_label(s, s.results[0]) == "Show in Finder"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.OpenWith { path: "/Users/me/Code/bread-timer", app: "/Applications/VS Code.app" }
+    s.action = .None
+    // By its editor, by its folder, and by its name.
+    for q in ["intellij", "garden", "code garden"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results.len() > 0u64 && s.results[0].title == "garden-planner"
+    }
+    update(mut s, .SetQuery("web"))
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Open("vscode://vscode-remote/ssh-remote+server/srv/website")
+}
+
+test "the menu of a project leads to its folder" {
+    let s = project_desk()
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], ", ") == "Open in VS Code, Open With…, Look Inside, Open in Terminal, Show in Finder, Copy Path"
+    assert s.menu.items[3].act == MenuAct.Run(.RunInTerminal("cd '/Users/me/Code/bread-timer'"))
+    update(mut s, .Pick(2u64))
+    assert s.mode is .All && s.query == "~/Code/bread-timer/"
+
+    s = project_desk()
+    update(mut s, .Jump(1))
+    update(mut s, .Move(-1))
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], ", ") == "Open in VS Code, Open in Terminal, Copy Path"
+    assert s.menu.items[1].act == MenuAct.Run(.RunInTerminal("ssh -t 'server' 'cd '\\''/srv/website'\\'' && exec \"$$SHELL\" -l'"))
+    // A file that lists what belongs to it lies in the folder that is meant.
+    let shop = Project { name: "Shop", place: "~/shop/Shop.sln", path: "/Users/me/shop/Shop.sln", editor: "Rider", app: "/r" }
+    let items = project_actions(s, shop)
+    assert items[1].act == MenuAct.LookInside("/Users/me/shop") && items[2].act == MenuAct.Run(.RunInTerminal("cd '/Users/me/shop'")) && items[3].act == MenuAct.Run(.Reveal("/Users/me/shop/Shop.sln"))
+}
+
+test "the view is offered to whoever has such an editor" {
+    let s = State { apps: [app_named("Notes")] }
+    update(mut s, .SetQuery("projects"))
+    assert !s.results.any(|r| r.title == "Recent Projects")
+    s.apps.push(app_named("Cursor"))
+    for q in ["projects", "recent pro", "repos", "jetbrains"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results.any(|r| r.title == "Recent Projects" && r.key == "view:projects")
+    }
+    update(mut s, .SetQuery("project bread"))
+    assert s.results[0].action == Action.Look { mode: .Projects, text: "bread" }
+}

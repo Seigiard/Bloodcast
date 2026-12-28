@@ -1,0 +1,200 @@
+namespace bloodcast
+
+test "notes are called after their first words" {
+    for (text, title) in [
+        ("buy milk\n", "buy milk")
+        ("\n\n# Shopping\n- milk\n", "Shopping")
+        ("## Plan for May", "Plan for May")
+        ("- [ ] call Kim\n- [ ] pay rent\n", "call Kim")
+        ("> a quote", "a quote")
+        ("---\ntags: work\n---\n\nMinutes\n", "Minutes")
+        ("---\nafter a line\n---\n", "file")
+        ("\n \n", "file")
+        ("a\tb   c", "a b c")
+    ] {
+        assert note_title(text, "file.md") == title
+    }
+    assert text_counts(note_title("x ".repeat(400u64), "")).0 <= 122u64
+}
+
+test "the file of a note has a short name" {
+    assert note_name("buy milk") == "buy milk" && note_name("") == "Note" && note_name("a/b: c") == "a-b- c"
+    let long = note_name("call mum on thursday about the trip to spain and ask for the name of that hotel by the sea")
+    assert long == "call mum on thursday about the trip to spain and ask for the"
+    assert note_name("ä".repeat(80u64)).len() <= 60u64 && note_name(".hidden") == "hidden"
+}
+
+test "words that ask for a note" {
+    for (typed, text) in [
+        ("note buy milk", "buy milk")
+        ("Note: Buy Milk", "Buy Milk")
+        ("note : buy milk", "buy milk")
+        ("note to self: water the plants", "water the plants")
+        ("make a note that the door sticks", "the door sticks")
+        ("take a note", "")
+        ("jot down 5 km in 24:10", "5 km in 24:10")
+        ("new note hello", "hello")
+        ("new note", "")
+        ("note", "")
+        ("note:", "")
+        ("notes milk", "")
+        ("notepad", "")
+        ("notizen", "")
+        ("noté milk", "")
+    ] {
+        assert (told_to_note(typed) ?? "") == text
+    }
+}
+
+test "adding to a note finds the one that is meant" {
+    let all = made_up_notes(1000000)
+    for (typed, what, file) in [
+        ("add bread to shopping", "bread", "Shopping.md")
+        ("Add Bread to my shop", "Bread", "Shopping.md")
+        ("add talk to Kim to balcony ideas", "talk to Kim", "Ideas for the balcony.md")
+        ("add Piranesi to books", "Piranesi", "Books.md")
+    ] {
+        let got = added(typed, all)
+        assert got is .Some(g) && g.0 == what && g.1.file == file
+    }
+    for typed in ["add bread to", "add to shopping", "add bread to garage", "add bread", "add 5 to 3", "bread to shopping", "ädd x to shopping"] { assert added(typed, all) is .None }
+    assert added("add bread to shopping", []) is .None
+}
+
+test "more goes on with a list" {
+    for (text, more, out) in [
+        ("", "milk", "milk\n")
+        ("Shopping", "milk", "Shopping\nmilk\n")
+        ("Shopping\n\n- eggs\n", "milk", "Shopping\n\n- eggs\n- milk\n")
+        ("- [ ] eggs\n- [x] tea\n\n\n", "milk", "- [ ] eggs\n- [x] tea\n- [ ] milk\n")
+        ("  * eggs", "milk", "  * eggs\n  * milk\n")
+        ("- eggs\n", "- milk", "- eggs\n- milk\n")
+        ("a - b\n", "c", "a - b\nc\n")
+    ] {
+        assert with_more(text, more) == out
+    }
+}
+
+priv fn noting(query: str) -> State {
+    let s = State { own_dir: "/home/me/.bloodcast", now: 1000000 }
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    update(mut s, .SetQuery(query.clone()))
+    s
+}
+
+test "the view lists notes and keeps what is typed" {
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    rebuild(mut s)
+    assert std.text.join(["${r.section}: ${r.title}" for r in s.results], ", ") == "Today: Shopping, Today: Ideas for the balcony, Yesterday: Bike lock code is on the blue card, Earlier: Books"
+    assert s.results[0].action == Action.Edit("/home/me/.bloodcast/notes/Shopping.md") && primary_label(s, s.results[0]) == "Edit" && second_label(s, s.results[0]) == "Copy"
+    assert std.text.join([f.0.clone() for f in facts(s)], ", ") == "Characters, Words, Changed"
+    assert note_preview(s, s.results[0]) == "# Shopping\n\n☐  Oat milk\n☐  Lemons\n☑  Coffee\n☐  Bread flour" && shown_note("a - b\n  * c\n") == "a - b\n  •  c"
+    // By title first, then by what is in them.
+    update(mut s, .SetQuery("lemon"))
+    assert s.results.len() == 2u64 && s.results[0].title == "Shopping" && s.results[1].title == "Save as a Note" && s.results[1].section == "New Note"
+    assert s.results[1].action == Action.SaveNote { text: "lemon", to: "", stay: true } && primary_label(s, s.results[1]) == "Save" && note_preview(s, s.results[1]) == "lemon"
+    update(mut s, .SetQuery("book"))
+    assert s.results[0].title == "Books"
+    update(mut s, .SetQuery("nothing like it"))
+    assert s.results.len() == 1u64 && s.results[0].action is .SaveNote { .. }
+}
+
+test "the menu of a note" {
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], ", ") == "Edit, Copy, Add to It…, Tick Off…, Save as Snippet…, ${s.os.show_label()}, Copy Path, Copy As…, Move to Trash"
+    let .Some(at) = s.menu.items.find_index(|m| m.label == "Add to It…") else { assert false }
+    update(mut s, .Pick(at))
+    assert is_asking(s) && asking_hint(s) == "Add to “Shopping”…" && asking_help(s).starts_with("Type what to add")
+    assert s.results.len() == 1u64 && action_of(s, s.results[0]) == Action.SaveNote { text: "", to: "Shopping.md", stay: true } && primary_label(s, s.results[0]) == "Open Editor"
+    update(mut s, .SetQuery("bread {date}"))
+    assert action_of(s, s.results[0]) == Action.SaveNote { text: "bread {date}", to: "Shopping.md", stay: true } && primary_label(s, s.results[0]) == "Add"
+}
+
+test "boxes are ticked from the menu, one after the other" {
+    assert std.text.join(["${b.1}${if b.2 { "!" } else { "" }}" for b in boxes_in("- [ ] a\n- [x] b\n- [] c\n  * [X] d e\n- [ ]\n- [y] f\n[ ] g\n")], ", ") == "a, b!, d e!"
+    assert ticked("- [ ] a\r\n- [x] b\n", "- [ ] a") == .Some("- [x] a\r\n- [x] b\n") && ticked("- [x] b", "- [x] b") == .Some("- [ ] b") && ticked("a\n", "b") is .None
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    let .Some(at) = s.menu.items.find_index(|m| m.act is .AskTick) else { return assert false }
+    update(mut s, .Pick(at))
+    assert s.menu.open && std.text.join([m.label.clone() for m in s.menu.items], ", ") == "☐  Oat milk, ☐  Lemons, ☑  Coffee, ☐  Bread flour"
+    update(mut s, .Pick(1u64))
+    assert s.menu.open && s.menu.sel == 1u64 && s.menu.items[1].label == "☑  Lemons" && s.action == Action.TickNote { file: "Shopping.md", line: "- [ ] Lemons" }
+    update(mut s, .Pick(1u64))
+    assert s.menu.items[1].label == "☐  Lemons" && s.action == Action.TickNote { file: "Shopping.md", line: "- [x] Lemons" }
+    // What is done gives way when there are too many.
+    s.notes.all[0] = make_note("${"- [x] old\n".repeat(9u64)}${"- [ ] new\n".repeat(8u64)}", "Shopping.md", s.now)
+    let m = tick_menu(s, s.results[0])
+    assert m.items.len() == 12u64 && m.items.count(|i| i.label.starts_with("☐")) == 8u64
+}
+
+test "the main search writes and finds notes" {
+    let s = noting("note buy milk")
+    assert s.results[0].title == "Save “buy milk” as a Note" && s.results[0].action == Action.SaveNote { text: "buy milk", to: "", stay: false } && primary_label(s, s.results[0]) == "Save"
+    update(mut s, .SetQuery("add bread to shopping"))
+    assert s.results[0].title == "Add “bread” to “Shopping”" && s.results[0].action == Action.SaveNote { text: "bread", to: "Shopping.md", stay: false } && primary_label(s, s.results[0]) == "Add"
+    update(mut s, .SetQuery("balcony"))
+    assert s.results[0].kind is .Note && s.results[0].title == "Ideas for the balcony" && row_note(s.results[0]) == "Note"
+    update(mut s, .SetQuery("planter"))
+    assert s.results[0].kind is .Note && s.results[0].section == "Results"
+    update(mut s, .SetQuery("notes balcony"))
+    assert s.results.any(|r| r.action == Action.Look { mode: .Notes, text: "balcony" })
+    // Not when they are switched off, but the view stays.
+    s.prefs.notes = false
+    update(mut s, .SetQuery("balcony"))
+    assert !s.results.any(|r| r.kind is .Note)
+    update(mut s, .SetQuery("quick notes"))
+    assert s.results[0].action == Action.Go(.Notes)
+    update(mut s, .SetQuery("new note"))
+    assert !s.results.any(|r| r.title == "New Note")
+}
+
+test "a new note is asked for" {
+    let s = noting("new note")
+    let .Some(at) = s.results.find_index(|r| r.title == "New Note") else { assert false }
+    assert primary_label(s, s.results[at]) == "Create…"
+    s.sel = at
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && asking_help(s).starts_with("Type the note") && s.results[0].title == "Write it in your text editor"
+    update(mut s, .SetQuery("call Kim"))
+    assert action_of(s, s.results[0]) == Action.SaveNote { text: "call Kim", to: "", stay: true }
+}
+
+test "notes are read when they are looked for" {
+    let s = State {}
+    assert !wants_notes(s) && !notes_pending(s)
+    update(mut s, .SetQuery("a"))
+    assert !wants_notes(s)
+    update(mut s, .SetQuery("ab"))
+    assert wants_notes(s)
+    s.prefs.notes = false
+    assert !wants_notes(s)
+    update(mut s, .SetMode(.Notes))
+    update(mut s, .SetQuery(""))
+    assert wants_notes(s) && notes_pending(s) && s.results.len() == 0u64
+    take_notes(mut s, made_up_notes(s.now))
+    assert !notes_pending(s) && s.results.len() == 4u64
+    reset_after_hide(mut s)
+    assert !s.notes.read && s.notes.all.len() == 0u64
+}
+
+test "notes are read from the folder, without what is none" {
+    provide { std.sys.MemFs } {
+        assert read_notes("").len() == 0u64 && read_notes("/home/nobody/.bloodcast").len() == 0u64
+        let dir = "/home/writer/.bloodcast"
+        let _ = try std.sys.Fs.make_dir_all("$dir/notes/more.md")
+        for (name, text) in [("One.md", "\u{FEFF}first\n"), ("Two.txt", "second"), ("Empty.md", ""), (".hidden.md", "x"), ("photo.png", "x"), ("Long.md", "word ".repeat(50000u64))] { let _ = try std.sys.write_text("$dir/notes/$name", text) }
+        let all = read_notes(dir)
+        all.sort_by { a, b => a.title.cmp(b.title) }
+        assert std.text.join(["${n.title} in ${n.file}" for n in all], ", ") == "Empty in Empty.md, first in One.md, second in Two.txt"
+    }
+}

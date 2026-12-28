@@ -25,7 +25,7 @@ priv fn take_colors(mut s: State) needs { Native } {
 
 priv fn theme_of(s: State) -> ui.tokens.Theme { if pane_light(s) { .Light } else { .Dark } }
 
-fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.WindowHost, Native } {
+fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.WindowHost, Native, std.sys.Clock } {
     take_colors(mut s)
     let sh = ui.Window.open(SETTINGS_W, SETTINGS_H, "Bloodcast Settings", theme_of(s), ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: SETTINGS_W, min_h_pt: SETTINGS_H })
     if !sh.is_open() { return .None }
@@ -43,7 +43,7 @@ fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.Windo
 }
 
 /// Draw what changed.
-fn SettingsWindow.frame(mut q: SettingsWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native } {
+fn SettingsWindow.frame(mut q: SettingsWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
     take_colors(mut s)
     if q.light != pane_light(s) || q.contrast != s.more_contrast {
         q.light = pane_light(s)

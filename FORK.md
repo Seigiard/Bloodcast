@@ -74,6 +74,7 @@ and registrations. Keep declined or pending features on next.
 | [#3](https://github.com/Seigiard/Bloodcast/pull/3) | Catalogue ownership | Local |
 | [#4](https://github.com/Seigiard/Bloodcast/pull/4) | Superseded by #28. Keep `series/slots` as the base for #5. | Historical |
 | [#28](https://github.com/Seigiard/Bloodcast/pull/28) | Shared result slots, [plugin integration](https://github.com/Seigiard/Bloodcast/commit/4e4f225) | [Issue #23](https://github.com/ChloeVPin/Bloodcast/issues/23) |
+| [#31](https://github.com/Seigiard/Bloodcast/pull/31) | Status slots on upstream keycaps and manual inline scripts, [fork integration](https://github.com/Seigiard/Bloodcast/commit/7d8873f) | [Issue #25](https://github.com/ChloeVPin/Bloodcast/issues/25) |
 | [#5](https://github.com/Seigiard/Bloodcast/pull/5) | Protocol and approvals | Local |
 | [#6](https://github.com/Seigiard/Bloodcast/pull/6) | Runtime and platform operations | Local |
 | [#7](https://github.com/Seigiard/Bloodcast/pull/7) | Host and settings | Local |
@@ -142,3 +143,15 @@ budget. Leave it unset until repeated unchanged builds establish noise on
 the target hardware. Hosted runners may lack Metal. Use the
 [benchmark guide](benchmarks/README.md) for local runs and inspect
 [the original measurements](https://github.com/Seigiard/Bloodcast/tree/bc80105/evidence).
+
+## Choose a command type
+
+Use Script Commands for a file the user runs on demand. Bloodcast already
+handles search, arguments, confirmation and process output. Inline output
+belongs to that script's row. Searching does not execute the script.
+
+Use a plugin when a command needs an approved host action such as replacing
+selected text, writing a secret to the clipboard, or decorating another
+application's row. For example, Spotify updates the Spotify app row without
+requiring the user to run a script first. Both paths give the palette data
+for the same status slots. The palette owns rendering and VoiceOver.

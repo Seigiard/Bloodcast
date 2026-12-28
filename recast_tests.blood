@@ -133,6 +133,7 @@ test "a color that is typed is written another way" {
         ("rgba(255, 136, 0, 1)", "#ff8800", "hsl(32, 100%, 50%)"), ("rgb(255 136 0 / 100%)", "#ff8800", "hsl(32, 100%, 50%)"), ("rgb 255 136 0", "#ff8800", "hsl(32, 100%, 50%)")
         ("#ff8800FF", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("ff8800", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)")
         ("#ff8800 to", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("#ff8800 to hs", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("#ff8800 into hsl", "hsl(32, 100%, 50%)", "rgb(255, 136, 0)"), ("#f80 to hex", "#ff8800", "rgb(255, 136, 0)")
+        ("color #ff8800", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("hex to rgb #ff8800", "rgb(255, 136, 0)", "hsl(32, 100%, 50%)"), ("rgb to hex 255 136 0", "#ff8800", "hsl(32, 100%, 50%)"), ("hsl #ff8800", "hsl(32, 100%, 50%)", "rgb(255, 136, 0)"), ("hex rgb(255, 136, 0)", "#ff8800", "hsl(32, 100%, 50%)")
     ] {
         let .Some(r) = color_row(q, 5) else {
             assert false
@@ -140,7 +141,7 @@ test "a color that is typed is written another way" {
         }
         assert r.title == title && r.note == note && r.action == Action.Copy(title.clone())
     }
-    for q in ["", "#", "#12", "#ggg", "rgb(1, 2)", "rgb(300, 0, 0)", "red", "to hsl", "5 in rgb", "#ff8800 to eur", "#ff880080", "rgba(1, 2, 3, 0.5)", "rgb(101%, 0%, 0%)", "facade", "123456", "rgb", "rgb 1 2"] { assert color_row(q, 5) is .None }
+    for q in ["", "#", "#12", "#ggg", "rgb(1, 2)", "rgb(300, 0, 0)", "red", "to hsl", "5 in rgb", "#ff8800 to eur", "#ff880080", "rgba(1, 2, 3, 0.5)", "rgb(101%, 0%, 0%)", "facade", "123456", "rgb", "rgb 1 2", "hex to rgb", "color", "color red", "hex ff"] { assert color_row(q, 5) is .None }
     let s = State {}
     update(mut s, .SetQuery("#c8152f"))
     assert s.results[0u64].kind is .Calculator

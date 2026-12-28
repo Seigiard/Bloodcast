@@ -153,6 +153,8 @@ pub enum PaneMsg {
     ChooseApp
     SkipApp(str)
     KeepApp(str)
+    /// Show what was hidden from the search, by its key.
+    ShowAgain(str)
     Dangerous(Danger)
     /// Look for something to give an alias or a shortcut.
     Find(str)
@@ -334,6 +336,7 @@ priv fn apply_pane(mut s: State, move msg: PaneMsg) {
             s.prefs.skip.retain(|n| n != name)
             s.changed.push(("clipboard_skip", std.text.join(s.prefs.skip, ", ")))
         }
+        .ShowAgain(key) => bring_back(mut s, key),
         .Dangerous(what) => {
             if sure != .Some(what) {
                 s.pane.sure = .Some(what)
@@ -543,13 +546,17 @@ priv fn files_groups(s: State) -> Vec<FormGroup> {
 
 priv fn search_groups(s: State) -> Vec<FormGroup> {
     let engines = [(e.0.clone(), e.1.clone()) for e in ENGINES]
+    let shown: Vec<FormRow> = [
+        FormRow { key: "commands", title: "Commands and links", sub: "${count_of(s.commands.len(), "line")} in commands.tsv", controls: [button("edit_commands", "Edit…"), switch_of(s.prefs, .Commands)] }
+        FormRow { key: "scripts", title: "Scripts", sub: if s.scripts.len() > 0u64 { "${count_of(s.scripts.len(), "file")}, also Raycast’s Script Commands" } else { "Your own, or Raycast’s Script Commands" }, also: "bash python shell raycast script commands", controls: [button("open_scripts", "Open Folder…")] }
+        FormRow { key: "snippets", title: "Snippets", sub: count_of(s.snippets.len(), "text file"), controls: [button("open_snippets", "Open Folder…"), switch_of(s.prefs, .Snippets)] }
+        FormRow { key: "notes", title: "Quick Notes", sub: "Type note and what to remember", also: "memo write down", controls: [button("open_notes", "Open Folder…"), switch_of(s.prefs, .Notes)] }
+        FormRow { key: "panes", title: "System Settings", controls: [switch_of(s.prefs, .Panes)] }
+        FormRow { key: "system", title: "System actions", sub: "Windows, volume, media, lock, sleep, Empty Trash and more", also: "dark mode mute wi-fi eject restart", controls: [switch_of(s.prefs, .System)] }
+    ]
+    if s.os is .Mac { shown.push(FormRow { key: "apple", title: "Apple Shortcuts", sub: if s.shortcuts.len() > 0u64 { "${s.shortcuts.len()} from the Shortcuts app" } else { "What you make in the Shortcuts app" }, also: "automation workflow siri", controls: [switch_of(s.prefs, .Shortcuts)] }) }
     let out: Vec<FormGroup> = [
-        FormGroup { title: "Show in the main search", rows: [
-            FormRow { key: "commands", title: "Commands and links", sub: "${count_of(s.commands.len(), "line")} in commands.tsv", controls: [button("edit_commands", "Edit…"), switch_of(s.prefs, .Commands)] }
-            FormRow { key: "snippets", title: "Snippets", sub: count_of(s.snippets.len(), "text file"), controls: [button("open_snippets", "Open Folder…"), switch_of(s.prefs, .Snippets)] }
-            FormRow { key: "panes", title: "System Settings", controls: [switch_of(s.prefs, .Panes)] }
-            FormRow { key: "system", title: "System actions", sub: "Windows, volume, media, lock, sleep, Empty Trash and more", also: "dark mode mute wi-fi eject restart", controls: [switch_of(s.prefs, .System)] }
-        ], foot: "After you edit a file, press ${s.os.press("⌘R")}." }
+        FormGroup { title: "Show in the main search", rows: shown, foot: "After you edit a file, press ${s.os.press("⌘R")}." }
         FormGroup { rows: [
             FormRow { key: "web", title: "Search the web with", also: "google duckduckgo engine", controls: [Control.Choose { key: "web", value: s.prefs.web.clone(), choices: engines }] }
             FormRow { key: "ranking", title: "What you use most comes first", sub: "Favorites stay when you reset it", also: "habits learned order", controls: if s.habits.len() > 0u64 { [danger(s, .ResetRanking, "reset", "Reset")] } else { [] } }
@@ -557,6 +564,8 @@ priv fn search_groups(s: State) -> Vec<FormGroup> {
         FormGroup { title: "Calculator", rows: [FormRow { key: "currency", title: "Convert currencies", sub: rates_line(s), also: "money exchange rates online euro dollar", controls: [switch_of(s.prefs, .Currency)] }], foot: if s.prefs.currency { "For information, not for payments: a bank or a card uses its own rates." } else { "" } }
         import_entry(s)
     ]
+    let hidden = [FormRow { key: "hidden:${h.0}", title: h.1.clone(), also: "ignored disabled excluded", controls: [button("unhide:${h.0}", "Show Again")] } for h in hidden_names(s)]
+    if hidden.len() > 0u64 { out.push(FormGroup { title: "Hidden from the search", rows: hidden, foot: "An alias or a shortcut still reaches them." }) }
     if s.problems.len() > 0u64 { out.push(FormGroup { title: "In your files", rows: [FormRow { key: "problem_$i", title: s.problems[i].clone(), bad: true } for i in 0..s.problems.len()] }) }
     out
 }
@@ -642,25 +651,31 @@ pub struct BindingRow {
 
 /// The word for what a result is.
 pub fn kind_name(item: ResultItem) -> str {
+    if is_script(item) { return item.note.clone() }
     match item.kind {
         .App => if item.note.len() > 0u64 { item.note.clone() } else { "App" }
         .Snippet => "Snippet"
+        .Note => "Note"
         .System => if item.note.len() > 0u64 { item.note.clone() } else { "System action" }
         .Setting => "System Settings"
         .File => item.note.clone()
-        .Window | .Bookmark | .Process => item.note.clone()
+        .Window | .Bookmark | .Project | .Process => item.note.clone()
         .Timer => "Timer"
-        .Calculator | .Currency | .Clipboard | .Fallback | .Printed | .Emoji | .MenuItem => ""
+        .Calculator | .Currency | .Clipboard | .Fallback | .Printed | .Meaning | .Emoji | .MenuItem => ""
         .Command => match item.action {
             .Plugin(_, _) => item.note.clone()
             .Go(_) => "View"
             .Ask(a) => if a.what.then is .Open { "Link" } else { "Command" }
             .Fill(t) => if t.then is .Open { "Link" } else { "Command" }
             .Open(what) => if what.starts_with("/") { "Command" } else { "Link" }
+            .RunShell(sh) => if runs_shortcut(sh) { "Shortcut" } else { "Command" }
             _ => "Command"
         }
     }
 }
+
+/// Settings draws no emoji.
+priv fn setting_icon(item: ResultItem) -> str { if is_script(item) && !item.payload.starts_with("/") { "terminal" } else { item.payload.clone() } }
 
 priv fn is_shown(shown: u64, item: ResultItem) -> bool {
     match shown {
@@ -680,7 +695,7 @@ pub fn binding_rows(s: State) -> Vec<BindingRow> {
     let shown = s.pane.shown
     for target in s.pane.led {
         if all.find_index(|r| r.key == target) is .Some(i) {
-            if is_shown(shown, all[i]) { out.push(BindingRow { target: target.clone(), name: all[i].title.clone(), about: kind_name(all[i]), icon: all[i].payload.clone() }) }
+            if is_shown(shown, all[i]) { out.push(BindingRow { target: target.clone(), name: all[i].title.clone(), about: kind_name(all[i]), icon: setting_icon(all[i]) }) }
         } else if !typed && shown < 2u64 {
             out.push(BindingRow { target: target.clone(), name: target_name(s, target), about: "Not there any more", bad: true })
         }
@@ -689,7 +704,7 @@ pub fn binding_rows(s: State) -> Vec<BindingRow> {
         // Reading the files again can bring some that were not in use when the page was opened.
         if shown == 1u64 && s.bindings.find_index(|b| b.target == item.key && (b.alias.len() > 0u64 || b.shortcut.len() > 0u64)) is .None { continue }
         if !is_shown(shown, item) || s.pane.led.contains(item.key) { continue }
-        out.push(BindingRow { target: item.key.clone(), name: item.title.clone(), about: kind_name(item), icon: item.payload.clone() })
+        out.push(BindingRow { target: item.key.clone(), name: item.title.clone(), about: kind_name(item), icon: setting_icon(item) })
     }
     for i in 0..out.len() {
         let target = out[i].target.clone()
@@ -814,7 +829,7 @@ pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
         "alias" => .Some(.SetAlias { target: rest, text: value.clone() })
         "login" => .Some(.Login(value == "1"))
         "switch" => {
-            let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Panes, .System, .Paste, .MenuBar, .Updates, .Currency, .Images, .Files, .ReadScreenshots]
+            let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Notes, .Panes, .Shortcuts, .System, .Paste, .MenuBar, .Updates, .Currency, .Images, .Files, .ReadScreenshots]
             for w in all { if w.name() == rest { return .Some(.Flip(w)) } }
             .None
         }
@@ -826,6 +841,7 @@ pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
         "skip_add" => .Some(.ChooseApp)
         "skipped" => .Some(.SkipApp(value.clone()))
         "unskip" => .Some(.KeepApp(rest))
+        "unhide" => .Some(.ShowAgain(rest))
         "clear" => .Some(.Dangerous(.ClearHistory))
         "reset" => .Some(.Dangerous(.ResetRanking))
         "import" => .Some(.Import(.ChooseFile))
@@ -844,7 +860,9 @@ pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
         "import_cancel" => .Some(.Import(.Cancel))
         "import_undo" => .Some(.Dangerous(.UndoImport))
         "edit_commands" => .Some(.Do(.Edit("$dir/commands.tsv")))
+        "open_scripts" => .Some(.Do(.Open("$dir/scripts")))
         "open_snippets" => .Some(.Do(.Open("$dir/snippets")))
+        "open_notes" => .Some(.Do(.Open("$dir/notes")))
         "folder" => .Some(.Do(.Open(dir)))
         "access" => .Some(.Do(.Open("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")))
         "check_now" => .Some(.CheckNow)

@@ -58,7 +58,7 @@ priv fn reserved_shortcut(keys: str) -> str {
 
 /// Whether `target` is of a kind that can be bound.
 priv fn is_target(target: str) -> bool {
-    for kind in ["app:", "cmd:", "plugin:", "view:", "snip:", "sys:", "set:"] { if target.starts_with(kind) && target.len() > kind.len() { return true } }
+    for kind in ["app:", "cmd:", "plugin:", "view:", "snip:", "sys:", "set:", "dir:", SHORTCUT_KEY, SCRIPT_KEY] { if target.starts_with(kind) && target.len() > kind.len() { return true } }
     false
 }
 
@@ -210,6 +210,26 @@ pub fn shortcut_of(s: State, target: str) -> str {
     ""
 }
 
+/// The alias that a result has, or `""`.
+pub fn alias_shown(s: State, item: ResultItem) -> str {
+    if item.key.len() > 0u64 { for b in s.bindings { if b.target == item.key && b.alias.len() > 0u64 { return b.alias.clone() } } }
+    ""
+}
+
+/// The keys of the shortcut that a result has, or none when they would not work.
+pub fn keys_shown(s: State, item: ResultItem) -> Vec<str> {
+    if s.by_hand || item.key.len() == 0u64 { return [] }
+    for b in s.bindings { if b.target == item.key && b.shortcut.len() > 0u64 && !b.refused && !b.kept { return s.os.caps(b.shortcut) } }
+    []
+}
+
+/// Both for VoiceOver.
+pub fn spoken_binding(s: State, item: ResultItem) -> str {
+    let alias = alias_shown(s, item)
+    let keys = keys_shown(s, item)
+    "${if alias.len() > 0u64 { ", alias $alias" } else { "" }}${if keys.len() > 0u64 { ", ${spoken_keys(keys)}" } else { "" }}"
+}
+
 /// What to call a target in a message, whether or not it is there.
 pub fn target_name(s: State, target: str) -> str {
     if find_target(s, target) is .Some(item) { return item.title.clone() }
@@ -282,6 +302,13 @@ pub fn press_shortcut(mut s: State, target: str, visible: bool) {
     }
     if item.action is .Go(m) {
         if visible && s.mode == m && !s.menu.open && s.transform.stage is .Idle {
+            s.toggle = true
+            return
+        }
+        s.summon = true
+    }
+    if item.action is .Look { text, .. } {
+        if visible && s.query == text && !s.menu.open {
             s.toggle = true
             return
         }

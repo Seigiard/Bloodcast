@@ -9,6 +9,8 @@ struct window {
     struct box at;
     // It has a fixed size, is in full screen, is minimized, or is on another desktop.
     bool fixed, full, small, away;
+    bool child; // it belongs to another window, as a question does. Only where the keyboard would go to that one
+    int pid; // or 0 where nobody tells
     char title[400], app[200];
 };
 
@@ -36,4 +38,5 @@ bool bloodcast_is_hyprland(void);
 bool bloodcast_is_kwin(void);
 bool bloodcast_has_buttons(void);
 bool bloodcast_kwin_front(char **app, char **title);
+const char *bloodcast_kwin_apps(void);
 void bloodcast_kwin_raise_own(void);

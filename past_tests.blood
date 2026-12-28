@@ -1,0 +1,82 @@
+namespace bloodcast
+
+fn typed(mut s: State, text: str) { update(mut s, .SetQuery(text.clone())) }
+
+test "up brings back the searches before, the newest first" {
+    let s = State { os: .Mac, now: 1000 }
+    rebuild(mut s)
+    update(mut s, .Move(-1))
+    assert s.query == "" && s.recalled == 0u64
+    typed(mut s, "12*3")
+    update(mut s, .ActivateSelected)
+    assert s.past == ["12*3"]
+    reset_after_hide(mut s)
+    // One that was only looked at counts too, but no single letter.
+    typed(mut s, "tokyo")
+    update(mut s, .Hide)
+    typed(mut s, "x")
+    update(mut s, .Hide)
+    assert s.query == "" && s.past == ["tokyo", "12*3"]
+    update(mut s, .Move(-1))
+    assert s.query == "tokyo" && s.results.len() > 0u64 && spoken_selection(s).starts_with("tokyo. ")
+    update(mut s, .Move(-1))
+    assert s.query == "12*3" && s.results[0].kind is .Calculator
+    update(mut s, .Move(-1))
+    assert s.query == "12*3" && s.sel == 0u64
+    // Leaving it as it is changes nothing about the order, and choosing it makes it the newest.
+    update(mut s, .Hide)
+    assert s.past == ["tokyo", "12*3"]
+    update(mut s, .Move(-1))
+    update(mut s, .Move(-1))
+    update(mut s, .ActivateSelected)
+    assert s.past == ["12*3", "tokyo"]
+    let next = State { os: .Mac }
+    assert unpack(mut next, pack(s)) && next.past == s.past
+}
+
+test "up brings nothing back once something was typed or the selection moved" {
+    let s = State { os: .Mac, past: ["tokyo", "berlin"] }
+    typed(mut s, "help")
+    update(mut s, .Move(-1))
+    assert s.query == "help"
+    typed(mut s, "")
+    assert s.results.len() > 1u64
+    update(mut s, .Move(1))
+    update(mut s, .Move(-1))
+    update(mut s, .Move(-1))
+    assert s.query == "" && s.sel == 0u64
+    // Down goes on into what the search that is back finds.
+    typed(mut s, "")
+    update(mut s, .Move(-1))
+    assert s.query == "tokyo"
+    typed(mut s, "tokyo ")
+    update(mut s, .Move(-1))
+    assert s.query == "tokyo "
+    // Another view has its own words.
+    update(mut s, .SetMode(.Clipboard))
+    typed(mut s, "")
+    update(mut s, .Move(-1))
+    assert s.query == ""
+}
+
+test "a search for a command is forgotten with it, and answers to questions are never kept" {
+    let s = State { os: .Mac }
+    typed(mut s, "> ls -l")
+    update(mut s, .ActivateSelected)
+    assert s.past == ["> ls -l"] && s.lines == ["ls -l"]
+    forget_line(mut s, "ls -l")
+    assert s.past.len() == 0u64 && s.lines.len() == 0u64
+    run_item(mut s, "", ask_link(""))
+    typed(mut s, "secret")
+    update(mut s, .Hide)
+    reset_after_hide(mut s)
+    assert !s.past.contains("secret")
+    for i in 0..40u64 {
+        typed(mut s, "search $i")
+        update(mut s, .Hide)
+    }
+    assert s.past.len() == 30u64 && s.past[0] == "search 39"
+    // Without them it comes from a Bloodcast before this one.
+    let old = State { os: .Mac }
+    assert unpack(mut old, "5\t0\t0\t\t0\t0\t\t0\t\t\t0\t1\t2\t9\t0\t\nls") && old.lines == ["ls"] && old.past.len() == 0u64
+}

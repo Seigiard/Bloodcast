@@ -32,6 +32,9 @@ typedef struct {
 // NULL without a usable graphics driver. `*why` then says so in a few words, for the log.
 BloodcastGpu *bloodcast_gpu_create(const BloodcastSurface *on, const char **why);
 void bloodcast_gpu_destroy(BloodcastGpu *g);
+// Draws one of everything where nobody sees it, so that the driver has made its own programs of ours by the time a window
+// of that kind opens.
+void bloodcast_gpu_prepare(BloodcastGpuKind kind, void *display);
 void bloodcast_gpu_resize(BloodcastGpu *g, float w_pt, float h_pt, float scale, float margin_pt);
 
 // A visual with alpha that every driver can draw to, or 0. Asked before the window is made.

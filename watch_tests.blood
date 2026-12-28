@@ -1,0 +1,116 @@
+namespace bloodcast
+
+priv const NOON: i64 = 1700000000
+
+/// A palette with the system actions, and nothing typed.
+priv fn watch_desk() -> State {
+    let s = State { now: NOON, home: "/home/me", system: builtin_system(.Linux, Desk {}) }
+    s.prefs.files = false
+    rebuild(mut s)
+    s
+}
+
+priv fn row_of(s: State) -> Option<ResultItem> { s.results.get_cloned(s.results.find_index(|r| is_watch(r))?) }
+
+/// Press it, as `carry_watch` does.
+priv fn press(mut s: State) {
+    s.watch = .Some(press_watch(s.watch, s.now))
+    rebuild(mut s)
+}
+
+test "the stopwatch starts, pauses and goes on" {
+    let w = press_watch(.None, NOON)
+    assert w == Watch { since: NOON } && w.shows(NOON + 83) == 83 && watch_text(w, NOON + 83) == "1:23"
+    let paused = press_watch(.Some(w), NOON + 83)
+    assert paused == Watch { had: 83 } && paused.shows(NOON + 5000) == 83
+    let on = press_watch(.Some(paused), NOON + 5000)
+    assert on.shows(NOON + 5007) == 90 && watch_text(on, NOON + 5007 + 3600) == "1:01:30"
+    // Paused in the second it was started, it is still there.
+    assert press_watch(.Some(w), NOON) == Watch {}
+    // The clock of the computer was set back.
+    assert w.shows(NOON - 100) == 0 && on.shows(NOON) == 83
+}
+
+test "it is a system action until it runs, and stands on top then" {
+    let s = watch_desk()
+    assert row_of(s) is .Some(r) && r.section == "System actions" && r.note == "" && primary_label(s, r) == "Start"
+    press(mut s)
+    set_timer(mut s, Timer { secs: 600, name: "Tea" }, NOON)
+    rebuild(mut s)
+    assert is_watch(s.results[0]) && s.results[0].section == "Timers" && s.results[0].note == "0:00" && s.results[1].title == "Tea" && s.results[1].section == "Timers"
+    assert s.results.filter(|r| is_watch(r)).len() == 1u64 && primary_label(s, s.results[0]) == "Pause"
+    s.dirty = false
+    tick(mut s, NOON + 65)
+    assert s.results[0].note == "1:05" && s.results[1].note == "8:55 left" && s.dirty
+    press(mut s)
+    s.timers.clear()
+    s.dirty = false
+    tick(mut s, NOON + 99)
+    assert !s.dirty && s.results[0].note == "Paused at 1:05" && primary_label(s, s.results[0]) == "Resume"
+    // Also as a favorite, which it is by its name.
+    s.favorites = [WATCH_KEY]
+    rebuild(mut s)
+    assert is_watch(s.results[0]) && s.results[0].section == "Timers" && s.results.filter(|r| is_watch(r)).len() == 1u64
+}
+
+test "it is found by what people call it" {
+    let s = watch_desk()
+    for q in ["stopwatch", "stop watch", "stopw", "start stopwatch", "chronometer", "new stopwatch"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results.len() > 0u64 && is_watch(s.results[0])
+    }
+    press(mut s)
+    for q in ["pause stopwatch", "reset stopwatch", "stopwatch"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert is_watch(s.results[0]) && s.results[0].note == "0:00"
+    }
+    // Whoever has a timer and types this wants to stop it, and not to start something.
+    s.watch = .None
+    set_timer(mut s, Timer { secs: 600, name: "Tea" }, NOON)
+    update(mut s, .SetQuery("stop"))
+    assert s.results[0].title == "Tea" && s.results.any(|r| is_watch(r))
+}
+
+test "its time can be copied, and it can be taken off" {
+    let s = watch_desk()
+    update(mut s, .SetQuery("stopwatch"))
+    open_actions(mut s, .None)
+    assert !s.menu.items.any(|m| m.label == "Reset" || m.label == "Copy Time") && second_label(s, s.results[0]) == ""
+    update(mut s, .CloseMenu)
+    press(mut s)
+    tick(mut s, NOON + 65)
+    assert second_label(s, s.results[0]) == "Copy"
+    open_actions(mut s, .None)
+    let at = s.menu.items.find_index(|m| m.label == "Copy Time") ?? 0u64
+    assert at == 1u64 && s.menu.items[2].label == "Reset"
+    // The menu was open for a while.
+    tick(mut s, NOON + 70)
+    update(mut s, .Pick(at))
+    assert s.action == Action.Copy("1:10")
+    s.action = .None
+    open_actions(mut s, .None)
+    update(mut s, .Pick(2))
+    assert s.watch is .None && s.timers_dirty && s.status == "Stopwatch reset" && s.results[0].note == ""
+}
+
+test "a screen reader is not told every second" {
+    let s = watch_desk()
+    press(mut s)
+    s.now = NOON + 59
+    assert spoken_watch(s) == "running"
+    s.now = NOON + 185
+    assert spoken_watch(s) == "running for 3 minutes"
+    press(mut s)
+    assert spoken_watch(s) == "paused at 3 minutes 5 seconds"
+}
+
+test "it goes on after a rest" {
+    let all: Vec<Option<Watch>> = [.None, .Some(Watch { since: NOON, had: 65 }), .Some(Watch { had: 7 }), .Some(Watch {})]
+    for w in all {
+        assert read_watch(kept_watch(w)) == .Some(w)
+        let s = State { watch: w, lines: ["ls"] }
+        let next = State {}
+        assert unpack(mut next, pack(s)) && next.watch == w && next.lines == ["ls"]
+    }
+    for bad in ["1", "x 1", "1 -5", "-1 0", "1 2 3", "1  2", " ", "999999999999999 1"] { assert read_watch(bad) is .None }
+}

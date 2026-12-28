@@ -141,6 +141,9 @@ static size_t look(struct window *windows, size_t most, struct box *rooms, size_
         uint32_t on = desk;
         numbers(w, ATOM("_NET_WM_DESKTOP"), &on, 1);
         o->away = on != desk && on != UINT32_MAX;
+        uint32_t pid = 0;
+        numbers(w, ATOM("_NET_WM_PID"), &pid, 1);
+        o->pid = (int)pid;
         text_prop(w, o->title, sizeof o->title, "_NET_WM_NAME", "WM_NAME");
         size_t size = 0;
         char *class = bloodcast_x_property(w, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, &size);

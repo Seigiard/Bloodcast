@@ -11,7 +11,7 @@ priv fn rows(s: State) -> str { std.text.join(["${r.title}|${r.note}" for r in s
 
 test "an app and its helpers are one row, and so is a program and what it started of itself" {
     let s = looked(.Mac, MADE_UP_PROCESSES)
-    assert rows(s) == "Browser|1.3 GB  ·  0% CPU  ·  3 processes\nNotes|180.0 MB  ·  0% CPU\nnode|73.0 MB  ·  0% CPU  ·  2 processes\nzsh|2.1 MB  ·  0% CPU"
+    assert rows(s) == "Browser|1.3 GB  ·  0% CPU  ·  3 processes\nNotes|180.0 MB  ·  0% CPU\nnode|Ports 3000, 9229  ·  73.0 MB  ·  0% CPU  ·  2 processes\nzsh|2.1 MB  ·  0% CPU"
     // The one that the others belong to is the one to stop.
     assert s.processes.all.map(|p| p.pid) == [400, 500, 600, 620]
 }
@@ -79,6 +79,39 @@ test "a process is found by its app, its file and its number" {
     }
     update(mut s, .SetQuery("nothing like it"))
     assert s.results.len() == 0u64
+}
+
+test "a program is found by the port it listens on" {
+    for (typed, port) in [("port 3000", "3000"), ("kill port 3000", "3000"), (":3000", "3000"), ("localhost:3000", "3000"), ("What is on  port 80", "80"), ("port", ""), ("kill port", ""), ("open ports", "")] { assert asked_port(typed) == .Some(port.clone()) }
+    for typed in ["", "3000", "portal", "port 70000", "port 0", "port x", ":", "a:3000", "import 3000", "ports 3000", "port 30 00"] { assert asked_port(typed) is .None }
+    let told = "10\t1\t0\t9000000\t/bin/node\t3000,3000\n11\t1\t0\t2000000\t/bin/python3\t30001\n12\t1\t0\t1000000\t/bin/redis-server\t6379,16379,26379,1\n13\t1\t0\t5000000\t/bin/zsh\n"
+    let s = looked(.Linux, told)
+    for (q, title) in [("port 3000", "node|python3"), (":30001", "python3"), ("port 63", "redis-server"), ("6379", "redis-server"), ("port", "redis-server|node|python3"), ("port 8080", "")] {
+        update(mut s, .SetQuery(q.clone()))
+        assert std.text.join([r.title.clone() for r in s.results], "|") == title
+    }
+    assert empty_subtitle(s) == "No program of yours listens on port 8080"
+    update(mut s, .SetQuery(""))
+    assert s.results[0].note == "Port 3000  ·  9.0 MB  ·  0% CPU" && s.results[3].note == "Ports 1, 6379, 16379…  ·  1.0 MB  ·  0% CPU"
+    update(mut s, .OpenActions)
+    assert s.menu.items[1].label == "Open localhost:3000" && s.menu.items[1].act is .Run(.Open(_))
+    update(mut s, .CloseMenu)
+    s.only = "port"
+    rebuild(mut s)
+    assert s.results.len() == 3u64 && s.results[0].title == "redis-server" && s.results[0].section == "Lowest port first"
+}
+
+test "the search leads to what listens on a port" {
+    let s = State {}
+    update(mut s, .SetQuery("kill port 3000"))
+    assert s.results[0].title == "What Listens on Port 3000" && primary_label(s, s.results[0]) == "Open"
+    update(mut s, .ActivateSelected)
+    assert s.mode is .Processes && s.query == "port 3000"
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("localhost:3000"))
+    assert s.results.len() > 1u64 && s.results[0].action == Action.Open("http://localhost:3000") && s.results[1].title == "What Listens on Port 3000"
+    update(mut s, .SetQuery("open ports"))
+    assert s.results.any(|r| r.title == "Programs That Listen on a Port")
 }
 
 test "scripts and tools that lie in one app are programs of their own" {

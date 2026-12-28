@@ -60,6 +60,8 @@ pub fn mac_system() -> Vec<SystemEntry> {
         SystemEntry { name: "Toggle Dark Mode", command: "/usr/bin/osascript -e 'tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode'", symbol: "contrast" }
         SystemEntry { name: "Toggle Wi-Fi", command: "d=$$(/usr/sbin/networksetup -listallhardwareports | /usr/bin/awk '/Wi-Fi/ { getline; print $$2; exit }'); if /usr/sbin/networksetup -getairportpower \"$$d\" | /usr/bin/grep -q 'On$$'; then s=off; else s=on; fi; /usr/sbin/networksetup -setairportpower \"$$d\" $$s", symbol: "wifi" }
         SystemEntry { name: "Toggle Stage Manager", command: "if [ \"$$(/usr/bin/defaults read com.apple.WindowManager GloballyEnabled 2>/dev/null)\" = 1 ]; then s=false; else s=true; fi; /usr/bin/defaults write com.apple.WindowManager GloballyEnabled -bool $$s", symbol: "stage" }
+        // What the Finder shows, it reads when it starts. Its windows come back.
+        SystemEntry { name: "Toggle Hidden Files", command: "case $$(/usr/bin/defaults read com.apple.finder AppleShowAllFiles 2>/dev/null) in 1|[TtYy]*) s=false;; *) s=true;; esac; /usr/bin/defaults write com.apple.finder AppleShowAllFiles -bool $$s && /usr/bin/killall Finder", symbol: "eye" }
         SystemEntry { name: "Show Desktop", command: "/usr/bin/open -a 'Mission Control' --args 1", symbol: "monitor" }
         SystemEntry { name: "Eject All Disks", command: "/usr/bin/osascript -e 'tell application \"Finder\" to if (count of (disks whose ejectable is true)) > 0 then eject (disks whose ejectable is true)'", symbol: "eject" }
         SystemEntry { name: "Open Trash", command: "/usr/bin/open ~/.Trash", symbol: "trash" }
@@ -150,7 +152,7 @@ Finder|File Manager, Explorer
 Messages|iMessage SMS Chat
 Mail|Email
 TextEdit|Text Editor, Notepad, WordPad
-Screenshot|Screen Recording, Snipping Tool
+Screenshot|Screen Recording, Record Screen, Take a Screenshot, Snipping Tool
 Preview|PDF Image Viewer
 Safari|Web Browser
 Disk Utility|Format Partition Erase
@@ -158,7 +160,7 @@ Digital Color Meter|Color Picker Eyedropper
 Contacts|Address Book
 Console|Logs
 Keychain Access|Certificates
-QuickTime Player|Video Player, Screen Recording
+QuickTime Player|Video Player, Screen Recording, Record Screen
 Voice Memos|Audio Recorder
 Clock|Alarm Stopwatch, World Clock, Countdown"
 

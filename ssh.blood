@@ -1,0 +1,150 @@
+/// `ssh` in the search lists the computers that `~/.ssh/config` knows by name, and connects to one in the terminal.
+/// The file is read when somebody types that, and forgotten when the palette closes.
+namespace bloodcast
+
+priv const MOST_HOSTS: u64 = 500
+priv const MOST_CONFIG: u64 = 1048576
+/// Files that include others.
+priv const MOST_INCLUDES: u64 = 40
+
+@derive(Eq)
+pub struct SshHost {
+    pub name: str
+    /// What it stands for, where the file says so.
+    pub user: str = ""
+    pub address: str = ""
+}
+
+pub struct SshBook {
+    pub all: Vec<SshHost> = []
+    pub read: bool = false
+}
+
+/// What is looked for in `ssh web` and `ssh to web`, which is nothing yet in `ssh`.
+pub fn asked_host(typed: str) -> Option<str> {
+    let words = [w.clone() for w in typed.split(" ") if w.len() > 0u64]
+    if words.len() == 0u64 || !eq_ci(words[0], "ssh") { return .None }
+    let from: u64 = if words.len() > 1u64 && eq_ci(words[1], "to") { 2 } else { 1 }
+    .Some(std.text.join([words[i].clone() for i in from..words.len()], " "))
+}
+
+/// A line of the file as its keyword and the rest, as in `HostName example.org` and `HostName=example.org`.
+priv fn config_line(line: str) -> (str, str) {
+    let t = line.trim()
+    if t.len() == 0u64 || t.starts_with("#") { return ("", "") }
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) != 32u8 && t.byte(end) != 9u8 && t.byte(end) != 61u8 { end += 1 }
+    let rest = t[end..].trim()
+    if rest.starts_with("=") { rest = rest[1u64..].trim() }
+    (t[0u64..end].lower(), rest)
+}
+
+/// The parts of a value. One with a space in it is in quotes.
+priv fn config_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("\"")
+    for i in 0..parts.len() {
+        if i % 2u64 == 1u64 { if parts[i].len() > 0u64 { out.push(parts[i].clone()) } } else { for w in parts[i].replace("\t", " ").split(" ") { if w.len() > 0u64 { out.push(w.clone()) } } }
+    }
+    out
+}
+
+/// The computers named in `text`, added to `out`, and the other files that it includes. A pattern such as `*.example.org`
+/// is no name, and what counts for a name is what is said about it first.
+pub fn read_hosts(mut out: Vec<SshHost>, text: str) -> Vec<str> {
+    let includes: Vec<str> = []
+    let now: Vec<u64> = []
+    for line in text.lines() {
+        let (key, value) = config_line(line)
+        match key {
+            "host" => {
+                now.clear()
+                for name in config_words(value) {
+                    if name.contains("*") || name.contains("?") || name.starts_with("!") || name.starts_with("-") || out.len() >= MOST_HOSTS { continue }
+                    if out.find_index(|h| h.name == name) is .Some(at) { now.push(at) } else {
+                        now.push(out.len())
+                        out.push(SshHost { name: name.clone() })
+                    }
+                }
+            }
+            "match" => now.clear(),
+            "hostname" => for at in now { if out[at].address.len() == 0u64 { out[at].address = value.replace("\"", "").replace("%h", out[at].name) } }
+            "user" => for at in now { if out[at].user.len() == 0u64 { out[at].user = value.replace("\"", "") } }
+            "include" => for path in config_words(value) { includes.push(path.clone()) }
+            _ => {}
+        }
+    }
+    includes
+}
+
+/// The files that `include` stands for: one, or those of a folder that fit a `*` in the last part.
+priv fn included(dir: str, home: str, include: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = if include.starts_with("~/") { "$home${include[1u64..]}" } else if include.starts_with("/") { include.clone() } else { "$dir/$include" }
+    let last = file_name(path)
+    if !last.contains("*") { return [path] }
+    let ends = last.split("*")
+    let folder = path[0u64..path.len() - last.len()].clone()
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+    let out: Vec<str> = [e.name.clone() for e in entries if ends.len() == 2u64 && e.name.len() >= last.len() - 1u64 && e.name.starts_with(ends[0]) && e.name.ends_with(ends[1]) && !e.name.starts_with(".")]
+    out.sort()
+    ["$folder$name" for name in out]
+}
+
+pub fn load_hosts(home: str) -> Vec<SshHost> needs { std.sys.Fs } {
+    let out: Vec<SshHost> = []
+    if home.len() == 0u64 { return out }
+    let dir = "$home/.ssh"
+    let files: Vec<str> = ["$dir/config"]
+    let at: u64 = 0
+    while at < files.len() && at < MOST_INCLUDES {
+        for more in read_hosts(mut out, small_file(files[at], MOST_CONFIG)) { for f in included(dir, home, more) { if !files.contains(f) { files.push(f.clone()) } } }
+        at += 1
+    }
+    out
+}
+
+/// Whether the search asks for computers, and the file was not read yet.
+pub fn hosts_pending(s: State) -> bool { s.mode is .All && !s.ssh.read && !is_busy(s) && asked_host(s.query) is .Some(_) }
+
+/// Read them once they are asked for.
+fn poll_hosts(mut s: State, visible: bool) needs { std.sys.Fs } {
+    if !visible || !hosts_pending(s) { return }
+    s.ssh = SshBook { all: if s.sandbox { [SshHost { name: "web-server", user: "deploy", address: "web.example.org" }] } else { load_hosts(s.home) }, read: true }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+/// Whether `text` can be typed after `ssh` as it is.
+priv fn is_server(text: str) -> bool {
+    if text.len() == 0u64 || text.starts_with("-") || text.starts_with("@") || text.ends_with("@") { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        // Letters, digits and @ - . : _ [ ] %
+        if !(is_alpha(b) || (b >= 48u8 && b <= 58u8) || b == 64u8 || b == 45u8 || b == 46u8 || b == 95u8 || b == 91u8 || b == 93u8 || b == 37u8) { return false }
+    }
+    true
+}
+
+pub fn add_hosts(mut out: Vec<ResultItem>, s: State, typed: str, score: i64) {
+    let .Some(wanted) = asked_host(typed) else { return }
+    let f = search_for(s, wanted)
+    let same = false
+    for i in 0..s.ssh.all.len() {
+        let h = s.ssh.all[i]
+        let fit: Option<i64> = if wanted.len() == 0u64 { .Some(0) } else { rank(f, fit_score(f, h.name, "${h.user} ${h.address}"), 0, "") }
+        let .Some(n) = fit else { continue }
+        if eq_ci(h.name, wanted) { same = true }
+        let to = if h.address.len() == 0u64 { "" } else if h.user.len() > 0u64 { "${h.user}@${h.address}" } else { h.address.clone() }
+        out.push(ResultItem { kind: .Command, title: h.name.clone(), note: if to.len() > 0u64 { to } else { "SSH" }, payload: "terminal", action: .RunInTerminal("ssh ${if is_server(h.name) { h.name.clone() } else { shell_quoted(h.name) }}"), score: score + n, order: i })
+    }
+    // Any other one, by its address.
+    if !same && is_server(wanted) && s.ssh.read { out.push(ResultItem { kind: .Command, title: "Connect to $wanted", note: "SSH", payload: "terminal", action: .RunInTerminal("ssh $wanted"), score: if wanted.contains("@") || wanted.contains(".") { score } else { score - 400 } }) }
+}
+
+/// What else there is to do with a line that Return runs in the terminal.
+pub fn line_actions(line: str) -> Vec<MenuItem> {
+    [
+        MenuItem { label: "Copy Command", act: .Run(.Copy(line.clone())), hint: "⌘↩" }
+        MenuItem { label: "Save as Command…", act: .Run(ask_command(line)) }
+    ]
+}

@@ -31,12 +31,24 @@ pub struct Clip {
     /// The clipboard change it came with, so that it can be found again when its mark comes late.
     pub stamp: i64 = 0
     pub image: Picture = Picture {}
+    /// These are files, and `text` has the path of each on a line.
+    pub files: bool = false
     /// Its place among the pinned copies, counted from 1, or 0 when it is not pinned.
     pub pin: u64 = 0
 }
 
 /// Whether two copies are of the same thing.
-pub fn Clip.same(a: Clip, b: Clip) -> bool { a.image.id == b.image.id && (a.image.id != 0u64 || a.text == b.text) }
+pub fn Clip.same(a: Clip, b: Clip) -> bool { a.image.id == b.image.id && a.files == b.files && (a.image.id != 0u64 || a.text == b.text) }
+
+/// Whether it can be used wherever a text can.
+pub fn Clip.is_words(c: Clip) -> bool { c.image.id == 0u64 && !c.files }
+
+/// What the history calls it and finds it by.
+pub fn Clip.title(c: Clip) -> str {
+    if !c.files { return c.text.clone() }
+    let names = [file_name(p) for p in c.text.lines()]
+    if names.len() == 1u64 { names[0].clone() } else { "${names.len()} files: ${std.text.join(names, ", ")}" }
+}
 
 /// A number that most likely no other text has.
 pub fn text_number(text: str) -> i64 {
@@ -128,9 +140,9 @@ pub fn is_link(text: str) -> bool {
     t.len() > host
 }
 
-/// What a copy is: `image`, `link`, `color` or `text`.
+/// What a copy is: `image`, `file`, `link`, `color` or `text`.
 pub fn clip_kind(c: Clip) -> str {
-    if c.image.id != 0u64 { "image" } else if is_link(c.text) { "link" } else if hex_color(c.text) is .Some(_) { "color" } else { "text" }
+    if c.image.id != 0u64 { "image" } else if c.files { "file" } else if is_link(c.text) { "link" } else if hex_color(c.text) is .Some(_) { "color" } else { "text" }
 }
 
 /// Bytes as macOS counts them, in thousands.

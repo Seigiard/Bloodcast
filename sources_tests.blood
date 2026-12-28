@@ -106,14 +106,14 @@ test "a new link gets a line of its own, whatever the file ends with" {
 
 test "built-in sources are complete" {
     let sys = builtin_system(.Mac, Desk {})
-    assert sys.len() == 36u64
+    assert sys.len() == 38u64
     for i in 0..sys.len() {
         assert sys[i].name.len() > 0u64
         assert (sys[i].command.len() > 0u64) != (sys[i].deed is .Some(_))
         assert sys[i].symbol.len() > 0u64
     }
     let cmds = builtin_commands()
-    assert std.text.join([c.kind.clone() for c in cmds], " ") == "clipboard files screenshots snippets emoji windows menus bookmarks processes new-snippet new-link settings import shortcuts guide about reload"
+    assert std.text.join([c.kind.clone() for c in cmds], " ") == "clipboard files screenshots snippets emoji windows menus bookmarks projects processes notes downloads command new-note new-snippet new-link new-script settings import shortcuts examples guide about reload"
     for en in sys {
         let ends = en.name == "Restart" || en.name == "Shut Down" || en.name == "Log Out" || en.name == "Empty Trash" || en.name.starts_with("Quit ") || en.name == "Clear Clipboard History"
         assert en.confirm == ends

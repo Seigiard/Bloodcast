@@ -1,0 +1,277 @@
+/// Walking through folders: a path with a slash at the end of a folder lists what is in it, and Tab goes on from there.
+/// And what came into Downloads last.
+namespace bloodcast
+
+/// A file or a folder in the one that is typed.
+pub struct Inside {
+    pub name: str
+    pub folder: bool = false
+    /// The name without accents, to look for and to sort by.
+    pub plain: str = ""
+    /// Since when it is there, in seconds since 1970, if that was asked for.
+    pub since: i64 = 0
+}
+
+/// The folder of the path that is typed, `""` for none, and what is in it once `read`.
+pub struct Folder {
+    pub path: str = ""
+    /// The newest come first, instead of folders and then names.
+    pub dated: bool = false
+    pub read: bool = false
+    /// Bloodcast may not look into it.
+    pub shut: bool = false
+    pub inside: Vec<Inside> = []
+}
+
+/// More of one folder are not listed: whoever looks for something there types on.
+priv const MOST_INSIDE: u64 = 400
+
+/// The home folder that the self-check walks through.
+const SOME_FOLDER: str = "+\ndDocuments\ndDownloads\ndPictures\ndMusic\nfplan.md\nfbudget 10.ods\nfbudget 9.ods\nf.profile\n"
+
+/// What a typed path asks to see: the folder up to its last slash, as it is typed and where it really is, and the start
+/// of a name after it.
+pub struct Walk {
+    pub lead: str
+    pub folder: str
+    pub rest: str
+}
+
+/// `~/Documents/le` is on its way to something in Documents.
+pub fn walk_of(typed: str, home: str) -> Option<Walk> {
+    let v = typed.trim_start().clone()
+    // As a terminal or Finder copies it.
+    for sign in ["'", "\""] {
+        if !v.starts_with(sign) { continue }
+        v = v[1u64..].clone()
+        if v.ends_with(sign) { v = v[0u64..v.len() - 1u64].clone() }
+        break
+    }
+    if !(v.starts_with("~/") || v.starts_with("/")) || v.starts_with("//") || v.len() > 1000u64 || v.contains("\n") { return .None }
+    v = v.replace("\\ ", " ")
+    let at = v.len()
+    while v.byte(at - 1u64) != 47u8 { at -= 1u64 }
+    let lead = v[0u64..at].clone()
+    let folder = if lead.starts_with("~") { "$home${lead[1u64..]}" } else { lead.clone() }
+    while folder.len() > 1u64 && folder.ends_with("/") { folder = folder[0u64..folder.len() - 1u64].clone() }
+    .Some(Walk { lead, folder, rest: v[at..].clone() })
+}
+
+/// The walk that is on screen: what is typed, once its folder was asked for.
+priv fn walk_now(s: State) -> Option<Walk> {
+    if !can_walk(s) || s.look.folder.path.len() == 0u64 || s.look.folder.dated { return .None }
+    let w = walk_of(s.query, s.home)?
+    if w.folder == s.look.folder.path { .Some(w) } else { .None }
+}
+
+/// A view that shows one kind of file has no use for the others.
+priv fn can_walk(s: State) -> bool { (s.mode is .All && (!is_busy(s) || asks_folder(s))) || (s.mode is .Files && s.only.len() == 0u64) }
+
+pub fn is_walking(s: State) -> bool { walk_now(s) is .Some(_) }
+
+/// What there is to say about a folder that shows nothing.
+priv fn bare_note(f: Folder) -> str {
+    if !f.read { "" } else if f.shut { "Bloodcast may not look into it" } else if f.inside.len() == 0u64 { "Empty" } else if f.inside.all(|e| e.name.starts_with(".")) { "Only hidden files" } else { "" }
+}
+
+/// The folder itself or whatever is at the typed path, then what the folder has: names that begin with what is typed, and
+/// then those that have it in them. Hidden files need their dot, and with it there are only those. `None` when nothing
+/// is there, or no path is typed.
+pub fn walk_rows(s: State) -> Option<Vec<ResultItem>> {
+    if latest_rows(s) is .Some(rows) { return .Some(rows) }
+    let out: Vec<ResultItem> = []
+    let w = walk_now(s)?
+    let section = if w.lead.len() > 1u64 { w.lead[0u64..w.lead.len() - 1u64].clone() } else { w.lead.clone() }
+    let q = plain(w.rest).trim().clone()
+    if here_row(s, section) is .Some(r) {
+        // A folder with its slash is the one that the others are in.
+        if q.len() == 0u64 {
+            r.section = "Folder"
+            let bare = bare_note(s.look.folder)
+            if bare.len() > 0u64 { r.note = bare }
+        }
+        out.push(r)
+    }
+    let hidden = q.starts_with(".")
+    let later: Vec<ResultItem> = []
+    let first = out.len()
+    let left_out: u64 = 0
+    for e in s.look.folder.inside {
+        if e.name.starts_with(".") != hidden { continue }
+        let .Some(at) = find_ci(q, e.plain, 0u64) else { continue }
+        let path = path_in(w.folder, e.name)
+        if s.look.here == path && out.len() > 0u64 { continue }
+        let row = ResultItem { kind: .File, title: e.name.clone(), note: if e.folder { "Folder" } else { "" }, payload: path.clone(), action: .Open(path), section: section.clone() }
+        if at > 0u64 && hidden { continue }
+        if at == 0u64 && out.len() < MOST_INSIDE { out.push(row) } else if at > 0u64 && later.len() < MOST_INSIDE { later.push(row) } else { left_out += 1u64 }
+    }
+    for r in later { if out.len() < MOST_INSIDE { out.push(r.clone()) } else { left_out += 1u64 } }
+    let n = out.len() - first
+    for i in 0..out.len() {
+        out[i].order = i
+        if left_out > 0u64 && i >= first { out[i].section = "$section, $n of ${n + left_out}" }
+    }
+    if out.len() == 0u64 { .None } else { .Some(out) }
+}
+
+/// The folder of the typed path and those in it, each with its section, while the palette asks for a folder.
+pub fn walked_folders(s: State) -> Option<Vec<(str, str)>> {
+    let w = walk_now(s)?
+    let q = plain(w.rest).trim().clone()
+    let out: Vec<(str, str)> = []
+    let later: Vec<(str, str)> = []
+    if q.len() == 0u64 && s.look.folder.read && !s.look.folder.shut { out.push((w.folder.clone(), "This folder")) }
+    for e in s.look.folder.inside {
+        if !e.folder || e.name.starts_with(".") != q.starts_with(".") || out.len() >= MOST_INSIDE { continue }
+        let .Some(at) = find_ci(q, e.plain, 0u64) else { continue }
+        let row = (path_in(w.folder, e.name), in_home(w.folder, s.home))
+        if at == 0u64 { out.push(row) } else { later.push(row) }
+    }
+    for r in later { if out.len() < MOST_INSIDE { out.push(r.clone()) } }
+    .Some(out)
+}
+
+/// What Tab makes of the typed path: the selected row, with a slash after a folder, or with `back` the folder around.
+/// `None` when that changes nothing.
+pub fn walked_to(s: State, back: bool) -> Option<str> {
+    if !back && can_walk(s) && s.query.trim() == "~" { return .Some("~/") }
+    if !back && asks_folder(s) {
+        let path = chosen_folder(s)
+        let to = search_inside(s, path)
+        return if path.len() == 0u64 || to == s.query { .None } else { .Some(to) }
+    }
+    if !back && asks_latest(s) && s.look.folder.dated {
+        let item = s.results.get_cloned(s.sel)?
+        return if item.kind is .File && is_folder(s, item.payload) { .Some(search_inside(s, item.payload)) } else { .None }
+    }
+    let w = walk_now(s)?
+    if back {
+        if w.rest.len() > 0u64 { return .Some(w.lead) }
+        let end = w.lead.len() - 1u64
+        while end > 0u64 && w.lead.byte(end - 1u64) != 47u8 { end -= 1u64 }
+        return if end == 0u64 { .None } else { .Some(w.lead[0u64..end].clone()) }
+    }
+    let item = s.results.get_cloned(s.sel)?
+    let name = file_name(item.payload)
+    // The folder that is open already stands in the first row.
+    if !(item.kind is .File) || item.payload != path_in(w.folder, name) { return .None }
+    let to = "${w.lead}$name${if is_folder(s, item.payload) { "/" } else { "" }}"
+    if to == s.query { .None } else { .Some(to) }
+}
+
+/// Whether Tab leads into the selected folder.
+pub fn can_go_in(s: State) -> bool { if walked_to(s, false) is .Some(to) { to.ends_with("/") } else { false } }
+
+/// Whether the file at `path`, which is on screen, is a folder to look into.
+pub fn is_folder(s: State, path: str) -> bool {
+    let folder = s.look.folder
+    s.folders.any(|f| f.path == path) || s.look.found.any(|f| f.kind == "d" && f.path == path) || folder.inside.any(|e| e.folder && path_in(folder.path, e.name) == path)
+}
+
+/// What the search says for what came last into Downloads.
+pub const LATEST: str = "latest downloads"
+priv const MOST_LATEST: u64 = 10
+
+/// Where the browser puts things, or `""`.
+priv fn downloads_of(s: State) -> str {
+    for f in s.folders { if f.name == "Downloads" || f.words.starts_with("Downloads") { return f.path.clone() } }
+    ""
+}
+
+/// `latest downloads` or `last download`.
+priv fn asks_latest(s: State) -> bool {
+    let words = std.text.ascii_lower_str(s.query.trim())
+    s.mode is .All && !is_busy(s) && ["latest", "last", "newest", "recent", "new", "my latest", "my last"].any(|w| words == "$w download" || words == "$w downloads")
+}
+
+/// A file that is still on its way.
+priv fn is_partial(name: str) -> bool { [".part", ".crdownload", ".download", ".partial", ".opdownload"].any(|end| name.ends_with(end)) }
+
+/// The newest things in Downloads, or the folder when there are none. `None` when nobody asks for them.
+priv fn latest_rows(s: State) -> Option<Vec<ResultItem>> {
+    if !asks_latest(s) || !s.look.folder.dated || !s.look.folder.read { return .None }
+    let out: Vec<ResultItem> = []
+    let folder = s.look.folder.path.clone()
+    for e in s.look.folder.inside {
+        if out.len() >= MOST_LATEST { break }
+        if e.name.starts_with(".") || is_partial(e.name) { continue }
+        let path = path_in(folder, e.name)
+        out.push(ResultItem { kind: .File, title: e.name.clone(), note: ago(s.now, e.since), payload: path.clone(), action: .Open(path), section: "Latest downloads", order: out.len() })
+    }
+    if out.len() == 0u64 { out.push(ResultItem { kind: .File, title: file_name(folder), note: if s.look.folder.shut { bare_note(s.look.folder) } else { "Empty" }, payload: folder.clone(), action: .Open(folder), section: "Folder" }) }
+    .Some(out)
+}
+
+/// Whether the home folder is at `path` or somewhere in it: nobody means to throw that away.
+pub fn holds_home(s: State, path: str) -> bool { path == "/" || s.home == path || s.home.starts_with("$path/") }
+
+/// The file at `path` is gone.
+pub fn left_folder(mut s: State, path: str) {
+    if s.look.here == path { s.look.here = "" }
+    let folder = s.look.folder.path.clone()
+    s.look.folder.inside.retain(|e| path_in(folder, e.name) != path)
+}
+
+/// The search that lists what is in the folder at `path`.
+pub fn search_inside(s: State, path: str) -> str {
+    if path == "/" { "/" } else { "${in_home(path, s.home)}/" }
+}
+
+/// Which of two names without accents comes first, with the numbers in them by their size: `page 9` before `page 10`.
+priv fn name_order(a: str, b: str) -> i64 {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = digits_end(a, i)
+        let y = digits_end(b, j)
+        if x > i && y > j {
+            while i + 1u64 < x && a.byte(i) == 48u8 { i += 1u64 }
+            while j + 1u64 < y && b.byte(j) == 48u8 { j += 1u64 }
+            if x - i != y - j { return if x - i < y - j { -1 } else { 1 } }
+        }
+        let p = ascii_lower(a.byte(i))
+        let q = ascii_lower(b.byte(j))
+        if p != q { return if p < q { -1 } else { 1 } }
+        i += 1u64
+        j += 1u64
+    }
+    if i < a.len() { 1 } else if j < b.len() { -1 } else { 0 }
+}
+
+/// Take what `Native.folder` tells. Folders come first: there is more to see in them.
+fn take_folder(mut s: State, told: str) {
+    s.look.folder.read = true
+    s.look.folder.shut = told.starts_with("-")
+    s.look.folder.inside.clear()
+    for line in told.split("\n") {
+        if line.len() < 2u64 { continue }
+        let tab = line.find("\t") ?? 0u64
+        let name = line[if tab > 0u64 { tab + 1u64 } else { 1u64 }..].clone()
+        s.look.folder.inside.push(Inside { plain: plain(name), name, folder: line.starts_with("d"), since: if tab > 1u64 { whole_number(line[1u64..tab]) ?? 0 } else { 0 } })
+    }
+    if s.look.folder.dated {
+        s.look.folder.inside.sort_by { a, b => b.since.cmp(a.since) }
+        return
+    }
+    s.look.folder.inside.sort_by { a, b => if a.folder != b.folder { b.folder.cmp(a.folder) } else { name_order(a.plain, b.plain).cmp(0) } }
+}
+
+/// Have the folder of the typed path read when it is another one than before, and take what came.
+fn follow_walk(mut s: State) needs { Native } {
+    let dated = asks_latest(s)
+    let folder = if dated { downloads_of(s) } else if !can_walk(s) { "" } else if walk_of(s.query, s.home) is .Some(w) { w.folder.clone() } else { "" }
+    if folder != s.look.folder.path || dated != s.look.folder.dated {
+        s.look.folder = Folder { path: folder.clone(), dated }
+        // The self-check has a home of its own.
+        if s.sandbox { if folder.len() > 0u64 { take_folder(mut s, if folder == s.home { SOME_FOLDER } else { "?" }) } } else { Native.list_folder(if dated { 1u64 } else { 0u64 }, folder) }
+        rebuild_around(mut s)
+        s.dirty = true
+    }
+    if s.sandbox || folder.len() == 0u64 || s.look.folder.read { return }
+    let nothing: Vec<u8> = []
+    let n = Native.folder(mut nothing)
+    if n == 0u64 { return }
+    take_folder(mut s, text_from(n) { mut out => Native.folder(mut out) })
+    rebuild_around(mut s)
+    s.dirty = true
+}

@@ -1,0 +1,278 @@
+namespace bloodcast
+
+/// A palette with one app, `git` among its letters, and nothing typed.
+priv fn line_desk() -> State {
+    let s = State { home: "/Users/me" }
+    s.prefs.files = false
+    s.apps = [AppEntry { name: "Git Client", path: "/Applications/Git Client.app" }]
+    rebuild(mut s)
+    s
+}
+
+priv fn titles_of(s: State) -> Vec<str> { [r.title.clone() for r in s.results] }
+
+priv fn menu_labels(s: State) -> Vec<str> { [m.label.clone() for m in s.menu.items] }
+
+/// Type `query` and press Return. What starts gets the number `run`.
+priv fn run_line(mut s: State, query: str, run: u64) {
+    update(mut s, .SetQuery(query.clone()))
+    update(mut s, .ActivateSelected)
+    let act = s.action.clone()
+    let .RunShell(sh) = act else { return assert false }
+    s.action = .None
+    started(mut s, run, sh.name, .Showing)
+    show_printed(mut s, sh, run)
+}
+
+test "a command after > is the only thing that is found" {
+    for (typed, line) in [("> git status", "git status"), (">ls", "ls"), ("  >  ls -la  ", "ls -la"), (">", "")] { assert shell_line(typed) == .Some(line.clone()) }
+    for typed in ["git", "2 > 1", ""] { assert shell_line(typed) is .None }
+    let s = line_desk()
+    s.prefs.files = true
+    update(mut s, .SetQuery("> git status"))
+    assert titles_of(s) == ["git status"] && s.results[0].section == "Run a command" && s.results[0].payload == "terminal"
+    assert wanted_files(s) == "" && primary_label(s, s.results[0]) == "Run" && second_label(s, s.results[0]) == "Run in Terminal" && shown_command(s.results[0]) == ""
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.RunShell(Shell { name: "git status", command: "git status", users: true, printed: .Shown, typed: true })
+    update(mut s, .SecondAction)
+    assert s.action == Action.RunInTerminal("git status")
+    // Nothing else has these keys now.
+    let hints: Vec<str> = [h.1.clone() for h in key_hints(s)]
+    assert hints == ["Actions", "Run in Terminal"]
+    let m = s.mode
+    update(mut s, .CycleMode(false))
+    assert s.mode == m && s.query == "> git status"
+}
+
+test "a > alone says what it is for" {
+    let s = line_desk()
+    update(mut s, .SetQuery(">"))
+    assert s.results.len() == 0u64 && empty_title(s) == "Run a command" && empty_subtitle(s).contains("> df -h")
+    update(mut s, .OpenActions)
+    assert !s.menu.open
+}
+
+test "running a command is in the search too" {
+    let s = line_desk()
+    s.apps.push(AppEntry { name: "Terminal", path: "/System/Applications/Utilities/Terminal.app" })
+    update(mut s, .SetQuery("terminal"))
+    assert s.results[0].kind is .App && s.results[1].title == "Run a Command"
+    update(mut s, .SetQuery("run a command"))
+    update(mut s, .ActivateSelected)
+    assert is_typing_line(s) && s.query == "> " && empty_title(s) == "Run a command"
+}
+
+test "on Linux an app comes before the view that is called the same" {
+    let s = State { os: .Linux }
+    s.apps.push(AppEntry { name: "Console", path: "/usr/share/applications/org.gnome.Console.desktop", words: "command;prompt;cmd;commandline;run;shell;terminal" })
+    update(mut s, .SetQuery("files"))
+    assert s.results[0].kind is .Command
+    s.apps.push(AppEntry { name: "Files", path: "/usr/share/applications/org.gnome.Nautilus.desktop" })
+    for q in ["files", "fil"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0].kind is .App && s.results[1].kind is .Command && s.results[1].title == "Files"
+    }
+    for q in ["terminal", "term"] {
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0].title == "Console" && s.results.any(|x| x.title == "Run a Command")
+    }
+}
+
+test "commands typed before come back, the newest first" {
+    let s = line_desk()
+    for line in ["git status", "df -h", "git pull", "git status"] {
+        update(mut s, .SetQuery("> $line"))
+        update(mut s, .ActivateSelected)
+    }
+    update(mut s, .SetQuery(">"))
+    assert titles_of(s) == ["git status", "git pull", "df -h"] && s.results[0].section == "Recent"
+    update(mut s, .SetQuery("> git"))
+    assert titles_of(s) == ["git", "git status", "git pull"]
+    // The one that is typed out is there once.
+    update(mut s, .SetQuery("> git pull"))
+    assert titles_of(s) == ["git pull"] && completed_line(s) is .None
+    // Tab puts the selected one into the search.
+    update(mut s, .SetQuery("> pul"))
+    update(mut s, .Move(1))
+    assert completed_line(s) == .Some("git pull") && key_hints(s).any(|h| h.1 == "Edit")
+    let views = s.views
+    update(mut s, .CycleMode(false))
+    assert s.query == "> git pull" && s.views > views && s.mode is .All
+    update(mut s, .OpenActions)
+    let labels = menu_labels(s)
+    assert labels == ["Run", "Run and Copy Output", "Run in Terminal", "Copy Command", "Save as Command…", "Forget This Command"]
+    update(mut s, .Pick(5u64))
+    update(mut s, .SetQuery(">"))
+    assert titles_of(s) == ["git status", "df -h"]
+    // Bloodcast starts itself anew now and then, and nobody should notice.
+    s.clipboard = [Clip { text: "copy", at: 5 }]
+    let next = State {}
+    assert unpack(mut next, pack(s)) && next.lines == ["git status", "df -h"] && next.clipboard.len() == 1u64 && next.clipboard[0].text == "copy"
+    for i in 0..80u64 { remember_line(mut s, "echo $i") }
+    assert s.lines.len() == 50u64 && s.lines[0] == "echo 79"
+}
+
+test "what a command prints is followed while it runs" {
+    let s = line_desk()
+    run_line(mut s, "> ping example.com", 3u64)
+    assert is_showing(s) && s.results.len() == 0u64 && empty_subtitle(s) == "Running…" && s.lines == ["ping example.com"]
+    assert key_hints(s).any(|h| h.1 == "Stop")
+    let text = ""
+    for i in 0..40u64 { text.push("answer $i\n") }
+    take_text(mut s, text, text.len(), .None)
+    // The end is what one waits for.
+    assert s.sel == 39u64 && selection_in_view(s) && s.results[0].section == "ping example.com  ·  Running"
+    text.push("answer 40\n")
+    take_text(mut s, text, text.len(), .None)
+    assert s.sel == 40u64 && selection_in_view(s)
+    // Whoever reads further up stays there, until they come back to the end.
+    update(mut s, .Jump(-1))
+    text.push("answer 41\n")
+    take_text(mut s, text, text.len(), .None)
+    assert s.sel == 0u64 && s.scroll == 0.0 && s.results.len() == 42u64
+    update(mut s, .Jump(1))
+    text.push("answer 42\n")
+    take_text(mut s, text, text.len(), .Some(0u64))
+    assert s.sel == 42u64 && s.showing.over && s.results[0].section == "ping example.com" && s.status == ""
+    assert !key_hints(s).any(|h| h.1 == "Stop") && s.runs.len() == 0u64
+}
+
+test "a line that is read stays selected when those before it drop out" {
+    let s = line_desk()
+    run_line(mut s, "> make", 3u64)
+    let text = ""
+    for i in 0..1000u64 { text.push("line $i\n") }
+    take_text(mut s, text, text.len(), .None)
+    update(mut s, .Move(-1))
+    update(mut s, .Move(-1))
+    assert s.results[s.sel].title == "line 997"
+    for i in 1000..1100u64 { text.push("line $i\n") }
+    take_text(mut s, text, text.len(), .None)
+    assert s.showing.cut && s.results.len() == 1000u64 && s.results[s.sel].title == "line 997"
+}
+
+test "only the end of what is printed without end is read" {
+    let s = line_desk()
+    run_line(mut s, "> yes", 3u64)
+    // The first line is only the rest of one.
+    take_text(mut s, "s\nyes\nyes\n", MOST_PRINTED + 10u64, .None)
+    assert titles_of(s) == ["yes", "yes"] && s.showing.cut
+    // Of two that are the same, the one that is selected stays.
+    assert s.sel == 1u64
+    note_stop(mut s, 3u64)
+    assert s.sel == 1u64
+}
+
+test "a command is stopped, and the second time without asking" {
+    let s = line_desk()
+    update(mut s, .StopShown)
+    assert s.action is .None
+    run_line(mut s, "> sleep 100", 3u64)
+    // There is a menu without any line in it, too.
+    update(mut s, .OpenActions)
+    assert s.menu.open && s.menu.title == "sleep 100" && menu_labels(s) == ["Stop", "Run in Terminal", "Save as Command…"]
+    update(mut s, .Pick(0u64))
+    assert s.action == Action.StopRun { run: 3u64, force: false } && !s.menu.open
+    note_stop(mut s, 3u64)
+    assert empty_subtitle(s) == "Stopping…" && key_hints(s).any(|h| h.1 == "Force Stop")
+    update(mut s, .StopShown)
+    assert s.action == Action.StopRun { run: 3u64, force: true }
+    take_text(mut s, "", 0u64, .Some(137u64))
+    assert s.status == "Stopped" && !s.status_bad && empty_subtitle(s) == "Stopped. It printed nothing"
+    s.action = .None
+    update(mut s, .StopShown)
+    assert s.action is .None
+}
+
+test "back from what it prints, the command can be changed" {
+    let s = line_desk()
+    run_line(mut s, "> gti status", 3u64)
+    take_text(mut s, "gti: command not found\n", 23u64, .Some(127u64))
+    assert s.status_bad && s.results.len() == 1u64 && s.results[0].section == "gti status  ·  Failed with exit code 127"
+    update(mut s, .Hide)
+    assert !is_showing(s) && s.query == "> gti status" && titles_of(s) == ["gti status"] && s.jobs.len() == 0u64
+    update(mut s, .Hide)
+    assert s.query == "" && !s.want_hide
+    // One of the user's own was not typed.
+    started(mut s, 4u64, "Disk", .Showing)
+    show_printed(mut s, Shell { name: "Disk", command: "df", users: true, printed: .Shown }, 4u64)
+    update(mut s, .Back)
+    assert s.query == ""
+}
+
+test "a command that was left while it runs is at hand" {
+    let s = line_desk()
+    s.now = 1000
+    run_line(mut s, "> make all", 3u64)
+    take_text(mut s, "one\n", 4u64, .None)
+    reset_after_hide(mut s)
+    assert !is_showing(s) && s.jobs.len() == 1u64 && s.results[0].title == "make all" && s.results[0].note == "Running" && s.results[0].section == "Shell"
+    assert primary_label(s, s.results[0]) == "Show" && !may_rest(s)
+    update(mut s, .OpenActions)
+    assert menu_labels(s) == ["Show", "Stop"]
+    update(mut s, .CloseMenu)
+    // It is found by its name, and among the commands typed before.
+    update(mut s, .SetQuery("make"))
+    assert s.results[0].action == Action.ShowRun(3u64)
+    update(mut s, .SetQuery(">"))
+    assert titles_of(s) == ["make all", "make all"] && s.results[0].note == "Running" && s.results[1].section == "Recent"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.ShowRun(3u64)
+    s.action = .None
+    assert show_again(mut s, 3u64) && is_showing(s) && !s.showing.over && s.jobs.len() == 0u64 && s.query == ""
+    assert !show_again(mut s, 9u64)
+    update(mut s, .SetMode(.Files))
+    // It ends while something else is on screen.
+    assert ended_alone(mut s, false, 3u64, 2u64) && s.notices == [PaletteNotice.Problem("“make all” failed with exit code 2")] && s.runs.len() == 0u64
+    update(mut s, .SetMode(.All))
+    assert s.results[0].note == "Failed with exit code 2"
+    update(mut s, .OpenActions)
+    assert menu_labels(s) == ["Show"]
+    update(mut s, .CloseMenu)
+    // Nobody comes to see it.
+    assert forget_jobs(mut s, 1500).len() == 0u64 && forget_jobs(mut s, 1600) == [3u64] && s.jobs.len() == 0u64 && !s.results.any(|r| r.section == "Shell")
+    // One that was stopped is no news.
+    s.told = ""
+    s.notice = ""
+    run_line(mut s, "> sleep 9", 4u64)
+    note_stop(mut s, 4u64)
+    update(mut s, .Back)
+    assert ended_alone(mut s, false, 4u64, 130u64) && s.told == "" && s.notice == "" && how_it_goes(s.jobs[0]) == "Stopped"
+}
+
+test "many short commands do not hide one that takes long" {
+    let s = line_desk()
+    started(mut s, 1u64, "Long", .Copying)
+    for i in 2..40u64 { started(mut s, i, "Short", .Users) }
+    assert take_copied(mut s, false, 1u64, 0u64, "text") == "text" && s.runs.len() == 16u64
+}
+
+test "a command is kept under a name" {
+    let s = line_desk()
+    update(mut s, .SetQuery("> echo {date} hi"))
+    update(mut s, .OpenActions)
+    let at = s.menu.items.find_index(|m| m.label == "Save as Command…") ?? 0u64
+    update(mut s, .Pick(at))
+    assert is_asking(s) && field_hint(s) == "Save as Command: name…" && what_symbol(s) == "terminal" && empty_subtitle(s) == "Type a name for the command, then press Return"
+    update(mut s, .SetQuery("Hi"))
+    assert s.results[0].title == "Save as “Hi”" && primary_label(s, s.results[0]) == "Save"
+    update(mut s, .ActivateSelected)
+    // What was run is saved, and nothing is filled in that was not then.
+    assert s.action == Action.SaveCommand { name: "Hi", line: "echo \\{date} hi" }
+}
+
+test "a command of the user's own can show what it prints for once" {
+    let s = line_desk()
+    s.commands = parse_commands("Tidy\tshell\ttidy\nWipe\tshell confirm\twipe", mut [])
+    update(mut s, .SetQuery("tidy"))
+    update(mut s, .OpenActions)
+    let labels = menu_labels(s)
+    assert labels[0] == "Run" && labels[1] == "Run and Show Output" && labels[2] == "Run and Copy Output" && labels[3] == "Run in Terminal" && labels[4] == "Copy Command"
+    update(mut s, .Pick(1u64))
+    let .RunShell(sh) = s.action else { return assert false }
+    assert sh.printed is .Shown && !sh.typed && s.lines.len() == 0u64
+    // What asks first has no way around that.
+    update(mut s, .SetQuery("wipe"))
+    update(mut s, .OpenActions)
+    assert !menu_labels(s).any(|l| l.starts_with("Run ") || l.starts_with("Run in"))
+}

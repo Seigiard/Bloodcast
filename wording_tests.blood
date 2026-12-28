@@ -1,0 +1,30 @@
+namespace bloodcast
+
+priv fn turned(q: str) -> str { if text_answer(q) is .Some(a) { "${a.text} | ${a.note}" } else { "-" } }
+
+test "a text is turned into another one while it is typed" {
+    assert turned("uppercase Hello  World") == "HELLO  WORLD | UPPERCASE" && turned("hello world in uppercase") == "HELLO WORLD | UPPERCASE"
+    assert turned("base64 hello") == "aGVsbG8= | Base64" && turned("hello to base64") == "aGVsbG8= | Base64" && turned("decode base64 aGVsbG8=") == "hello | Decoded Base64" && turned("base64 decode aGVsbG8=") == "hello | Decoded Base64"
+    assert turned("url encode a b&c") == "a%20b%26c | URL-Encoded" && turned("url decode a%20b") == "a b | URL-Decoded"
+    assert turned("max window size in snake case") == "max_window_size | snake_case" && turned("camel case max window size") == "maxWindowSize | camelCase" && turned("slug Hello World") == "hello-world | kebab-case" && turned("title case the end") == "The End | Title Case"
+    for q in ["", "uppercase", "base64", "uppercase ABC", "hello in", "in uppercase", "lower the volume", "decode base64 ???", "a slug"] { assert turned(q) == "-" }
+}
+
+test "a text is counted" {
+    assert turned("length of hello") == "5 characters | 1 word" && turned("count words in to be or not") == "12 characters | 4 words" && turned("length of 👩‍👧é") == "2 characters | 1 word"
+}
+
+test "text to fill a page with" {
+    let one = text_answer("lorem ipsum") ?? Answer { text: "" }
+    let three = text_answer("Lorem ipsum 3 paragraphs") ?? Answer { text: "" }
+    assert one.note == "1 paragraph" && one.copy.starts_with("Lorem ipsum") && !one.copy.contains("\n") && three.note == "3 paragraphs" && three.copy.split("\n\n").len() == 3u64 && three.copy.starts_with(one.copy)
+    for q in ["lorem ipsum dolor", "ipsum", "lorem 0", "lorem 1000"] { assert turned(q) == "-" }
+}
+
+test "a turned text is the first row, and Return copies all of it" {
+    let s = State { os: .Mac }
+    update(mut s, .SetQuery("lorem ipsum 2"))
+    assert s.results[0u64].kind is .Calculator
+    update(mut s, .ActivateSelected)
+    assert action_text(s.action).split("\n\n").len() == 2u64
+}

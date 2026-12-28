@@ -1,0 +1,122 @@
+/// The shortcuts of Apple's Shortcuts app on a Mac: found in the search, and run without opening that app.
+namespace bloodcast
+
+/// One of them. The identifier stays when it gets another name.
+@derive(Eq)
+pub struct AppleShortcut {
+    pub name: str
+    pub id: str
+}
+
+pub const SHORTCUTS_APP: str = "/System/Applications/Shortcuts.app"
+/// macOS brings the tool with it. It prints a line for each: the name, and the identifier in parentheses.
+pub const LIST_SHORTCUTS: str = "/usr/bin/shortcuts list --show-identifiers"
+priv const RUN_SHORTCUT: str = "/usr/bin/shortcuts run "
+/// What habits, favorites and aliases call one, before its identifier.
+pub const SHORTCUT_KEY: str = "apple:"
+/// How long the list is good for, in seconds. After a visit to the Shortcuts app it is asked for at once.
+priv const LIST_GOOD_FOR: i64 = 600
+/// How long it may take. macOS answers within a second.
+pub const LIST_MAY_TAKE: i64 = 30
+
+/// Whether `text` looks like 1B4E28BA-2FA1-11D2-883F-0016D3CCA427.
+priv fn is_identifier(text: str) -> bool {
+    if text.len() != 36u64 { return false }
+    for i in 0..36u64 {
+        let b = text.byte(i)
+        let ok = if i == 8u64 || i == 13u64 || i == 18u64 || i == 23u64 { b == 45u8 } else { is_digit(b) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8) }
+        if !ok { return false }
+    }
+    true
+}
+
+/// What the tool printed, as a list. One without an identifier is called by its name.
+pub fn read_shortcuts(text: str) -> Vec<AppleShortcut> {
+    let out: Vec<AppleShortcut> = []
+    for row in text.lines() {
+        let line = row.trim()
+        if line.len() == 0u64 { continue }
+        let one = AppleShortcut { name: line.clone(), id: line.clone() }
+        // A space, two parentheses and 36 letters. A name can end with parentheses of its own.
+        if line.len() > 39u64 && line.ends_with(")") && line.is_char_boundary(line.len() - 39u64) {
+            let from = line.len() - 37u64
+            let id = line[from..line.len() - 1u64].clone()
+            if is_identifier(id) && line.byte(from - 1u64) == 40u8 && line.byte(from - 2u64) == 32u8 { one = AppleShortcut { name: line[0u64..from - 2u64].trim().clone(), id } }
+        }
+        if one.name.len() > 0u64 && !out.any(|o| o.id == one.id) { out.push(one.clone()) }
+    }
+    out
+}
+
+/// What runs it. The tool only tells what comes out of a shortcut when that goes to another program.
+priv fn shortcut_shell(name: str, id: str, printed: Printed) -> Shell {
+    let run = "$RUN_SHORTCUT${shell_quoted(id)}"
+    Shell { name: name.clone(), command: if printed is .Dropped { run } else { "set -o pipefail; $run | /bin/cat" }, users: true, printed }
+}
+
+pub fn runs_shortcut(sh: Shell) -> bool { find_ci(RUN_SHORTCUT, sh.command, 0u64) is .Some(_) && sh.users && !sh.typed }
+
+/// Whether `item` is one of them.
+pub fn is_apple_shortcut(item: ResultItem) -> bool { item.key.starts_with(SHORTCUT_KEY) }
+
+priv fn shortcut_row(name: str, id: str, score: i64) -> ResultItem {
+    ResultItem {
+        kind: .Command, title: name.clone(), note: "Shortcut", payload: SHORTCUTS_APP
+        action: .RunShell(shortcut_shell(name, id, .Dropped)), score, key: "$SHORTCUT_KEY$id", section: "Shortcuts"
+    }
+}
+
+/// One that has an alias or a keyboard shortcut, before macOS has told what there is.
+pub fn untold_shortcut(s: State, key: str) -> Option<ResultItem> {
+    if s.shortcuts_at != 0 || !(s.os is .Mac) || !key.starts_with(SHORTCUT_KEY) { return .None }
+    .Some(shortcut_row("Shortcut", key[SHORTCUT_KEY.len()..].clone(), 0))
+}
+
+pub fn add_shortcuts(mut out: Vec<ResultItem>, s: State, f: Search) {
+    // Whoever types the word wants to see them all. Two letters of it can mean anything.
+    let words = if f.q.len() >= 5u64 { "Shortcuts" } else { "" }
+    for a in s.shortcuts {
+        let .Some(score) = rank(f, fit_score(f, a.name, words), -12, "$SHORTCUT_KEY${a.id}") else { continue }
+        add(mut out, shortcut_row(a.name, a.id, score))
+    }
+}
+
+/// Shows it in the Shortcuts app, to change it there.
+pub fn open_shortcut(name: str) -> Action { .Open("shortcuts://open-shortcut?name=${url_encode(name)}") }
+
+/// What more there is to do with `item`: the row itself says what Return does.
+pub fn shortcut_actions(item: ResultItem) -> Vec<MenuItem> {
+    let id = item.key[SHORTCUT_KEY.len()..].clone()
+    [
+        MenuItem { label: "Open in Shortcuts", act: .Run(open_shortcut(item.title)), hint: "⌘↩" }
+        MenuItem { label: "Run and Show Output", act: .Run(.RunShell(shortcut_shell(item.title, id, .Shown))) }
+        MenuItem { label: "Run and Copy Output", act: .Run(.RunShell(shortcut_shell(item.title, id, .Copied))) }
+    ]
+}
+
+/// Whether it is time to ask macOS for them, `now` being the time in seconds since 1970.
+pub fn wants_shortcuts(s: State, now: i64) -> bool {
+    s.os is .Mac && !s.sandbox && s.listing == 0u64 && (now - s.shortcuts_at >= LIST_GOOD_FOR || now < s.shortcuts_at)
+}
+
+/// The palette opens over `app`. Whoever was in the Shortcuts app may have changed something there.
+pub fn came_from_shortcuts(s: State) -> bool {
+    s.front_app.len() > 0u64 && s.apps.any(|a| a.path == SHORTCUTS_APP && a.name == s.front_app)
+}
+
+/// Have macOS asked again soon.
+pub fn distrust_shortcuts(mut s: State) { if s.shortcuts_at != 0 { s.shortcuts_at = 1 } }
+
+/// The list as the tool prints it, to hand it over to the next Bloodcast.
+pub fn shortcuts_text(all: Vec<AppleShortcut>) -> str { std.text.join([if a.id == a.name { a.name.clone() } else { "${a.name} (${a.id})" } for a in all], "\n") }
+
+/// Take what macOS told, or keep what is there when it `failed` to.
+pub fn take_shortcuts(mut s: State, text: str, failed: bool) {
+    s.listing = 0
+    if failed { return }
+    let told = read_shortcuts(text)
+    if told == s.shortcuts { return }
+    s.shortcuts = move told
+    s.dirty = true
+    rebuild_around(mut s)
+}

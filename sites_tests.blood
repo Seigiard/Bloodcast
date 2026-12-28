@@ -1,0 +1,26 @@
+namespace bloodcast
+
+priv fn sought_on(q: str) -> str {
+    let s = State { os: .Mac, apps: [AppEntry { name: "Google Chrome", path: "/a" }, AppEntry { name: "Maps", path: "/m" }] }
+    update(mut s, .SetQuery(q.clone()))
+    let r = s.results.get(0u64) ?? ResultItem { kind: .Fallback, title: "", payload: "", action: .None }
+    if r.section == "Look elsewhere" { return "-" }
+    "${r.title}${if r.action is .Open(link) { " $link" } else { "" }}"
+}
+
+test "one website is searched by its name" {
+    for q in ["youtube funny cats", "yt funny cats", "search youtube for funny cats", "search on youtube funny cats", "funny cats on youtube", "YouTube funny cats"] { assert sought_on(q) == "Search YouTube for “funny cats” https://www.youtube.com/results?search_query=funny%20cats" }
+    assert sought_on("wiki ada lovelace") == "Search Wikipedia for “ada lovelace” https://en.wikipedia.org/w/index.php?search=ada%20lovelace" && sought_on("images of cats") == "Search Google Images for “cats” https://www.google.com/search?udm=2&q=cats"
+    assert sought_on("maps berlin") == "Find “berlin” in Maps maps://?q=berlin" && sought_on("google maps berlin").starts_with("Search Google Maps for “berlin” https://www.google.com/maps/search/?api=1&query=berlin") && sought_on("google cats & dogs") == "Search Google for “cats & dogs” https://www.google.com/search?q=cats%20%26%20dogs"
+    assert sought_on("search for cats").starts_with("Search Google for “cats”") && sought_on("search cats on reddit").starts_with("Search Reddit for “cats”")
+    // What is called like that goes first.
+    assert sought_on("google chrome").starts_with("Google Chrome") && sought_on("maps app") == "Maps /m"
+    for q in ["youtube", "search for", "qqqq", "on reddit", "cats and dogs"] { assert sought_on(q) == "-" }
+}
+
+test "a text is translated in the browser" {
+    assert sought_on("translate good morning to german") == "Translate “good morning” to German https://translate.google.com/?sl=auto&tl=de&op=translate&text=good%20morning"
+    // The row stays while the language is typed.
+    assert sought_on("translate hello to").starts_with("Translate “hello” https") && sought_on("translate hello to ger").starts_with("Translate “hello” to German https") && sought_on("translate welcome to germany").starts_with("Translate “welcome to germany” https")
+    assert sought_on("translate hola") == "Translate “hola” https://translate.google.com/?sl=auto&op=translate&text=hola" && sought_on("translate back to back").starts_with("Translate “back to back” https")
+}

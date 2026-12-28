@@ -69,6 +69,7 @@ priv fn leave_ways(d: Desk, verb: str) -> Vec<(str, str)> {
 priv const DARK_GNOME: str = "g='org.gnome.desktop.interface'; t=$$(gsettings get $$g gtk-theme | tr -d \"'\"); t=$${t%-dark}; case $$(gsettings get $$g color-scheme) in *dark*) s=default;; *) s=prefer-dark; t=$$t-dark;; esac; case $$t in Yaru*) gsettings set $$g gtk-theme \"$$t\";; esac; gsettings set $$g color-scheme $$s"
 priv const DARK_KDE: str = "case $$(plasma-apply-colorscheme --list-schemes | grep '(') in *[Dd]ark*) s=BreezeLight;; *) s=BreezeDark;; esac; plasma-apply-colorscheme $$s"
 priv const WIFI: str = "if [ \"$$(LC_ALL=C nmcli radio wifi)\" = enabled ]; then nmcli radio wifi off; else nmcli radio wifi on; fi"
+priv const BLUETOOTH: str = "if LC_ALL=C bluetoothctl show | grep -q 'Powered: yes'; then bluetoothctl power off; else rfkill unblock bluetooth 2>/dev/null; bluetoothctl power on; fi"
 /// Only disks that can be pulled out and that the user opened in a file manager. One that has anything mounted elsewhere
 /// is a part of the system.
 priv const EJECT: str = "bad=0; for d in $$(lsblk -dnpP -o NAME,TRAN,RM | grep -E 'TRAN=\"usb\"|RM=\"1\"|NAME=\"/dev/mmcblk' | cut -d'\"' -f2); do at=$$(lsblk -nro MOUNTPOINT \"$$d\" | grep .) || continue; echo \"$$at\" | grep -qvE '^(/run)?/media/' && continue; ok=1; for p in $$(lsblk -nrpo NAME,MOUNTPOINT \"$$d\" | awk '$$2 { print $$1 }'); do udisksctl unmount --no-user-interaction -b \"$$p\" || ok=0; done; if [ $$ok = 0 ]; then bad=1; elif lsblk -dnro TRAN \"$$d\" | grep -q usb; then udisksctl power-off --no-user-interaction -b \"$$d\"; fi; done; exit $$bad"
@@ -87,6 +88,7 @@ pub fn linux_system(d: Desk) -> Vec<SystemEntry> {
     offer(mut out, d, SystemEntry { name: "Sleep Displays", symbol: "monitor" }, dim)
     offer(mut out, d, SystemEntry { name: "Toggle Dark Mode", symbol: "contrast" }, dark)
     offer(mut out, d, SystemEntry { name: "Toggle Wi-Fi", symbol: "wifi" }, [("nmcli", WIFI.clone())])
+    offer(mut out, d, SystemEntry { name: "Toggle Bluetooth", symbol: "bluetooth" }, [("bluetoothctl", BLUETOOTH.clone())])
     out.push(SystemEntry { name: "Show Desktop", deed: .Some(.ShowDesktop), symbol: "monitor" })
     offer(mut out, d, SystemEntry { name: "Eject All Disks", symbol: "eject" }, [("udisksctl", EJECT.clone())])
     offer(mut out, d, SystemEntry { name: "Open Trash", symbol: "trash" }, trash)

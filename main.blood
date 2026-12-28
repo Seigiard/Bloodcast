@@ -1,4 +1,4 @@
-/// Bloodcast — a small native macOS launcher written in Blood.
+/// Bloodcast, a small native launcher for macOS and Linux, written in Blood.
 ///
 /// `main.blood` owns the palette's window and the event loop. What the pure `update` in `palette.blood`
 /// asks for is carried out in `actions.blood`, and drawing lives in `view.blood`.
@@ -15,6 +15,8 @@ const UNSURE_NS: u64 = 500000000
 const TURN_MS: u64 = 250
 const TURN_SOON_MS: u64 = 60
 const TURN_IDLE_MS: u64 = 1500
+/// While a command shows what it prints.
+const TURN_LIVE_MS: u64 = 100
 /// How long a loss of the keyboard may last before the palette acts on it, in nanoseconds.
 const LOSS_NS: u64 = 200000000
 /// How often it looks meanwhile, so that it goes at once when the user went to another app.
@@ -34,8 +36,9 @@ fn turn_ms(s: State, visible: bool) -> u64 {
     if s.summon || s.dirty || (visible && (s.scroll_push || s.art.more)) { return 0u64 }
     if visible && s.plugin_query.pending && !s.menu.open { return TURN_SOON_MS }
     if s.pane.open && s.pane.art.more { return 0u64 }
+    if visible && is_showing(s) && !s.showing.over { return TURN_LIVE_MS }
     // A Linux desktop tells at once when something is copied. A Mac has to be asked.
-    if visible || s.pane.open || s.timers.len() > 0u64 || (s.os is .Mac && s.prefs.clipboard && !s.paused) { TURN_MS } else { TURN_IDLE_MS }
+    if visible || s.pane.open || s.nearly_up || (s.os is .Mac && s.prefs.clipboard && !s.paused) { TURN_MS } else { TURN_IDLE_MS }
 }
 
 fn no_event() -> ui.engine.HostEvent { ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 } }
@@ -156,6 +159,7 @@ fn PaletteWindow.show(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
     if !s.sandbox {
         s.utc_offset = Native.utc_offset()
         s.front_app = front
+        if came_from_shortcuts(s) { distrust_shortcuts(mut s) }
         // What was true the last time is shown until the answer comes, a moment after the palette.
         s.unsure = true
         Native.ask_around()
@@ -210,12 +214,19 @@ fn PaletteWindow.show(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
 }
 
 /// Draw what changed.
-fn PaletteWindow.frame(mut p: PaletteWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native } {
+fn PaletteWindow.frame(mut p: PaletteWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
     // Blood redraws by itself after input, so look for newly needed icons on every turn.
     let fresh = s.art.prepare(mut p.sh, wanted_art(s), seen_art(s), if s.headless { 2.0 } else { Native.scale(0u64) }, ART_PER_TURN)
     if dirty || fresh { p.w.invalidate() }
     if !(dirty || fresh || s.scroll_push || p.w.wants_frame() || p.sh.has_pending_submit()) { return }
-    if s.scroll_push { push_scroll(mut s, mut p.w) }
+    if s.scroll_push {
+        push_scroll(mut s, mut p.w)
+        // The scene knows the rows that it drew last. When there are more now, it has to see them before it can go there.
+        if std.f32.abs(p.w.scroll_of(list_id()) - s.scroll) > 0.5 {
+            let _ = p.w.step_host_with(s, mut p.sh, draw)
+            push_scroll(mut s, mut p.w)
+        }
+    }
     let kind = p.w.step_host_with(s, mut p.sh, draw)
     if kind is .Idle && !p.sh.has_pending_submit() { return }
     if s.headless {
@@ -389,6 +400,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
     }
     show_names(mut state.apps, [], state.home)
     state.news.own = app_version()
+    if !state.sandbox { greet(mut state) }
     if !state.sandbox { state.zone = local_zone() }
     state.scanned_at = state.now
     if renewed {
@@ -397,7 +409,6 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         drop_unwanted(mut state)
         // It ended with the Bloodcast before this one.
         if state.awake != 0 { let _ = Native.stay_awake(1u64) }
-        if state.timers.len() > 0u64 { Native.keep_time(1u64) }
         // The Bloodcast before this one has told of these.
         state.notice = ""
     }
@@ -437,14 +448,16 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
     }
     if state.sandbox { check_first_shortcut(mut check, mut p, mut state) }
     if state.by_hand && !quiet { tell_refusal(mut state, "This desktop lets no app have shortcuts. Settings says what to do") }
-    if !quiet { p.show(mut state) }
+    // What it was started for, before the picture that would show something else.
+    if !headless { poll_wanted(mut state) }
+    if !quiet && !state.pane.show { p.show(mut state) }
     sync_menus(state)
     let used_at = std.sys.Clock.now()
     // The time the palette opened when the user's files were read again last.
     let read_at = state.shows
     while p.sh.is_open() {
         Native.turn()
-        if headless { Native.offscreen_turn() }
+        if headless { Native.offscreen_turn() } else { poll_wanted(mut state) }
         if state.sandbox { selfcheck_tick(mut check, p, mut state) }
         if state.plugin_switch_request.clone() is .Some((key, enabled)) {
             state.plugin_switch_request = .None
@@ -462,6 +475,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
                 load_plugins(mut state, mut plugin_bytes)
                 reload_files(mut state)
             }
+            distrust_shortcuts(mut state)
             let bad = problem_summary(state)
             if bad.len() > 0u64 { complain(mut state, bad) } else { say(mut state, "Reloaded") }
             pane_note(mut state, if bad.len() > 0u64 { "Reloaded, with problems. The Search page lists them" } else { "Reloaded" }, bad.len() > 0u64)
@@ -541,13 +555,21 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         reads = state.prefs.read_screenshots
         if state.habits_dirty {
             state.habits_dirty = false
-            if !state.sandbox && !save_habits(state.habits, state.favorites) { complain(mut state, "Could not save to ${own_folder(state)}") }
+            if !state.sandbox && !(save_habits(state.habits, state.favorites) && save_hidden(state.hidden)) { complain(mut state, "Could not save to ${own_folder(state)}") }
         }
+        if !save_timers(mut state) { complain(mut state, "Could not save to ${own_folder(state)}") }
         if state.summon {
             state.summon = false
             state.toggle = false
             stay(mut state)
-            if !p.visible { p.show(mut state) } else if !headless { p.sh.set_visible(true) }
+            if !p.visible { p.show(mut state) } else {
+                if !headless { p.sh.set_visible(true) }
+                if state.notice.len() > 0u64 {
+                    let text = state.notice.clone()
+                    state.notice = ""
+                    complain(mut state, text)
+                }
+            }
         }
         if state.toggle {
             state.toggle = false
@@ -589,10 +611,17 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             state.paste_back = 0
         }
         if state.want_quit { break }
-        if p.visible { follow_path(mut state) }
+        if p.visible {
+            follow_path(mut state)
+            follow_walk(mut state)
+        }
         poll_files(mut state, p.visible)
         poll_windows(mut state, p.visible)
         poll_bookmarks(mut state, p.visible)
+        poll_projects(mut state, p.visible)
+        poll_notes(mut state, p.visible)
+        poll_hosts(mut state, p.visible)
+        poll_meaning(mut state)
         poll_processes(mut state, p.visible)
         poll_chance(mut state)
         poll_machine(mut state)
@@ -601,7 +630,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
         if !state.sandbox { poll_color(mut p.sh) }
         poll_app_menus(mut state, p.visible)
         if p.visible { follow_file(mut state) }
-        if !state.sandbox && !styled && state.results.any(|r| r.kind is .Calculator) {
+        if !state.sandbox && !styled && state.results.any(|r| r.kind is .Calculator | .Timer) {
             // Not at the start, because opening would wait for it.
             styled = true
             if date_words(text_from(4096u64) { mut out => Native.date_words("", mut out) }) is .Some(w) {
@@ -634,6 +663,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             take_apps(mut state, move apps)
         }
         if !state.sandbox { poll_plugins(mut state, p.visible, mut plugin_bytes) }
+        if (p.visible || state.pane.open) && !state.sandbox && std.sys.Clock.now() - p.shown_at >= RESCAN_AFTER_NS { poll_shortcuts(mut state, wall_seconds()) }
         let soon = !state.sandbox && poll_clipboard(mut state)
         let rest = turn_ms(state, p.visible)
         let wait = if p.pressed.len() > 0u64 { 0u64 } else if soon && rest > TURN_SOON_MS { TURN_SOON_MS } else { rest }

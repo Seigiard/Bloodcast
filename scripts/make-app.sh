@@ -39,6 +39,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Bloodcast</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.github.chloevpin.bloodcast</string><key>CFBundleURLSchemes</key><array><string>bloodcast</string></array></dict></array>
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>LSUIElement</key><true/>

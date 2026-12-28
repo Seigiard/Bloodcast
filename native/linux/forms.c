@@ -88,17 +88,9 @@ static int from_chooser = -1;
 static Text chosen;
 
 static void take_file(const char *uri_or_path) {
-    if (!strncmp(uri_or_path, "file://", 7)) {
-        char *path = strdup(uri_or_path + 7), *to = path;
-        for (const char *c = path; *c; c++) {
-            unsigned byte;
-            if (*c == '%' && sscanf(c + 1, "%2x", &byte) == 1) *to++ = (char)byte, c += 2;
-            else *to++ = *c;
-        }
-        *to = 0;
-        tell("import_file", path);
-        free(path);
-    } else if (*uri_or_path == '/') tell("import_file", uri_or_path);
+    char *path = bloodcast_path_of(uri_or_path, strlen(uri_or_path));
+    if (path || *uri_or_path == '/') tell("import_file", path ? path : uri_or_path);
+    free(path);
 }
 
 static void chooser_said(void *unused) {

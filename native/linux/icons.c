@@ -18,7 +18,7 @@ typedef struct Making {
     char *key;
     uint8_t *rgba; // NULL as well when there is none
     size_t len;
-    bool done, light;
+    bool done, light, drawing;
     char *keep_at;
 } Making;
 static Making *making;
@@ -183,11 +183,14 @@ static uint64_t file_icon(const char *name, size_t side, uint8_t *out) {
     snprintf(key, sizeof key, "%zu %s %s", side, theme, name);
     Making *m = made(key);
     if (m && !m->done) return LATER;
+    bool again = false;
     if (m) {
         bool ok = m->rgba != NULL;
         if (ok) memcpy(out, m->rgba, need);
+        // Not every system can draw SVG, and most icons are there as pictures too.
+        again = !ok && m->drawing;
         drop(m);
-        return ok || bloodcast_glyph("info", (float)side * 0.6f, 1, 0x88888E, side, out) ? side : 0;
+        if (!again) return ok || bloodcast_glyph("info", (float)side * 0.6f, 1, 0x88888E, side, out) ? side : 0;
     }
     PictureBox box = { .kind = PICTURE_ICON, .w = (uint32_t)side, .h = (uint32_t)side, .scale = 1 };
     if (!*name) {
@@ -196,13 +199,16 @@ static uint64_t file_icon(const char *name, size_t side, uint8_t *out) {
     }
     char *keep_at = strstr(name, ".desktop") ? kept_path(name, theme, side) : NULL;
     if (kept(keep_at, out, need)) return free(keep_at), side;
+    bloodcast_theme_without_drawings(again);
     char *file = icon_of(name, theme, (int)side);
+    bloodcast_theme_without_drawings(false);
     if (!file) {
         free(keep_at);
         return bloodcast_glyph("info", (float)side * 0.6f, 1, 0x88888E, side, out) ? side : 0;
     }
     m = begin(key, box, file, NULL, 0);
     m->light = strstr(file, "-symbolic.") != NULL;
+    m->drawing = !again && (ends_with(file, ".svg") || ends_with(file, ".svgz"));
     m->keep_at = keep_at;
     free(file);
     return LATER;

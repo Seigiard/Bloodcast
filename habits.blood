@@ -42,6 +42,13 @@ pub fn note_use(mut habits: Vec<Habit>, key: str, now: i64) {
     if habits.len() > MAX_HABITS { habits.retain(|h| h.heat_at(now) >= 0.05) }
 }
 
+/// Take back a use from just now.
+pub fn undo_use(mut habits: Vec<Habit>, key: str, now: i64) {
+    let heat = heat_of(habits, key, now) - 1.0
+    habits.retain(|h| h.key != key)
+    if heat > 0.01 { habits.push(Habit { key: key.clone(), heat, at: now }) }
+}
+
 /// Search points for a habit: enough to win among similar matches, never enough to lift a loose
 /// match or the start of a longer name over an exact name. More use always counts for more.
 pub fn habit_points(heat: f64) -> i64 { (84.0 * heat / (heat + 3.0)).to_i64() }
@@ -91,8 +98,13 @@ pub fn load_habits(mut problems: Vec<str>) -> Vec<Habit> needs { std.sys.Fs, std
 }
 
 pub fn load_favorites(mut problems: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    keys_in(read_own("favorites.txt", mut problems))
+}
+
+/// One key per line, each once.
+pub fn keys_in(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    for line in read_own("favorites.txt", mut problems).lines() {
+    for line in text.lines() {
         let key = migrated_target(line.trim())
         if key.len() > 0u64 && !out.contains(key) { out.push(key) }
     }

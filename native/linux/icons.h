@@ -14,6 +14,8 @@ void bloodcast_check_icons(void);
 uint64_t bloodcast_icons_outdated(void);
 // The file of the icon called `name` that suits `px` pixels best, to free, or NULL.
 char *bloodcast_theme_icon(const char *theme, const char *name, int px);
+// While this is on, it only finds pictures, and no SVG.
+void bloodcast_theme_without_drawings(bool on);
 
 // Pictures are decoded in a process of their own, which ends when there is nothing more to do. So their libraries
 // never stay in Bloodcast's memory, and a broken file can't take Bloodcast with it.

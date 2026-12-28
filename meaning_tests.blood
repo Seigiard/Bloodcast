@@ -1,0 +1,92 @@
+namespace bloodcast
+
+test "a meaning is asked for in a few ways" {
+    for q in ["define serendipity", "Definition of serendipity", "meaning of serendipity", "serendipity meaning", "what does serendipity mean", "what is the meaning of serendipity", "serendipity definition"] { assert asked_meaning(q) == "serendipity" }
+    assert asked_meaning("define ad hoc") == "ad hoc" && asked_meaning("ad hoc definition") == "ad hoc"
+    for q in ["", "define", "meaning", "serendipity", "what does", "what does it", "what does it cost", "the meaning", "find the real meaning", "define a b c d e", "undefined x"] { assert asked_meaning(q) == "" }
+}
+
+test "an entry of macOS is taken apart" {
+    let said = "ephem·er·al | əˈfem(ə)rəl | adjective lasting for a very short time: fashions are ephemeral. • (chiefly of plants) having a very short life cycle.\nnoun an ephemeral plant. DERIVATIVES ephemerality | əˌfeməˈralədē | noun ephemerally adverb ORIGIN late 16th century: from Greek ephēmeros."
+    let all = meanings(said, "ephemeral")
+    assert std.text.join(["${m.part}: ${m.text}" for m in all], "|") == "adjective: lasting for a very short time|adjective: (chiefly of plants) having a very short life cycle|noun: an ephemeral plant"
+    assert all[0].word == "ephemeral  əˈfem(ə)rəl"
+
+    // Numbered, with grammar in brackets, and kinds of words in the middle of a sentence.
+    let test1 = "test1 | test | noun 1 a procedure to establish the quality of something, before it is taken into use: no sparking was visible during the tests. • a short examination of a person: a spelling test. 2 Metallurgy a movable hearth. verb [with object] take measures to check: this range has not been tested on animals. • [with clause] act like a noun or a verb. PHRASES put someone to the test find out how useful someone is."
+    let list = meanings(test1, "test")
+    assert std.text.join(["${m.part}: ${m.text}" for m in list], "|") == "noun: a procedure to establish the quality of something, before it is taken into use|noun: a short examination of a person|noun: Metallurgy a movable hearth|verb: take measures to check|verb: act like a noun or a verb"
+    assert list[0].word == "test  test" && meanings("MP3 | ˌempēˈTHrē | noun a means of compressing a sound.", "mp3")[0].word.starts_with("MP3 ")
+
+    // The forms of a word are no part of its meaning, in the ways that macOS 15 and 26 list them.
+    let mow = "a machine cuts grass: she mows it. noun (plural mows) 1 a heap of hay. 2 (in a barn) the place for it. adjective (chiefly of grass) short."
+    for forms in ["(mows, mowing | ˈmōiNG |; past mowed | mōd |; past participle mown | mōn |) 1 [with object]", "(mows) (, mowing | ˈmōiNG |) (past; mowed | mōd |) 1 [with object]", "(mows) [with object]", "(mows, mowing)"] {
+        let found = meanings("mow | mō | verb $forms $mow", "mow")
+        assert std.text.join(["${m.part}: ${m.text}" for m in found], "|") == "verb: a machine cuts grass|noun: a heap of hay|noun: (in a barn) the place for it|adjective: (chiefly of grass) short"
+    }
+
+    // Another language, or one that is written in another way, is one meaning.
+    assert std.text.join([m.text.clone() for m in meanings("Haus, das; -es, Häuser: Gebäude", "haus")], "|") == "Haus, das; -es, Häuser"
+    for odd in ["", " ", "|", "||", "| |", "[", "[]", "•", "noun", "1", ":", "a | b | noun", "a | b | noun (", "a | b | noun (a | (b)", "a | b | noun ()", "\n\n"] { let _ = meanings(odd, "a") }
+    for n in 0..said.len() { if said.is_char_boundary(n) { assert meanings(said[0u64..n].clone(), "ephemeral").len() <= 3u64 } }
+}
+
+priv const RUN: str = "verb\trun\tmove fast by using one's feet\nverb\trun\tflee\nnoun\trun\ta score\n\nbad line\nnoun\trun\t \n"
+
+priv fn defined(said: str) -> State {
+    let s = State { os: .Linux }
+    update(mut s, .SetQuery("define run"))
+    assert s.meaning.wanted && s.meaning.word == "run" && !s.results.any(|r| r.kind is .Meaning || r.section == "Did you mean")
+    s.meaning.wanted = false
+    s.meaning.found = meanings(said, "run")
+    rebuild_around(mut s)
+    s
+}
+
+test "meanings stand on top under what kind of word they are for" {
+    let s = defined(RUN)
+    assert std.text.join(["${r.section}|${r.source}|${r.title}" for r in s.results if r.kind is .Meaning], ", ") == "run  ·  verb|1|move fast by using one's feet, run  ·  verb|2|flee, run  ·  noun|0|a score"
+    assert s.sel == 0u64 && s.results[3].section == "Look elsewhere" && primary_label(s, s.results[0]) == "Copy" && key_hints(s)[0].1 == "Copy"
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Copy("flee")
+    // The same question is not asked again, and another word is.
+    s.action = .None
+    update(mut s, .SetQuery("define  run"))
+    assert !s.meaning.wanted && s.meaning.found.len() == 3u64
+    update(mut s, .SetQuery("define ru"))
+    assert s.meaning.wanted && s.meaning.found.len() == 0u64 && !s.results.any(|r| r.kind is .Meaning)
+    update(mut s, .SetQuery("run"))
+    assert !s.meaning.wanted && s.meaning.word == ""
+}
+
+test "of many meanings the first ones of each kind are shown" {
+    let said = ""
+    for i in 0..8u64 { said.push("noun\trun\tnoun $i\n") }
+    for i in 0..8u64 { said.push("verb\trun\tverb $i\n") }
+    let s = defined(said)
+    assert std.text.join([r.title.clone() for r in s.results if r.kind is .Meaning], ", ") == "noun 0, noun 1, noun 2, noun 3, noun 4, verb 0, verb 1, verb 2, verb 3"
+    // Without anything found, the web is left.
+    s = defined("")
+    assert !s.results.any(|r| r.kind is .Meaning) && s.results.len() > 0u64 && s.results[0].kind is .Fallback
+    // On a Linux without WordNet, what to install.
+    assert meanings("\t", "run").len() == 0u64
+    s.meaning.nobody = true
+    rebuild_around(mut s)
+    assert s.results[0].title.starts_with("Install the package wordnet") && s.results[1].kind is .Fallback
+    update(mut s, .SetQuery("define ru"))
+    assert !s.results.any(|r| r.title.starts_with("Install"))
+}
+
+test "a long meaning takes up to three lines, and the row is as tall" {
+    assert meaning_lines("short") == ["short"] && meaning_lines("") == [""]
+    let long = std.text.join(["word" for _ in 0..200u64], " ")
+    let lines = meaning_lines(long)
+    assert lines.len() == 3u64 && lines[2].ends_with("…") && lines[0].len() > 60u64 && lines[0].len() < 110u64
+    let two = meaning_lines("probably descended from the common wolf that has been domesticated by man since prehistoric times and occurs in many breeds")
+    assert two.len() == 2u64 && std.text.join(two, " ").ends_with("many breeds")
+    let s = defined("noun\trun\t$long\nnoun\trun\tshort")
+    assert item_height(s, 0u64) - item_height(s, 1u64) == 36.0 && item_height(s, 1u64) == 36.0
+    // One word can be longer than a line.
+    let _ = meaning_lines("x".repeat(500u64))
+}

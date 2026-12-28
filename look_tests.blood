@@ -288,6 +288,27 @@ test "a long folder leaves room for the file's name, which keeps its end" {
     assert chosen.starts_with("a folder with") && chosen.ends_with("  ·  Open")
 }
 
+test "a long title leaves room for its alias and shortcut" {
+    let s = State {}
+    s.decorators.binding_alias = true
+    s.decorators.binding_shortcut = true
+    s.commands = [CommandEntry { name: "A command with a name that goes on and on, and says far more than anyone needs to know about what it does", kind: "shell", value: "true" }]
+    s.bindings = [Binding { target: "cmd:${s.commands[0].name}", alias: "an alias as long as they can be, or so", shortcut: "ctrl+option+shift+p" }]
+    update(mut s, .SetQuery("command with a name"))
+    assert s.results[0].kind is .Command
+    // Once as the selected row, and once below another one.
+    for at in [0u64, 1u64] {
+        if at == 1u64 { s.results.insert(0u64, s.results[0].clone())? }
+        let row = list_id().index(at)
+        let w = shown(s)
+        let boxes = [w.rect_of(row.child(k)) ?? ui.Rect.zero() for k in ["title", "alias", "shortcut"]]
+        assert boxes[0].w > 100.0 && boxes[1].w > 100.0 && boxes[2].w > 60.0
+        assert boxes[0].x + boxes[0].w <= boxes[1].x && boxes[1].x + boxes[1].w <= boxes[2].x
+        assert boxes[2].x + boxes[2].w <= WIN_W - 12.0
+        assert text_at(w, row.child("title")).ends_with("…")
+    }
+}
+
 test "a long path is cut before its last folder" {
     let s = State {}
     update(mut s, .SetMode(.Files))
@@ -426,4 +447,23 @@ test "a late conversion leaves Return on the file the user selected" {
     assert s.results[0].title == "4.20 EUR"
     update(mut s, .ActivateSelected)
     assert s.action == Action.Open("/b/report.pdf")
+}
+
+test "row status fits between the alias and shortcut and keeps its priority" {
+    let s = State {}
+    s.decorators.binding_alias = true
+    s.decorators.binding_shortcut = true
+    s.commands = [CommandEntry { name: "Build status", kind: "shell", value: "true" }]
+    s.bindings = [Binding { target: "cmd:Build status", alias: "bs", shortcut: "shift+cmd+b" }]
+    update(mut s, .SetQuery("Build status"))
+    s.results[0].accessories = [Accessory { kind: .Text, text: "more details than fit in the remaining space of the selected row" }, Accessory { kind: .Badge, text: "Ready", priority: 1 }]
+    let w = shown(s)
+    let row = list_id().index(0u64)
+    let slot = row.child("accessories")
+    let a = w.rect_of(row.child("alias")) ?? ui.Rect.zero()
+    let b = w.rect_of(slot) ?? ui.Rect.zero()
+    let k = w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
+    assert a.w > 0.0 && b.w > 0.0 && k.w > 0.0 && a.x + a.w <= b.x && b.x + b.w <= k.x
+    assert text_at(w, slot.index(0u64).child("text")) == "Ready"
+    assert spoken(s).contains("Ready, more details")
 }

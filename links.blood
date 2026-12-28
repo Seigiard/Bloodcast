@@ -1,0 +1,81 @@
+/// Links that open Bloodcast, such as `bloodcast://clipboard` or `bloodcast://search?text=hello`, and on Linux the same
+/// words after `bloodcast` in a terminal. They only show something: a website may have made the link.
+namespace bloodcast
+
+pub struct Wanted {
+    pub mode: Mode = .All
+    /// What to look for there.
+    pub text: str = ""
+    pub settings: bool = false
+    /// The word that names no view, or `""`.
+    pub unknown: str = ""
+}
+
+/// `text` as it was before it became a part of a link, on one line.
+priv fn unlinked(text: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, text.replace("+", " "))
+    one_line(out, 500u64)
+}
+
+/// The view that a link calls `name`.
+priv fn view_called(name: str) -> Option<Mode> {
+    let word = std.text.ascii_lower_str(name)
+    if word.len() == 0u64 || word == "search" || word == "show" { return .Some(.All) }
+    view_named(word)
+}
+
+/// What `asked` wants: a link, or the words from a terminal.
+pub fn wanted_by(asked: str) -> Wanted {
+    let line = asked.trim()
+    let name = ""
+    let text = ""
+    let linked = line.len() > 9u64 && eq_ci(line[0u64..line.floor_char_boundary(10u64)], "bloodcast:")
+    if linked {
+        let rest = line[10u64..].clone()
+        while rest.starts_with("/") { rest = rest[1u64..].clone() }
+        let cut = rest.find("?") ?? rest.len()
+        for part in rest[cut..].clone().split("&") {
+            let p = std.text.strip_prefix(part, "?") ?? part.clone()
+            if p.starts_with("text=") { text = unlinked(p[5u64..]) }
+        }
+        let path = rest[0u64..cut].clone()
+        while path.ends_with("/") { path = path[0u64..path.len() - 1u64].clone() }
+        name = unlinked(path)
+    } else {
+        let cut = line.find(" ") ?? line.len()
+        name = line[0u64..cut].clone()
+        text = one_line(line[cut..], 500u64)
+    }
+    if eq_ci(name, "settings") { return Wanted { settings: true } }
+    if eq_ci(name, "downloads") { return Wanted { text: LATEST } }
+    let .Some(mode) = view_called(name) else { return Wanted { unknown: head_of(name, 40u64) } }
+    // Return would run a command that somebody else wrote.
+    if linked && mode is .All && text.starts_with(">") { text = "" }
+    Wanted { mode, text }
+}
+
+/// Show what `asked` wants.
+pub fn open_wanted(mut s: State, asked: str) {
+    let w = wanted_by(asked)
+    // Few apps on Linux let others see their menus.
+    if w.mode is .Menus && s.os is .Linux { w = Wanted { unknown: "menus" } }
+    s.dirty = true
+    if w.settings {
+        s.pane.show = true
+        return
+    }
+    update(mut s, .CloseMenu)
+    update(mut s, .SetMode(w.mode))
+    update(mut s, .SetQuery(w.text.clone()))
+    // Opening the palette clears the footer, so this waits for that.
+    if w.unknown.len() > 0u64 { s.notice = "Bloodcast has no view called “${w.unknown}”" }
+    s.summon = true
+}
+
+/// See whether a link was opened since the last turn.
+fn poll_wanted(mut s: State) needs { Native } {
+    let nothing: Vec<u8> = []
+    let n = Native.wanted(mut nothing)
+    if n > 0u64 { open_wanted(mut s, text_from(n) { mut out => Native.wanted(mut out) }) }
+}

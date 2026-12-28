@@ -26,6 +26,8 @@ pub struct Look {
     /// The path that is typed, and the same when there is something.
     pub path: str = ""
     pub here: str = ""
+    /// The folder of that path.
+    pub folder: Folder = Folder {}
     /// Screenshots whose text is still to be read.
     pub unread: u64 = 0
     /// macOS is still getting ready to read the first one.
@@ -61,8 +63,9 @@ pub fn folder_name(path: str) -> str {
 /// What the palette needs from Spotlight now, in the form that `Native.look_for` takes, or `""`.
 pub fn wanted_files(s: State) -> str {
     let q = s.query.trim().replace("\t", " ")
+    if asks_folder(s) { return if q.len() >= MIN_FILE_QUERY && walk_of(q, s.home) is .None { "few\nd\n${s.prefs.files_in}\n0\n$q" } else { "" } }
     match s.mode {
-        .All => if s.prefs.files && !is_busy(s) && q.len() >= MIN_FILE_QUERY { "few\n-\n${s.prefs.files_in}\n0\n$q" } else { "" }
+        .All => if s.prefs.files && !is_busy(s) && !is_typing_line(s) && q.len() >= MIN_FILE_QUERY && walk_of(q, s.home) is .None { "few\n-\n${s.prefs.files_in}\n0\n$q" } else { "" }
         .Files => "files\n${if s.only.len() > 0u64 { s.only.clone() } else { "-" }}\n${s.prefs.files_in}\n0\n$q"
         .Screenshots => "screenshots\n-\nhome\n${if s.prefs.read_screenshots { "1" } else { "0" }}\n$q"
         _ => ""
@@ -115,6 +118,7 @@ priv fn is_dated(name: str) -> bool {
 /// Rows for the found files. Until the answer to the newest letters or filter comes, those that no longer fit are
 /// left out, so that Return never opens one of them.
 pub fn add_files(mut out: Vec<ResultItem>, s: State, q: str) {
+    if is_walking(s) { return }
     if s.mode is .Files && s.only.len() == 0u64 { if here_row(s, "Files") is .Some(r) { out.push(r) } }
     let shots = s.mode is .Screenshots
     // The main loop asks a moment after the letters are typed.
@@ -168,13 +172,16 @@ pub fn tile_below(s: State, sel: u64, delta: i64) -> u64 {
 /// The path of the selected file, or `""`.
 pub fn selected_file(s: State) -> str {
     let .Some(r) = s.results.get_view(s.sel) else { return "" }
-    if r.kind is .File { r.payload.clone() } else { "" }
+    if r.kind is .File { return r.payload.clone() }
+    // A single one that was copied.
+    if r.kind is .Clipboard { if s.clipboard.get_view(r.source) is .Some(c) { if c.files && !c.text.contains("\n") { return c.text.clone() } } }
+    ""
 }
 
 /// What a view can be narrowed to, as the filter's value and its name. The first one is everything.
 pub fn filters(m: Mode) -> Vec<(str, str)> {
     match m {
-        .Clipboard => [("", "Everything"), ("text", "Text"), ("link", "Links"), ("image", "Images"), ("color", "Colors")]
+        .Clipboard => [("", "Everything"), ("text", "Text"), ("link", "Links"), ("image", "Images"), ("file", "Files"), ("color", "Colors")]
         .Files => [("", "Everything"), ("t", "Documents"), ("i", "Images"), ("d", "Folders"), ("v", "Videos"), ("a", "Audio"), ("z", "Archives")]
         .Emoji => emoji_filters()
         .Processes => process_filters()
@@ -254,7 +261,7 @@ fn read_facts(told: str) -> Vec<(str, str)> {
 fn follow_file(mut s: State) needs { Native, std.sys.Fs } {
     let path = selected_file(s)
     let own = s.os is .Linux
-    let about = if s.mode is .Files || previewing(s) { path.clone() } else { "" }
+    let about = if s.mode is .Files | .Clipboard || previewing(s) { path.clone() } else { "" }
     if about != s.look.facts_of {
         s.look.facts.clear()
         if about.len() > 0u64 {
