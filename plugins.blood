@@ -19,7 +19,7 @@ pub struct PluginQuery {
 
 fn reset_plugin_query(mut s: State) {
     if !s.has_queries { return }
-    let pending = s.mode is .All && s.asking.link.len() == 0u64 && s.query.trim().len() > 0u64
+    let pending = s.mode is .All && !is_busy(s) && s.query.trim().len() > 0u64
     s.plugin_query = PluginQuery { reset: true, pending }
 }
 

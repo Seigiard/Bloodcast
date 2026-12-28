@@ -4,8 +4,8 @@ test "plugin commands resolve bindings and favorites before activation" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         // #given
         std.sys.Env.Test.set("HOME", "/home/tester")
-        std.sys.Fs.make_dir_all("/home/tester/.bloodcast")?
-        std.sys.write_text("/home/tester/.bloodcast/bindings.tsv", "plugin:spotify:toggle\tzx\tctrl+option+p\n")?
+        std.sys.Fs.make_dir_all("${tester()}")?
+        std.sys.write_text("${tester()}/bindings.tsv", "plugin:spotify:toggle\tzx\tctrl+option+p\n")?
         let s = State {}
         plugin_catalog(mut s, "plugin:spotify:toggle\tPlay or Pause\t0\n")
         load_all(mut s)
@@ -125,7 +125,8 @@ test "a conversion displays its unit and date, but Return copies just the amount
     w.input_with(mut s, ui.Input.Key { key: .Enter }, draw, on_msg)
 
     // #then
-    assert w.rect_of(list_id().index(0u64).child("note")) is .Some(note) && note.w > 0.0
+    assert w.rect_of(list_id().index(0u64).child("sum").child("asked")) is .Some(note) && note.w > 0.0
+    assert asked_line(s.query, s.results[0].note) == "200 uah in eur  ·  Dec 26"
     assert s.results[0].title == "4.20 EUR" && s.results[0].note == "Dec 26"
     assert s.results[1].kind is .Fallback
     assert s.action == Action.Copy("4.20") && s.favorites.len() == 0u64 && s.habits.len() == 0u64
@@ -260,4 +261,20 @@ test "leaving review before dispatch cannot send the previous selection" {
     assert s.action is .SendSelection
     update(mut s, .SetQuery("new query"))
     assert s.action is .None && s.transform.clear
+}
+
+test "a currency plugin can answer while built-in conversion is off" {
+    // #given
+    let s = State {}
+    plugin_catalog(mut s, "@queries\n")
+
+    // #when
+    update(mut s, .SetQuery("100 usd to eur"))
+    update(mut s, .ActivateSelected)
+    assert s.plugin_query.pending && s.action is .None
+    query_event(mut s, "results\n91 EUR\t91\t\n")
+
+    // #then
+    assert s.results[0].title == "91 EUR" && s.results[0].action == Action.Copy("91")
+    for row in s.results { assert row.title != "Turn On Currency Conversion…" }
 }

@@ -1,0 +1,51 @@
+namespace bloodcast
+
+test "window shortcuts and search select the same installed plugin command" {
+    // #given
+    let s = State {}
+    let bad: Vec<str> = []
+    let file = "window:left-half\twl\tctrl+shift+cmd+left\n"
+    plugin_catalog(mut s, "plugin:windows:left-half\tLeft Half\t0\t@window\nplugin:windows:restore\tRestore Window\t0\t@window\n")
+    s.bindings = parse_bindings(file, s, mut bad)
+
+    // #when
+    update(mut s, .SetQuery("wl"))
+    update(mut s, .ActivateSelected)
+    let selected = s.action.clone()
+    s.action = .None
+    press_shortcut(mut s, s.bindings[0].target.clone(), false)
+
+    // #then
+    assert bad.len() == 0u64 && selected == Action.Plugin("plugin:windows:left-half", "") && s.action == selected
+    assert targets(s, "Window Management").len() == 2u64
+    press_shortcut(mut s, "plugin:windows:restore", false)
+    assert s.action == Action.Plugin("plugin:windows:restore", "")
+    let edit = BindingEdit { target: "plugin:windows:left-half", part: .Alias, value: "lhs" }
+    assert with_binding(file, edit, "") == "window:left-half\tlhs\tctrl+shift+cmd+left\n"
+}
+
+test "disabled window commands leave no results or reserved shortcuts" {
+    // #given
+    let s = State {}
+    let bad: Vec<str> = []
+    let file = "window:left-half\twl\tctrl+shift+cmd+left\n"
+
+    // #when
+    plugin_catalog(mut s, "")
+    s.bindings = parse_bindings(file, s, mut bad)
+
+    // #then
+    assert targets(s, "Window Management").len() == 0u64 && shortcut_count(s.bindings) == 0u64
+}
+
+test "the shortcut editor records and displays all four window shortcuts" {
+    // #given
+    for pair in [(0xF700i32, "up", "↑"), (0xF701i32, "down", "↓"), (0xF702i32, "left", "←"), (0xF703i32, "right", "→")] {
+        // #when
+        let text = "ctrl+shift+cmd+${pair.1}"
+        // #then
+        assert chord_of(11u32, pair.0) == Chord.Good(text.clone())
+        assert chord_of(0u32, pair.0) == Chord.NeedsModifier
+        assert std.text.join(hotkey_caps(text), "") == "⌃⇧⌘${pair.2}"
+    }
+}

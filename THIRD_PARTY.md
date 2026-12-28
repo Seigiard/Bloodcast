@@ -3,7 +3,7 @@
 ## IconMCP icons
 
 `native/icons.inc` holds icons from [iconmcp.com](https://iconmcp.com). The bolt in the app icon,
-`assets/Bloodcast.icon`, and in `native/bloodcast_mac.m` comes from there too. They are used under this
+`assets/Bloodcast.icon`, and in `native/mac/bloodcast_mac.m` comes from there too. They are used under this
 license:
 
 > MIT License
@@ -24,6 +24,12 @@ license:
 > NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 > WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 > SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Emoji and symbols
+
+`emoji_data.blood` holds the names, order and search words of emoji and symbols, from Unicode's emoji list,
+character data and CLDR annotations, Copyright (c) Unicode, Inc. They are used under
+[the Unicode license](licenses/UNICODE-LICENSE.txt). The pictures come from the system's own font.
 
 ## Blood
 

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- Pin copies in the clipboard history with Cmd+F. They stay on top and don't expire until Bloodcast quits
+- New Snippet and New Link in the search, and Save as Snippet and Save as Link for a copy
+- Paste As in Cmd+K turns a copy or a snippet into something else first: other letter case, `snake_case`, sorted lines, indented JSON, URL-encoded, Base64, or a color as RGB or HSL
+- Edit a snippet, show its file or move it to the Trash from Cmd+K
+- Placeholders in snippets, links and commands: `{date}`, `{clipboard}`, `{argument}`, `{cursor}` and more. Snippets that have them as plain text need a backslash now: `\{date}`
+- Links and commands can ask for several things, with defaults and lists to choose from
+- `shell show` in `commands.tsv` shows what a command prints, `shell copy` copies it, and `confirm` asks first
+- The import from Raycast keeps placeholders and takes links with several arguments
+- Emoji & Symbols: find any emoji or symbol by name or meaning, with the ones you used last first, your skin tone, and Return to paste it
+- Window commands: halves, thirds, quarters, center, maximize, restore, next display and more, from the search, an alias or a global shortcut
+- Open Windows lists every window, and Return goes there
+- Menu Items finds what is in the menus of the app you came from, and Return chooses it
+- Bookmarks finds those of Chrome, Edge, Brave, Vivaldi, Opera and Firefox by name, site or folder
+- More system actions: volume, media keys, Wi-Fi, eject, hide or quit all other apps and more. Quitting and everything else that could cost work asks first
+- The calculator answers dates and times (`days until march 3`, `3pm london in new york`), number bases, tips, discounts and split bills, and knows about 150 units
+- It converts currencies (`100 usd to eur`) once you turn that on in Settings, Search. While it is on, Bloodcast gets the European Central Bank's rates once a day. Nothing you type leaves your computer
+
+## 0.1.4
+
+- Looks for a newer version every four hours instead of once a day, and at once with Check Now in Settings, About
+- The palette no longer goes away when it is opened right after Settings, when macOS takes the keyboard for a moment, or when Quick Look is closed while it still opens
+
+## 0.1.3
+
+- Runs on Intel Macs too, from macOS 15
+- Stays over a full-screen app while the Settings window is open
+- Never waits for macOS to make the icon on the About page
+- The shortcut works right after Settings was opened from the menu bar. It did nothing until Bloodcast had been opened another way
+
 ## 0.1.2
 
 - Aliases: give an app, command, view, snippet, settings pane or system action a short name, such as `dc` for Discord
@@ -7,6 +38,7 @@
 - A Shortcuts page in Settings for both
 - Runs on macOS 15 and later, on Apple silicon. Liquid Glass still needs macOS 26, and before that Bloodcast draws its own controls
 - Uses less memory while hidden: about 9 MB instead of 39 on the Mac it was measured on
+- Opens over full-screen apps instead of moving to the desktop. While the Settings window is open it still moves there
 - The highlight glides from row to row and carries the Return key with it. Menus drop from their row, views fade in, and the palette rises as it opens. Closing and typing stay instant
 - Nothing moves when Reduce motion is on in System Settings
 - The search puts initials first, such as `vsc` for Visual Studio Code, and an exact name before anything you use more
@@ -29,7 +61,7 @@
 - Dividing by zero has an answer
 - Pasting is only offered when there is an app to paste into
 
-Thanks to [Seigiard](https://github.com/Seigiard) for macOS 15 support, smaller builds and better checks, and for proposing aliases and shortcuts.
+Thanks to [Seigiard](https://github.com/Seigiard) for macOS 15 support, smaller builds and better checks, and for proposing aliases and shortcuts, and to [lucrbvi](https://github.com/lucrbvi) for reporting the full-screen problem.
 
 ## 0.1.1
 

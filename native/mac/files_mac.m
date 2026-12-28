@@ -696,3 +696,44 @@ uint64_t bloodcast_looking(void) {
     if (!g_look || !QLPreviewPanel.sharedPreviewPanelExists || !QLPreviewPanel.sharedPreviewPanel.visible) return 0;
     return NSApp.active ? 1 : 2;
 }
+
+#pragma mark Who has the keyboard
+
+static NSSet<NSNumber *> *g_above;
+
+// The windows of other apps in front of the palette, such as the Dock's, without the small ones.
+static NSSet<NSNumber *> *windows_above(void) {
+    NSMutableSet *out = [NSMutableSet new];
+    NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenAboveWindow, (CGWindowID)bloodcast_palette_window().windowNumber));
+    for (NSDictionary *w in all) {
+        CGRect r = CGRectZero;
+        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r);
+        if (r.size.width < 200 || r.size.height < 40 || [w[(__bridge NSString *)kCGWindowOwnerPID] intValue] == getpid()) continue;
+        [out addObject:w[(__bridge NSString *)kCGWindowNumber]];
+    }
+    return out;
+}
+
+// Goes to the Finder, as a click on another app does, for the self-check.
+void bloodcast_leave(void) {
+    NSRunningApplication *finder = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"].firstObject;
+    if (!finder) return;
+    [NSApp yieldActivationToApplication:finder];
+    [finder activateWithOptions:0];
+}
+
+// The palette got the keyboard.
+void bloodcast_has_keys(void) { g_above = windows_above(); }
+
+// Where the keyboard went when the palette lost it: 0 nowhere, for macOS takes it for a moment now and then, and Quick
+// Look does when it opens slowly; 1 to a window of another app that came in front, such as Spotlight's; or 2 to another
+// app or window.
+uint64_t bloodcast_keys_went(void) {
+    // While menus are searched another app is in front all along.
+    uint64_t lent = bloodcast_menus_lent();
+    if (lent) return lent == 1 ? 0 : 1;
+    if (!NSApp.active || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != getpid()) return 2;
+    NSWindow *key = NSApp.keyWindow;
+    if (key && key != bloodcast_palette_window() && ![key isKindOfClass:QLPreviewPanel.class]) return 2;
+    return [windows_above() isSubsetOfSet:g_above ?: NSSet.set] ? 0 : 1;
+}

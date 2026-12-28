@@ -17,11 +17,11 @@ test: test-windows
 
 test-windows:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	clang -fobjc-arc -framework AppKit -framework Carbon -framework CoreServices \
+	clang -fobjc-arc -framework AppKit -framework ApplicationServices -framework CoreAudio -framework Carbon -framework CoreServices \
 	    -framework ImageIO -framework Metal -framework QuartzCore -framework Quartz \
 	    -framework QuickLookThumbnailing -framework ServiceManagement \
 	    -framework UniformTypeIdentifiers -framework Vision \
-	    native/windows_tests.m native/settings_mac.m native/files_mac.m native/intel_mac.m \
+	    native/windows_tests.m native/mac/settings_mac.m native/mac/files_mac.m native/mac/intel_mac.m native/mac/emoji.m native/mac/windows.m native/mac/system.m native/mac/menusearch.m \
 	    -o "$$tmp/window-tests"; \
 	"$$tmp/window-tests"
 

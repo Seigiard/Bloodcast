@@ -15,6 +15,8 @@ void bloodcast_file_icon(NSString *path, CGFloat pt, CGFloat scale, void (^done)
 NSWindow *bloodcast_palette_window(void);
 NSWindow *bloodcast_settings_window(void);
 NSScreen *bloodcast_pointed_screen(void);
+// The process the palette was opened over, or 0.
+int64_t bloodcast_target(void);
 // Copied pictures, for the hand-over to a fresh Bloodcast.
 NSData *bloodcast_pictures_packed(void);
 void bloodcast_pictures_unpack(const uint8_t *bytes, size_t len);
@@ -22,5 +24,9 @@ void bloodcast_pictures_unpack(const uint8_t *bytes, size_t len);
 uint64_t bloodcast_texts_unread(void);
 // Works around a fault of Metal on Intel Macs. To be called before the first window.
 void bloodcast_whole_letters(void);
+// The emoji `text` in the middle of a square, see native/mac/emoji.m.
+uint64_t bloodcast_emoji_draw(NSString *text, float box, float pt, float scale, uint8_t *out, size_t cap);
 // The path of the running program.
 const char *bloodcast_self_path(void);
+// Whether another app is in front while the palette has the keyboard, see menusearch.m.
+uint64_t bloodcast_menus_lent(void);
