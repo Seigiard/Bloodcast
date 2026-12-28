@@ -284,3 +284,45 @@ test "windows on Linux go by the names of their apps" {
     assert w[1].app == "Firefox Web Browser" && w[2].app == "Spotify" && w[2].title == "Spotify"
     assert w[3].app == "Wezterm" && w[4].app == "" && w[4].title == "first start" && w[5].app == "Files"
 }
+
+test "repeating a half cycles the same window and Restore keeps the original frame" {
+    let start = box(100, 120, 830, 540)
+    let cases: Vec<(Spot, i64, i64, i64)> = [
+        (Spot.LeftHalf, 0, 0, 0), (Spot.RightHalf, 720, 960, 480), (Spot.CenterHalf, 360, 480, 240)
+    ]
+    for (spot, first, third, wide) in cases {
+        let moved: Vec<Moved> = []
+        let front = Front { id: 7, frame: start }
+        for goal in [box(first, 25, 720, 875), box(third, 25, 480, 875), box(wide, 25, 960, 875), box(first, 25, 720, 875)] {
+            assert plan_move(spot, front, [MAIN], moved) == .To(goal)
+            note_move(mut moved, front.id, front.frame, goal, spot)
+            front.frame = goal
+        }
+        let rested: Vec<Moved> = []
+        assert read_moved(moved_text(moved), mut rested)
+        assert plan_move(spot, front, [MAIN], rested) == .To(box(third, 25, 480, 875))
+        assert plan_move(.Restore, front, [MAIN], rested) == .To(start)
+    }
+}
+
+test "repeating a half resets after manual movement or a different command or window" {
+    let moved: Vec<Moved> = []
+    let left = box(0, 25, 720, 875)
+    let front = Front { id: 7, frame: left }
+    note_move(mut moved, 7u64, MAIN, left, .LeftHalf)
+    assert plan_move(.LeftHalf, Front { id: 8, frame: left }, [MAIN], moved) == .To(left)
+    assert plan_move(.LeftHalf, Front { id: 7, frame: MAIN }, [MAIN], moved) == .To(left)
+    assert plan_move(.RightHalf, front, [MAIN], moved) == .To(box(720, 25, 720, 875))
+    note_move(mut moved, 7u64, left, box(0, 25, 480, 875), .FirstThird)
+    assert plan_move(.LeftHalf, Front { id: 7, frame: box(0, 25, 480, 875) }, [MAIN], moved) == .To(left)
+}
+
+test "repeating a half on portrait displays keeps sides vertical and centers horizontal" {
+    let moved: Vec<Moved> = []
+    let right = box(-540, -200, 540, 1920)
+    note_move(mut moved, 7u64, TALL, right, .RightHalf)
+    assert plan_move(.RightHalf, Front { id: 7, frame: right }, [TALL], moved) == .To(box(-360, -200, 360, 1920))
+    let center = box(-1080, 280, 1080, 960)
+    note_move(mut moved, 7u64, right, center, .CenterHalf)
+    assert plan_move(.CenterHalf, Front { id: 7, frame: center }, [TALL], moved) == .To(box(-1080, 440, 1080, 640))
+}
