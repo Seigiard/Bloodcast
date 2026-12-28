@@ -362,7 +362,7 @@ pub fn load_all(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     s.apps = scan_apps()
     s.system = builtin_system()
     s.settings = settings_panes()
-    reload_files(mut s)
+    read_palette_files(mut s)
     let unread: Vec<str> = []
     s.habits = load_habits(mut unread)
     s.favorites = load_favorites(mut unread)
@@ -381,6 +381,11 @@ pub fn problem_summary(s: State) -> str {
 
 /// Reload commands, snippets, settings and bindings from disk, keeping apps, clipboard history and what is selected.
 pub fn reload_files(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    read_palette_files(mut s)
+    rebuild_around(mut s)
+}
+
+priv fn read_palette_files(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     let problems: Vec<str> = []
     for p in s.plugin_problems { problems.push(p.clone()) }
     for p in s.preference_errors { problems.push(p.clone()) }
@@ -392,7 +397,6 @@ pub fn reload_files(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     // The palette may be open.
     if !s.prefs.paste { s.can_paste = false }
     drop_unwanted(mut s)
-    rebuild_around(mut s)
 }
 
 /// Let go of the copies that the settings say not to keep. Off means gone, not just unseen, whether it was

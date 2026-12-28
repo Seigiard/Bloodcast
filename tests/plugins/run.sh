@@ -58,6 +58,9 @@ if "$tmp/plugin" enable aliases "$aliases" 2>/dev/null; then exit 1; fi
 shortcuts=$(awk '/^Digest: / {print $2}' "$tmp/details")
 test -n "$shortcuts"
 "$tmp/plugin" enable shortcuts "$shortcuts" shortcut
+printf 'aliases\tenabled alias\nsample\tdisabled\nshortcuts\tenabled shortcut\n' > "$tmp/want"
+"$tmp/plugin" list > "$tmp/list"
+cmp "$tmp/want" "$tmp/list"
 "$tmp/manager" "$tmp" hints
 "$tmp/plugin" disable aliases
 "$tmp/manager" "$tmp" shortcuts
