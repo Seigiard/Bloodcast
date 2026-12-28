@@ -21,6 +21,6 @@ pub fn set_accessories(mut s: State, key: str, move items: Vec<Accessory>) {
 @derive(Copy)
 pub struct RowDecorators {
     pub live_status: bool = false
-    pub binding_alias: bool = false
-    pub binding_shortcut: bool = false
+    pub binding_alias: bool = true
+    pub binding_shortcut: bool = true
 }

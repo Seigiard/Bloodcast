@@ -290,8 +290,6 @@ test "a long folder leaves room for the file's name, which keeps its end" {
 
 test "a long title leaves room for its alias and shortcut" {
     let s = State {}
-    s.decorators.binding_alias = true
-    s.decorators.binding_shortcut = true
     s.commands = [CommandEntry { name: "A command with a name that goes on and on, and says far more than anyone needs to know about what it does", kind: "shell", value: "true" }]
     s.bindings = [Binding { target: "cmd:${s.commands[0].name}", alias: "an alias as long as they can be, or so", shortcut: "ctrl+option+shift+p" }]
     update(mut s, .SetQuery("command with a name"))
@@ -451,8 +449,6 @@ test "a late conversion leaves Return on the file the user selected" {
 
 test "row status fits between the alias and shortcut and keeps its priority" {
     let s = State {}
-    s.decorators.binding_alias = true
-    s.decorators.binding_shortcut = true
     s.commands = [CommandEntry { name: "Build status", kind: "shell", value: "true" }]
     s.bindings = [Binding { target: "cmd:Build status", alias: "bs", shortcut: "shift+cmd+b" }]
     update(mut s, .SetQuery("Build status"))

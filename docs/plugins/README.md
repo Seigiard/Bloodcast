@@ -51,7 +51,7 @@ A manifest without `run` contains exactly `protocol`, `id` and `decorators`. Dec
 
 These are the only supported combinations of target, source, position and type. The wildcard matches search rows with an assigned binding, including commands from other plugins. Bloodcast shows the first alias and the first active shortcut for a row. Several approved entries for one source produce a single hint. Bloodcast lays out the hints alongside any live app status. It never sends bindings to a process or issues a `decorate` request for these entries.
 
-After reviewing the package, pass its digest and at least one entry ID to `scripts/plugin enable`. For example, `scripts/plugin enable hints <digest> alias` shows only aliases. Press **Cmd+R** to reload approvals. Disabling a binding decorator hides the hint and leaves the binding active.
+The palette shows both hints by default. A paused package can hide the entries that the user approved. For example, pausing a package approved with `scripts/plugin enable hints <digest> alias` hides the alias and keeps the shortcut visible. Resuming the package or revoking approval restores the default. Press **Cmd+R** to reload after CLI changes.
 
 ## Command presentation
 

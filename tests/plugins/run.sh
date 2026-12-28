@@ -62,8 +62,12 @@ printf 'aliases\tenabled alias\nsample\tdisabled\nshortcuts\tenabled shortcut\n'
 "$tmp/plugin" list > "$tmp/list"
 cmp "$tmp/want" "$tmp/list"
 "$tmp/manager" "$tmp" hints
+"$tmp/plugin" pause aliases
+"$tmp/plugin" pause shortcuts
+"$tmp/manager" "$tmp" paused-hints
+"$tmp/plugin" resume shortcuts
 "$tmp/plugin" disable aliases
-"$tmp/manager" "$tmp" shortcuts
+"$tmp/manager" "$tmp" hints
 "$tmp/plugin" disable shortcuts
 "$tmp/manager" "$tmp" off
 "$tmp/plugin" install tests/plugins/quotes > "$tmp/details"

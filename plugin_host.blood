@@ -136,12 +136,12 @@ fn plugin_catalog(mut s: State, text: str) {
             catalog.decorators.live_status = true
             continue
         }
-        if line == "@binding\tbinding.alias" {
-            catalog.decorators.binding_alias = true
+        if line == "@hidden\tbinding.alias" {
+            catalog.decorators.binding_alias = false
             continue
         }
-        if line == "@binding\tbinding.shortcut" {
-            catalog.decorators.binding_shortcut = true
+        if line == "@hidden\tbinding.shortcut" {
+            catalog.decorators.binding_shortcut = false
             continue
         }
         if line.starts_with("!") {

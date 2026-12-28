@@ -455,8 +455,6 @@ test "the resting process waits for feedback left by a hidden command" {
 
 test "a result shows its alias, and its shortcut when that works" {
     let s = bound()
-    s.decorators.binding_alias = true
-    s.decorators.binding_shortcut = true
     s.os = .Mac
     s.bindings = [Binding { target: DISCORD, alias: "dc", shortcut: "shift+cmd+d" }]
     update(mut s, .SetQuery("discord"))

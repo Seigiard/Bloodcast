@@ -1566,7 +1566,7 @@ test "the alias and shortcut stay on their app when the selection moves" {
         std.sys.Fs.make_dir_all("${tester()}")?
         std.sys.write_text("${tester()}/bindings.tsv", "app:/Applications/Ghostty.app\tt\tctrl+shift+cmd+t\n")?
         let s = State {}
-        plugin_catalog(mut s, "@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
+        plugin_catalog(mut s, "")
         s.apps = [
             AppEntry { name: "Ghostty", path: "/Applications/Ghostty.app" }
             AppEntry { name: "Ghostty Beta", path: "/Applications/Ghostty Beta.app" }
@@ -1601,7 +1601,7 @@ test "the alias and shortcut stay on their app when the selection moves" {
 test "a long shell title keeps its alias in place when the preview appears" {
     // #given
     let s = State {}
-    plugin_catalog(mut s, "@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
+    plugin_catalog(mut s, "")
     let name = "Watch the build logs for the complete set of local development services and show the latest failures"
     s.commands = [CommandEntry { name: name.clone(), kind: "shell", value: "tail -f /tmp/build.log" }]
     s.bindings = [Binding { target: "cmd:$name", alias: "wl", shortcut: "" }]
@@ -1630,7 +1630,7 @@ test "a long shell title keeps its alias in place when the preview appears" {
 test "a rejected global shortcut leaves its working alias visible" {
     // #given
     let s = fixture()
-    plugin_catalog(mut s, "@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
+    plugin_catalog(mut s, "")
     s.bindings = [Binding { target: "app:/Applications/Safari.app", alias: "sf", shortcut: "ctrl+shift+cmd+t" }]
     update(mut s, .SetQuery("sf"))
     let row = list_id().index(0u64)
@@ -1662,16 +1662,16 @@ test "binding decorators reload independently while the bound command still runs
     let command = "plugin:spotify:toggle\tPlay or Pause\t0\n"
     s.bindings = [Binding { target: "plugin:spotify:toggle", alias: "zx", shortcut: "ctrl+option+p" }]
     let row = list_id().index(0u64)
-    plugin_catalog(mut s, "${command}@binding\tbinding.alias\n")
+    plugin_catalog(mut s, "${command}@hidden\tbinding.shortcut\n")
     update(mut s, .SetQuery("zx"))
     let badge = drawn(s)
     assert badge.rect_of(row.child("alias")) is .Some(a) && a.w > 0.0
     assert badge.rect_of(row.child("shortcut")) is .None
 
     // #when
-    plugin_catalog(mut s, "${command}@binding\tbinding.shortcut\n")
+    plugin_catalog(mut s, "${command}@hidden\tbinding.alias\n")
     let keys = drawn(s)
-    plugin_catalog(mut s, command)
+    plugin_catalog(mut s, "${command}@hidden\tbinding.alias\n@hidden\tbinding.shortcut\n")
     update(mut s, .SetQuery(""))
     update(mut s, .SetQuery("zx"))
     let plain = drawn(s)
@@ -1689,7 +1689,7 @@ test "binding decorators reload independently while the bound command still runs
 test "binding decorators and live status share a row without overlap" {
     // #given
     let s = State { apps: [AppEntry { name: "Spotify", path: "/Applications/Spotify.app" }] }
-    plugin_catalog(mut s, "@decorators\n@binding\tbinding.alias\n@binding\tbinding.shortcut\n")
+    plugin_catalog(mut s, "@decorators\n")
     s.bindings = [
         Binding { target: "app:/Applications/Spotify.app", alias: "sp", shortcut: "" }
         Binding { target: "app:/Applications/Spotify.app", alias: "", shortcut: "ctrl+option+p" }

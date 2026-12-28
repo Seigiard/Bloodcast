@@ -355,7 +355,6 @@ uint64_t bloodcast_plugins_load(const uint8_t *home,size_t n,uint8_t *out,size_t
     bc_changes = [NSMutableDictionary dictionary];
     bc_notices = [NSMutableArray array];
     NSMutableString *catalog = [NSMutableString string];
-    NSMutableSet *bindings = [NSMutableSet set];
     BOOL automatic = NO, queries = NO;
     bc_root = root;
     bc_inventory = [NSMutableString string];
@@ -374,7 +373,17 @@ uint64_t bloodcast_plugins_load(const uint8_t *home,size_t n,uint8_t *out,size_t
             [bc_inventory appendFormat:@"command\t%@\t%@\t%d\n",key,cmd[@"title"],enabled];
             if (enabled) [commands addObject:cmd];
         }
-        if (!approval.length || [state isEqual:@"paused"]) continue;
+        if (!approval.length) continue;
+        if ([state isEqual:@"paused"]) {
+            // Earlier installs used two optional packages to hide individual binding hints.
+            if (!m[@"run"]) for (NSDictionary *entry in m[@"decorators"]) {
+                if (![tokens containsObject:entry[@"id"]]) continue;
+                NSString *row = [NSString stringWithFormat:@"@hidden\t%@\n",entry[@"source"]];
+                if ([catalog lengthOfBytesUsingEncoding:NSUTF8StringEncoding]+row.length <= cap)
+                    [catalog appendString:row];
+            }
+            continue;
+        }
         if (m[@"commands"]) {
             NSMutableDictionary *filtered = [m mutableCopy];
             filtered[@"commands"] = commands;
@@ -401,14 +410,6 @@ uint64_t bloodcast_plugins_load(const uint8_t *home,size_t n,uint8_t *out,size_t
             continue;
         }
         NSMutableString *rows = [NSMutableString string];
-        if (!m[@"run"]) {
-            for (NSDictionary *entry in m[@"decorators"]) {
-                NSString *source = entry[@"source"];
-                if (![tokens containsObject:entry[@"id"]] || [bindings containsObject:source]) continue;
-                [bindings addObject:source];
-                [rows appendFormat:@"@binding\t%@\n",source];
-            }
-        }
         NSString *bundle = m[@"iconBundle"];
         NSString *icon = bundle ? bc_icon_path(bundle) : nil;
         BOOL available = bc_label(icon,4096) && [NSFileManager.defaultManager fileExistsAtPath:icon];
