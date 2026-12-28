@@ -73,14 +73,14 @@ digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
 "$tmp/plugin" enable quotes "$digest" convert
 "$tmp/manager" "$tmp" queries
 "$tmp/plugin" disable quotes
-"$tmp/plugin" install plugins/windows > "$tmp/details"
+"$tmp/plugin" install tests/plugins/tiler > "$tmp/details"
 digest=$(awk '/^Digest: / {print $2}' "$tmp/details")
 test -n "$digest"
-if "$tmp/plugin" enable windows "$digest" 2>/dev/null; then exit 1; fi
+if "$tmp/plugin" enable tiler "$digest" 2>/dev/null; then exit 1; fi
 "$tmp/manager" "$tmp" off
-"$tmp/plugin" enable windows "$digest" --window
+"$tmp/plugin" enable tiler "$digest" --window
 "$tmp/manager" "$tmp" windows
-"$tmp/plugin" disable windows
+"$tmp/plugin" disable tiler
 "$tmp/manager" "$tmp" off
 "$tmp/plugin" install plugins/password > "$tmp/details"
 digest=$(awk '/^Digest: / {print $2}' "$tmp/details")

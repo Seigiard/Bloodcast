@@ -36,7 +36,7 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `native/plugin_catalog.inc`, `native/plugin_runtime.m`, `native/plugin_runner.inc` | Package approval, request scheduling and child processes |
 | `plugin_controls.blood`, `plugin_preferences.blood` | Settings forms, drafts, validation feedback and opt-in shortcut suggestions |
 | `native/plugin_preferences.inc` | Reading and atomically saving settings for approved plugins |
-| `plugins/windows/main.rb`, `native/windows.inc` | The Windows plugin computes layouts. AppKit checks the focused window, applies bounded frames and keeps restore history |
+| `native/windows.inc` | Validates and applies window requests from external plugins. Built-in layouts use `windows.blood`. |
 | `bindings.blood` | Aliases, and global shortcuts for what the search finds |
 | `raycast.blood` | Importing Raycast's snippets and quicklinks: reading, what becomes of each, the preview |
 | `undo.blood` | Writing an import, and undoing it |

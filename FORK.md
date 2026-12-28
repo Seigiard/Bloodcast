@@ -89,6 +89,10 @@ The original review branches stay open as historical comparisons.
 The working build in `next` includes all the improvements above. macOS 15 compatibility
 landed separately in [upstream #12](https://github.com/ChloeVPin/Bloodcast/pull/12).
 
+The [window cycling example](https://github.com/Seigiard/Bloodcast/pull/24)
+shows the built-in layout change on the fixed upstream base `ddbc93c`.
+The working branch also maps former Windows package bindings to built-in commands.
+
 ## Plugin manager integration
 
 The [upstream sync and row slots](https://github.com/Seigiard/Bloodcast/pull/15)
@@ -109,7 +113,7 @@ when attributing size changes to features.
 
 The Portable workflow runs on Ubuntu ARM64 and x86_64 when a PR opens,
 reopens or receives commits. Each job tests Blood, the benchmark comparison
-and four portable Ruby suites, packages the Linux app and runs its offscreen
+and three portable Ruby suites, packages the Linux app and runs its offscreen
 self-check. The Linux app uses built-in commands only. The plugin host requires macOS.
 Changing draft status leaves that run alone. Check runs the macOS matrix
 independently for ready code PRs, including the transition to ready.

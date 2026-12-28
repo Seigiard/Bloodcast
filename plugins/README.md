@@ -1,6 +1,6 @@
 # Bloodcast plugins
 
-The plugin manager and the seven packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
+The plugin manager and the six packages in this guide require macOS. Linux builds include the built-in commands and have no plugin settings page.
 
 ## Manage packages
 
@@ -57,17 +57,11 @@ The plugin uses Ruby SecureRandom locally. It omits ambiguous characters `0O1Il5
 
 Bloodcast excludes the secret from its own history and Universal Clipboard. Other clipboard readers may ignore the privacy marks. Normal quit clears the current secret early. A forced quit may leave it on the clipboard.
 
-## Windows
+## Moving from the Windows plugin
 
-Bloodcast also has built-in window commands. Use the plugin for repeated presses that cycle widths or for a custom gap. The two sets of commands keep separate histories. Use **Restore Window** after a plugin command and **Restore** after a built-in command.
+**Left Half**, **Right Half** and **Center Half** are built in. Repeat the same command on the same window to cycle through half, one third and two thirds. **Maximize** fills the available area. **Restore** returns to the frame before the first move. Moving or resizing the window by hand starts a new cycle.
 
-Run `scripts/plugin install plugins/windows` and review the two installed files. Run `scripts/plugin enable windows <digest> --window` with the printed digest. Press **Cmd+R**. Allow **Bloodcast** in **System Settings → Privacy & Security → Accessibility** when prompted.
-
-In **Settings → Shortcuts**, search for **Window Management**. Click **Use** to accept the suggested shortcuts. Hold Control, Shift and Command with Left, Right, Down or Up to tile left, tile right, center or maximize. You can also search for **Restore Window**. Existing window shortcuts continue to work.
-
-**Settings → Plugins → Windows** controls the gap in points (0–100, default 0) and whether repeated presses cycle through half, one third and two thirds. On portrait displays Center Half changes height. A manual move or resize starts a new cycle.
-
-Run `scripts/plugin disable windows` and press **Cmd+R** to release the keys. Bloodcast keeps your saved bindings. Run `/usr/bin/ruby tests/windows/windows_test.rb` to test layouts without moving any windows.
+If you installed the former Windows package, run `scripts/plugin disable windows` and reload with **Cmd+R**. Existing window aliases and shortcuts resolve to the built-in commands. New bindings use `sys:Left Half`, `sys:Right Half`, `sys:Center Half`, `sys:Maximize` and `sys:Restore`.
 
 ## Currency
 

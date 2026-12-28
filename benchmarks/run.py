@@ -20,7 +20,6 @@ FULL = {
     "currency": "convert",
     "password": "--secret",
     "spotify": "track",
-    "windows": "--window",
     "writing": "--selection",
 }
 
