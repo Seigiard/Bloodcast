@@ -115,7 +115,7 @@ static void got_rates(Text *said) {
 // Asks `url` for the exchange rates. The answer comes through `bloodcast_rates`.
 void bloodcast_ask_rates(const uint8_t *url, size_t len) {
     have_rates = false;
-    fetch(url, len, "application/xml, text/xml", 65536, got_rates);
+    fetch(url, len, "application/json", 65536, got_rates);
 }
 
 // Writes the file with the rates, once. Returns its length, 0 when none came, or -1 while there is none yet.

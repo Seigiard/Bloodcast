@@ -25,7 +25,7 @@ With a mouse, the highlight follows the pointer. Click to open. The button at th
 - **An alias.** A short name of your own, such as `dc` for Discord. It puts that result first.
 - **A sum.** `1,000 x 3`, `100 + 10%`, `sqrt(81)`, `255 in hex`. Start with `=` when it could be something else, as in `=24/7`.
 - **A conversion.** `500 km to mi`, `5'11" in cm`, `100 c to f`, `100 Mbps to MB/s`.
-- **A currency.** `100 usd to eur`, `$20 + 15% in pounds`, once you turn it on in Settings, Search. The rates are for information: a bank or a card uses its own.
+- **A currency.** `100 usd to eur`, `200 uah in eur`, `$20 + 15% in pounds`, once you turn it on in Settings, Search. The rates are for information: a bank or a card uses its own.
 - **A date or a time.** `days until march 3`, `3 weeks from today`, `9am to 5:30pm`, `time in tokyo`, `3pm london in new york`.
 - **A bill.** `20% tip on $45`, `$120 split 4 ways`, `15% off $80`.
 - **A window command,** such as `left half` or its initials, `lh`.
@@ -175,7 +175,7 @@ When a newer version is out, a pill at the bottom left of the palette says so. C
 
 Bloodcast goes online for one thing, and for a second one if you turn that on. It asks GitHub for the number of the latest release, when it starts, then every four hours, or hourly until it gets an answer. Check Now in Settings, About asks right away. GitHub sees your IP address, as with any visit, and Bloodcast sends nothing else about you. Turn it off in Settings, About.
 
-Convert currencies in Settings, Search is off at first. While it is on, Bloodcast gets one public file with [exchange rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) from the European Central Bank, once a day at most, and less often when no new ones are due. When none come, it tries again after one, two and then every four hours. The bank sees your IP address and nothing of what you type: the converting is done here, through the euro where neither currency is one. The rates are kept in `rates.tsv` in your folder, readable only by your account. Turning it off deletes that file.
+Convert currencies in Settings, Search is off at first. While it is on, Bloodcast downloads one [Frankfurter table](https://api.frankfurter.dev/v2/rates?base=EUR) each day. If the download fails, Bloodcast keeps the last good rates and retries after one hour, then two, then every four hours. Frankfurter sees your IP address. The amount and currency pair stay on your computer. Bloodcast calculates cross rates through the euro. The rates are kept in `rates.tsv` in your folder, readable only by your account. Turning it off deletes that file.
 
 What you copy stays in memory and is never written to disk, unless you save it as a snippet. The text in your screenshots is read on this Mac and kept in a file only your account can open, `~/Library/Caches/io.github.chloevpin.bloodcast/screenshots.tsv`. Turning it off in Settings, Files deletes that file. Anything a password manager marks as secret is never read, or is removed if the mark comes late. A password copied from an app that doesn't mark it stays in the history until you delete it or quit.
 
@@ -187,6 +187,6 @@ What you copy stays in memory and is never written to disk, unless you save it a
 
 ## Limits
 
-- Currencies: the 29 that the European Central Bank has rates for, and the euro. The rates are from the last working day.
+- Currencies: Bloodcast uses [blended reference rates](https://frankfurter.dev/methodology/). When two currencies have different publication dates, the answer shows both.
 - Files are found by name, not by what is in them.
 - Lock Screen uses a private macOS call, because there is no public one.
