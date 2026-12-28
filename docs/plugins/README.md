@@ -127,7 +127,7 @@ Commands with `numberArgument: true` accept an exact alias followed by a space a
 
 ## Focused window commands
 
-A [window plugin](../../plugins/windows/plugin.json) declares `"window": true`, a command list and no queries, decorators or icon bundle. The user must explicitly pass `--window` when enabling it. This permits a response to a manually invoked command to position the focused window. Bloodcast handles Accessibility and never sends the window title, application identity or screen origin.
+A [window plugin](../../tests/plugins/tiler/plugin.json) declares `"window": true`, a command list and no queries, decorators or icon bundle. The user must explicitly pass `--window` when enabling it. This permits a response to a manually invoked command to position the focused window. Bloodcast handles Accessibility and never sends the window title, application identity or screen origin.
 
 ```json
 {"v":1,"id":"7","op":"invoke","entry":"right-half","window":{"width":1440,"height":850,"repeat":1}}

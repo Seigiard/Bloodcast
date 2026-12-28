@@ -1,0 +1,9 @@
+{
+  "protocol": 1,
+  "id": "tiler",
+  "window": true,
+  "run": ["/usr/bin/ruby", "tile.rb"],
+  "commands": [
+    {"id": "left-half", "title": "Left Half", "suggestedShortcut": "ctrl+shift+cmd+left"}
+  ]
+}

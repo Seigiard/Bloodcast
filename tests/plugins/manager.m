@@ -339,7 +339,7 @@ static int checkMode(int argc, char **argv) {
         }
         if ([mode isEqual:@"windows"]) {
             // #given
-            NSString *key = @"plugin:windows:left-half";
+            NSString *key = @"plugin:tiler:left-half";
             BCWindowRequest *request = [BCWindowRequest new];
             request.area = CGRectMake(-1440,24,1440,850);
             request.command = key;
@@ -353,8 +353,8 @@ static int checkMode(int argc, char **argv) {
             assert(!bc_reply(outside,@"5",BCInvoke,request));
             assert(!bc_reply(frame,@"5",BCInvoke,nil));
             assert(!bc_reply(frame,@"4",BCInvoke,request));
-            assert([catalog containsString:@"plugin:windows:left-half\tLeft Half\t0\t@window\n"]);
-            assert([preferences() containsString:@"@suggest\tplugin:windows:left-half\t\tctrl+shift+cmd+left\n"]);
+            assert([catalog containsString:@"plugin:tiler:left-half\tLeft Half\t0\t@window\n"]);
+            assert([preferences() containsString:@"@suggest\tplugin:tiler:left-half\t\tctrl+shift+cmd+left\n"]);
             assert(invoke(key) == 4);
             // #given
             // The test process has no focused target. A valid reply must never move a different window.

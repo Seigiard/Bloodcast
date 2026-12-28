@@ -69,7 +69,15 @@ pub fn shortcut_count(bindings: Vec<Binding>) -> u64 {
 }
 
 fn migrated_target(target: str) -> str {
-    if target.starts_with("window:") { "plugin:windows:${target[7u64..]}" } else { target.clone() }
+    let key = if target.starts_with("window:") { "plugin:windows:${target[7u64..]}" } else { target.clone() }
+    match key {
+        "plugin:windows:left-half" => "sys:Left Half"
+        "plugin:windows:right-half" => "sys:Right Half"
+        "plugin:windows:center-half" => "sys:Center Half"
+        "plugin:windows:maximize" => "sys:Maximize"
+        "plugin:windows:restore" => "sys:Restore"
+        _ => key
+    }
 }
 
 priv fn expanded_target(target: str, home: str) -> str {

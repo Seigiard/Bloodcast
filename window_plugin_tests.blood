@@ -4,8 +4,8 @@ test "window shortcuts and search select the same installed plugin command" {
     // #given
     let s = State {}
     let bad: Vec<str> = []
-    let file = "window:left-half\twl\tctrl+shift+cmd+left\n"
-    plugin_catalog(mut s, "plugin:windows:left-half\tLeft Half\t0\t@window\nplugin:windows:restore\tRestore Window\t0\t@window\n")
+    let file = "plugin:tiler:left-half\twl\tctrl+shift+cmd+left\n"
+    plugin_catalog(mut s, "plugin:tiler:left-half\tLeft Half\t0\t@window\nplugin:tiler:restore\tRestore Window\t0\t@window\n")
     s.bindings = parse_bindings(file, s, mut bad)
 
     // #when
@@ -16,19 +16,19 @@ test "window shortcuts and search select the same installed plugin command" {
     press_shortcut(mut s, s.bindings[0].target.clone(), false)
 
     // #then
-    assert bad.len() == 0u64 && selected == Action.Plugin("plugin:windows:left-half", "") && s.action == selected
+    assert bad.len() == 0u64 && selected == Action.Plugin("plugin:tiler:left-half", "") && s.action == selected
     assert targets(s, "Window Management").len() == 2u64
-    press_shortcut(mut s, "plugin:windows:restore", false)
-    assert s.action == Action.Plugin("plugin:windows:restore", "")
-    let edit = BindingEdit { target: "plugin:windows:left-half", part: .Alias, value: "lhs" }
-    assert with_binding(file, edit, "") == "window:left-half\tlhs\tctrl+shift+cmd+left\n"
+    press_shortcut(mut s, "plugin:tiler:restore", false)
+    assert s.action == Action.Plugin("plugin:tiler:restore", "")
+    let edit = BindingEdit { target: "plugin:tiler:left-half", part: .Alias, value: "lhs" }
+    assert with_binding(file, edit, "") == "plugin:tiler:left-half\tlhs\tctrl+shift+cmd+left\n"
 }
 
 test "disabled window commands leave no results or reserved shortcuts" {
     // #given
     let s = State {}
     let bad: Vec<str> = []
-    let file = "window:left-half\twl\tctrl+shift+cmd+left\n"
+    let file = "plugin:tiler:left-half\twl\tctrl+shift+cmd+left\n"
 
     // #when
     plugin_catalog(mut s, "")
@@ -48,4 +48,23 @@ test "the shortcut editor records and displays all four window shortcuts" {
         assert chord_of(0u32, pair.0) == Chord.NeedsModifier
         assert std.text.join(hotkey_caps(text), "") == "⌃⇧⌘${pair.2}"
     }
+}
+
+test "the old window bindings invoke built-in placements without a plugin" {
+    // #given
+    let s = State { system: builtin_system(.Mac, Desk {}) }
+    let bad: Vec<str> = []
+    let file = "window:left-half\twl\tctrl+shift+cmd+left\nwindow:right-half\t\tctrl+shift+cmd+right\nwindow:center-half\t\tctrl+shift+cmd+down\nwindow:maximize\t\tctrl+shift+cmd+up\nplugin:windows:restore\tback\t\n"
+    // #when
+    s.bindings = parse_bindings(file, s, mut bad)
+    // #then
+    assert bad.len() == 0u64 && shortcut_count(s.bindings) == 4u64
+    let expected: Vec<Spot> = [.LeftHalf, .RightHalf, .CenterHalf, .Maximize, .Restore]
+    for i in 0..expected.len() {
+        press_shortcut(mut s, s.bindings[i].target.clone(), false)
+        assert s.action == .Arrange(expected[i])
+    }
+    update(mut s, .SetQuery("wl"))
+    update(mut s, .ActivateSelected)
+    assert s.action == .Arrange(.LeftHalf)
 }
