@@ -15,17 +15,13 @@ blood pkg fetch
 # The oldest macOS that Bloodcast runs on, for the executable and for Info.plist below.
 export MACOSX_DEPLOYMENT_TARGET=15.0
 blood build --release --opt s
-set -- bloodcast
-# The same for Intel, unless BLOODCAST_INTEL is 0. Blood 0.0.23 can only link that as one piece.
-if [ "${BLOODCAST_INTEL:-1}" != 0 ]; then
-    blood build --release --opt s --target x86_64-apple-macosx15.0 --lto=full -o bloodcast-intel
-    set -- bloodcast bloodcast-intel
-fi
+# The same for Intel. Blood 0.0.23 can only link that as one piece.
+blood build --release --opt s --target x86_64-apple-macosx15.0 --lto=full -o bloodcast-intel
 APP=dist/Bloodcast.app
 # Start from nothing: a file left from an older build would be signed and shipped too.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create "$@" -output "$APP/Contents/MacOS/bloodcast"
+lipo -create bloodcast bloodcast-intel -output "$APP/Contents/MacOS/bloodcast"
 cp assets/Bloodcast.icns "$APP/Contents/Resources/Bloodcast.icns"
 cp LICENSE THIRD_PARTY.md "$APP/Contents/Resources/"
 cp -R licenses "$APP/Contents/Resources/"

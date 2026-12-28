@@ -1,0 +1,6 @@
+/// What there is to open on Linux.
+namespace bloodcast
+
+pub fn linux_apps() -> Vec<AppEntry> { [] }
+
+pub fn linux_panes() -> Vec<SystemEntry> { [] }

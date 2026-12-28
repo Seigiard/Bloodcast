@@ -1,12 +1,12 @@
-/// Telling that a newer version is out. Once a day Bloodcast asks GitHub for the number of the latest
-/// release, and that is the only time it goes online. It downloads nothing: getting the new version is up
-/// to the user, on the releases page.
+/// Telling that a newer version is out. Every few hours Bloodcast asks GitHub for the number of the latest
+/// release. Besides `currency.blood`, which is off at first, nothing else goes online. It downloads nothing:
+/// getting the new version is up to the user, on the releases page.
 namespace bloodcast
 
 pub const RELEASES_URL: str = "https://github.com/ChloeVPin/Bloodcast/releases"
 const LATEST_URL: str = "https://api.github.com/repos/ChloeVPin/Bloodcast/releases/latest"
 /// How long to wait before asking again, in seconds: after an answer, and after none came.
-pub const ASK_EVERY_S: i64 = 86400
+pub const ASK_EVERY_S: i64 = 14400
 pub const ASK_AGAIN_S: i64 = 3600
 
 pub struct News {
@@ -53,7 +53,7 @@ pub fn newer_version(s: State) -> str {
     if s.prefs.updates && is_newer(s.news.latest, s.news.own) { s.news.latest.clone() } else { "" }
 }
 
-/// Whether to ask now. A clock that was set back must not put it off for longer than a day.
+/// Whether to ask now. A clock that was set back must not put it off for longer than that.
 pub fn time_to_ask(s: State, now: i64) -> bool {
     s.prefs.updates && s.news.own.len() > 0u64 && !s.news.asking && (now >= s.news.ask_at || s.news.ask_at - now > ASK_EVERY_S)
 }

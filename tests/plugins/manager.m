@@ -1,5 +1,5 @@
 #import "../../native/plugin_runtime.m"
-#import "../../native/bloodcast_mac.m"
+#import "../../native/mac/bloodcast_mac.m"
 #import <objc/runtime.h>
 
 static uint8_t bytes[65536];

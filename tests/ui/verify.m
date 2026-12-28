@@ -11,8 +11,8 @@ static BOOL onDesktop(pid_t pid) {
 
 static BOOL checkFrames(NSString *dir) {
     NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
-    if (names.count != 19) {
-        fprintf(stderr, "Expected 19 UI frames, got %lu\n", (unsigned long)names.count);
+    if (names.count != 38) {
+        fprintf(stderr, "Expected 38 UI frames, got %lu\n", (unsigned long)names.count);
         return NO;
     }
     NSData *previous = nil;
@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
         }
         [task waitUntilExit];
         if (task.terminationStatus || !checkFrames(@(argv[2]))) return 1;
-        puts("Verified 19 rendered frames without a visible test window or focus change to Bloodcast.");
+        puts("Verified 38 rendered frames without a visible test window or focus change to Bloodcast.");
         return 0;
     }
 }

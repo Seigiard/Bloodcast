@@ -57,6 +57,8 @@ Bloodcast excludes the secret from its own history and Universal Clipboard. Othe
 
 ## Windows
 
+Bloodcast also has built-in window commands. Use the plugin for repeated presses that cycle widths or for a custom gap. The two sets of commands keep separate histories. Use **Restore Window** after a plugin command and **Restore** after a built-in command.
+
 Run `scripts/plugin install plugins/windows` and review the two installed files. Run `scripts/plugin enable windows <digest> --window` with the printed digest. Press **Cmd+R**. Allow **Bloodcast** in **System Settings → Privacy & Security → Accessibility** when prompted.
 
 In **Settings → Shortcuts**, search for **Window Management**. Click **Use** to accept the suggested shortcuts. Hold Control, Shift and Command with Left, Right, Down or Up to tile left, tile right, center or maximize. You can also search for **Restore Window**. Existing window shortcuts continue to work.
@@ -66,6 +68,8 @@ In **Settings → Shortcuts**, search for **Window Management**. Click **Use** t
 Run `scripts/plugin disable windows` and press **Cmd+R** to release the keys. Bloodcast keeps your saved bindings. Run `/usr/bin/ruby tests/windows/windows_test.rb` to test layouts without moving any windows.
 
 ## Currency
+
+The plugin adds UAH, favorite currencies and a list of possible targets. When built-in conversion has a rate, its answer wins. Otherwise Bloodcast waits for the plugin before offering to turn on built-in conversion.
 
 Type a conversion directly in the main search. Press **Return** to copy just the number.
 
@@ -113,6 +117,8 @@ Results show the UTC date of the rates. **Cached** marks rates older than a day 
 Run `/usr/bin/ruby tests/currency/currency_test.rb` for offline tests.
 
 ## Spotify
+
+The built-in media keys control the active player and system volume. Use this plugin to launch Spotify, change its own volume or show the current track.
 
 Control the Spotify desktop app on macOS with six commands. An optional status adds the track, artist and playback state to the Spotify application row. Bloodcast runs one JavaScript for Automation (JXA) script through the macOS osascript tool. The plugin reads JSON from standard input and writes its reply to standard output. It needs no Spotify API credentials.
 

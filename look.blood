@@ -1,5 +1,5 @@
 /// Files and screenshots in the palette: what to ask Spotlight for, and what it found. The asking itself is in
-/// `native/files_mac.m`.
+/// `native/mac/files_mac.m`.
 namespace bloodcast
 
 /// The search over everything looks for files from this many characters on: fewer are in nearly every name.
@@ -54,7 +54,7 @@ pub fn folder_name(path: str) -> str {
 pub fn wanted_files(s: State) -> str {
     let q = s.query.trim().replace("\t", " ")
     match s.mode {
-        .All => if s.prefs.files && s.asking.link.len() == 0u64 && q.len() >= MIN_FILE_QUERY { "few\n-\n${s.prefs.files_in}\n0\n$q" } else { "" }
+        .All => if s.prefs.files && !is_busy(s) && q.len() >= MIN_FILE_QUERY { "few\n-\n${s.prefs.files_in}\n0\n$q" } else { "" }
         .Files => "files\n${if s.only.len() > 0u64 { s.only.clone() } else { "-" }}\n${s.prefs.files_in}\n0\n$q"
         .Screenshots => "screenshots\n-\nhome\n${if s.prefs.read_screenshots { "1" } else { "0" }}\n$q"
         _ => ""
@@ -132,9 +132,9 @@ pub fn add_files(mut out: Vec<ResultItem>, s: State, q: str) {
 }
 
 /// Give every tile its place in its line. A day starts a new line.
-pub fn place_tiles(mut out: Vec<ResultItem>) {
+pub fn place_tiles(mut out: Vec<ResultItem>, across: u64) {
     for i in 0..out.len() {
-        out[i].col = if i == 0u64 || out[i].section != out[i - 1u64].section || out[i - 1u64].col + 1u64 == TILES { 0u64 } else { out[i - 1u64].col + 1u64 }
+        out[i].col = if i == 0u64 || out[i].section != out[i - 1u64].section || out[i - 1u64].col + 1u64 == across { 0u64 } else { out[i - 1u64].col + 1u64 }
     }
 }
 
@@ -168,6 +168,7 @@ pub fn filters(m: Mode) -> Vec<(str, str)> {
     match m {
         .Clipboard => [("", "Everything"), ("text", "Text"), ("link", "Links"), ("image", "Images"), ("color", "Colors")]
         .Files => [("", "Everything"), ("t", "Documents"), ("i", "Images"), ("d", "Folders"), ("v", "Videos"), ("a", "Audio"), ("z", "Archives")]
+        .Emoji => emoji_filters()
         _ => []
     }
 }
@@ -195,6 +196,7 @@ fn poll_files(mut s: State, visible: bool) needs { Native } {
     let n = Native.found(mut nothing)
     if n > 0u64 { take_found(mut s, text_from(n) { mut out => Native.found(mut out) }) }
     if !visible { return }
+    check_emoji(mut s)
     let slow = Native.texts_slow() == 1u64
     if slow != s.look.slow {
         s.look.slow = slow
