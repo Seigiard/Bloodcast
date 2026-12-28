@@ -813,17 +813,19 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             s.bindings = [Binding { target: notes.clone(), alias: "nt", shortcut: "ctrl+shift+cmd+n" }]
             // #when
             update(mut s, .SetQuery("nt"))
-            set_accessories(mut s, notes, [Accessory { kind: .Text, text: "Draft" }])
+            plugin_event(mut s, "status\t$notes\ntext\t50\tDraft\nbadge\t20\tSaved\n", true)
             present_feedback(mut s, .AccessDenied, true)
         }
         103 => {
             // #then
             let row = list_id().index(0u64)
             let badge = p.w.rect_of(row.child("alias")) ?? ui.Rect.zero()
-            let detail = p.w.rect_of(row.child("status_0")) ?? ui.Rect.zero()
+            let status = row.child("accessories")
+            let detail = p.w.rect_of(status.index(0u64)) ?? ui.Rect.zero()
+            let saved = p.w.rect_of(status.index(1u64)) ?? ui.Rect.zero()
             let caps = p.w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
             let more = p.w.rect_of(more_id(0u64)) ?? ui.Rect.zero()
-            expect(mut c, "alias, status and shortcut fit before Actions", badge.w > 0.0 && badge.x + badge.w <= detail.x && detail.w > 0.0 && detail.x + detail.w <= caps.x && caps.w > 0.0 && caps.x + caps.w <= more.x)
+            expect(mut c, "alias, status and shortcut fit before Actions", badge.w > 0.0 && badge.x + badge.w <= detail.x && detail.w > 0.0 && detail.x + detail.w <= saved.x && saved.w > 0.0 && saved.x + saved.w <= caps.x && caps.w > 0.0 && caps.x + caps.w <= more.x)
             let link = p.w.rect_of(footer_id().child("access")) ?? ui.Rect.zero()
             expect(mut c, "permission recovery stays in the palette", p.visible && link.w > 0.0 && link.x + link.w <= WIN_W)
             save_palette(mut c, s, p, "54-permission")

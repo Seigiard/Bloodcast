@@ -1615,10 +1615,20 @@ test "a rejected global shortcut leaves its working alias visible" {
     // #when
     s.bindings[0].refused = true
     let after = drawn(s)
+    s.bindings[0].refused = false
+    s.bindings[0].kept = true
+    let taken = drawn(s)
+    s.bindings[0].kept = false
+    s.by_hand = true
+    let manual = drawn(s)
 
     // #then
+    let alias = row.child("alias").child("text")
     assert after.rect_of(row.child("alias")) is .Some(a) && a.w > 0.0
     assert after.rect_of(row.child("shortcut")) is .None
+    assert taken.rect_of(row.child("shortcut")) is .None && taken.a11y.speak(alias) == "sf, text"
+    assert manual.rect_of(row.child("shortcut")) is .None && manual.a11y.speak(alias) == "sf, text"
+    assert spoken(s) == "Safari, App, alias sf, 1 of ${s.results.len()}, Open"
 }
 
 test "binding decorators reload independently while the bound command still runs" {
@@ -1660,18 +1670,59 @@ test "binding decorators and live status share a row without overlap" {
         Binding { target: "app:/Applications/Spotify.app", alias: "", shortcut: "ctrl+option+p" }
     ]
     update(mut s, .SetQuery("sp"))
+    s.results[0].accessories = [Accessory { kind: .Counter, text: "3", priority: 7 }]
     let row = list_id().index(0u64)
+    let slots = row.child("accessories")
 
     // #when
-    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\ntext\t5\tTrack · Artist\n", true)
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\ntext\t5\tTrack · Artist\nbadge\t9\tPlaying\n", true)
     let w = drawn(s)
 
     // #then
     let badge = w.rect_of(row.child("alias")) ?? ui.Rect.zero()
-    let track = w.rect_of(row.child("status_0")) ?? ui.Rect.zero()
+    let playing = w.rect_of(slots.index(0u64)) ?? ui.Rect.zero()
+    let count = w.rect_of(slots.index(1u64)) ?? ui.Rect.zero()
+    let track = w.rect_of(slots.index(2u64)) ?? ui.Rect.zero()
     let keys = w.rect_of(row.child("shortcut")) ?? ui.Rect.zero()
-    assert badge.w > 0.0 && track.w > 0.0 && keys.w > 0.0
-    assert badge.x + badge.w < track.x && track.x + track.w < keys.x
+    let enter = w.rect_of(key_in(list_id())) ?? ui.Rect.zero()
+    assert w.a11y.speak(slots.index(0u64).child("text")) == "Playing, text"
+    assert w.a11y.speak(slots.index(1u64).child("text")) == "3, text"
+    assert badge.w > 0.0 && playing.w > 0.0 && count.w > 0.0 && track.w > 0.0 && keys.w > 0.0
+    assert badge.x + badge.w < playing.x && playing.x + playing.w < count.x
+    assert count.x + count.w < track.x && track.x + track.w < keys.x
+    assert keys.x + keys.w < enter.x && key_on(w, list_id(), 0u64)
+    assert spoken(s) == "Spotify, App, alias sp, Playing, 3, Track · Artist, shortcut Control Option P, 1 of ${s.results.len()}, Open"
+}
+
+test "live status follows its app across searches and clears independently of source items" {
+    // #given
+    let s = State { apps: [
+        AppEntry { name: "Notes", path: "/Applications/Notes.app" }
+        AppEntry { name: "Spotify", path: "/Applications/Spotify.app" }
+    ] }
+    plugin_catalog(mut s, "@decorators\n")
+    update(mut s, .SetQuery("spotify"))
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\ntext\t5\tTrack\n", true)
+    let slots = list_id().index(0u64).child("accessories")
+    let first = slots.index(0u64).child("text")
+
+    // #when
+    update(mut s, .SetQuery("notes"))
+    assert drawn(s).rect_of(slots) is .None
+    update(mut s, .SetQuery("spotify"))
+    assert drawn(s).a11y.speak(first) == "Track, text"
+    s.results[0].accessories = [Accessory { kind: .Badge, text: "Local" }]
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\n", true)
+    let cleared = drawn(s)
+    plugin_event(mut s, "status\tapp:/Applications/Spotify.app\ntext\t5\tNew track\n", true)
+    assert drawn(s).a11y.speak(first) == "New track, text"
+    plugin_catalog(mut s, "")
+    let disabled = drawn(s)
+
+    // #then
+    assert cleared.a11y.speak(first) == "Local, text" && cleared.rect_of(slots.index(1u64)) is .None
+    assert disabled.a11y.speak(first) == "Local, text" && disabled.rect_of(slots.index(1u64)) is .None
+    assert spoken(s) == "Spotify, App, Local, 1 of ${s.results.len()}, Open"
 }
 
 test "a requested result precedes a deferred launch error and each is shown once" {

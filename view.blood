@@ -224,6 +224,10 @@ priv fn spoken_selection(s: State) -> str {
     if s.results.get_view(s.sel) is .Some(item) {
         let kind = if item.kind is .Calculator { if item.note.len() > 0u64 { item.note.clone() } else { "answer" } } else if item.kind is .MenuItem { spoken_menu_item(s, item) } else if item.kind is .Timer { spoken_left(s, item) } else { row_note(item) }
         let about = if kind.len() > 0u64 { ", $kind" } else { "" }
+        let slots = row_slots(s, item)
+        if slots.alias.len() > 0u64 { about = "$about, alias ${slots.alias}" }
+        for a in slots.status { about = "$about, ${a.text}" }
+        if slots.shortcut.len() > 0u64 { about = "$about, shortcut ${spoken_keys(slots.shortcut)}" }
         return "${item.title}$about, ${s.sel + 1u64} of ${s.results.len()}, ${primary_label(s, item)}"
     }
     if coming(s) { return "" }
@@ -328,6 +332,42 @@ fn caps_room(mut v: ui.View<Msg>, caps: Vec<str>) -> f32 {
     room
 }
 
+/// Keep at least half of the remaining space for the title and command.
+/// A badge, count or icon loses its meaning when truncated.
+fn fit_status(mut v: ui.View<Msg>, mut items: Vec<Accessory>, font: ui.Font, room: f32) -> f32 {
+    let used = 0.0
+    let visible: u64 = 0
+    for i in 0u64..items.len() {
+        let pad = if items[i].kind is .Badge | .Counter { 12.0 } else { 0.0 }
+        let budget = room / 2.0 - used - pad - 8.0
+        if budget < 12.0 { continue }
+        if items[i].kind is .Text {
+            items[i].text = fit(mut v, items[i].text, font, budget)
+        }
+        let width = v.measure_text(items[i].text, font)
+        if width > budget || width <= 0.0 || items[i].text == "…" { continue }
+        if visible != i { items.swap(visible, i) }
+        visible += 1u64
+        used += std.f32.ceil(width) + pad + 8.0
+    }
+    items.truncate(visible)
+    used
+}
+
+fn draw_status(mut v: ui.View<Msg>, items: Vec<Accessory>, ink: ui.StyleId) {
+    v.row("accessories", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        for i in 0u64..items.len() {
+            let item = items[i]
+            let style = if item.kind is .Badge | .Counter {
+                ui.Style { bg: .Some(wash(0.095)), radius: if item.kind is .Counter { 9.0 } else { 5.0 }, pad: ui.Insets.xy(6.0, 0.0) }
+            } else { ui.Style {} }
+            v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: v.style(style) }) { mut v =>
+                v.text("text", item.text, ink)
+            }
+        }
+    }
+}
+
 /// A shortcut as small keys.
 fn keycaps(mut v: ui.View<Msg>, key: str, caps: Vec<str>, cap: ui.StyleId, ink: ui.StyleId) {
     v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
@@ -337,35 +377,6 @@ fn keycaps(mut v: ui.View<Msg>, key: str, caps: Vec<str>, cap: ui.StyleId, ink: 
                 v.text("ch", caps[i], ink)
             }
         }
-    }
-}
-
-priv fn shortcut_width(mut v: ui.View<Msg>, key: str, font: ui.Font) -> f32 {
-    let width = std.f32.ceil(v.measure_text(key, font)) + 8.0
-    if width < 20.0 { 20.0 } else { width }
-}
-
-/// Status items arrive in priority order. Only plain text can be shortened.
-priv fn draw_status(mut v: ui.View<Msg>, items: Vec<Accessory>, room: f32, font: ui.Font, st: ui.StyleId) {
-    let left = room
-    for i in 0..items.len() {
-        let a = items[i]
-        let pill = a.kind is .Badge | .Counter
-        let pad = if pill { 12.0 } else { 0.0 }
-        let budget = left - pad - 8.0
-        if budget < 12.0 { break }
-        let text = if a.kind is .Text { fit(mut v, a.text, font, budget) } else { a.text.clone() }
-        let width = v.measure_text(text, font)
-        if width > budget || text == "…" { continue }
-        if pill {
-            let bg = v.style(ui.Style { bg: .Some(wash(0.055)), radius: if a.kind is .Counter { 10.0 } else { 5.0 }, pad: ui.Insets.xy(6.0, 0.0) })
-            v.row("status_$i", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, style: bg }) { mut v =>
-                v.text("text", text, st)
-            }
-        } else {
-            v.text("status_$i", text, st)
-        }
-        left -= width + pad + 8.0
     }
 }
 
@@ -407,12 +418,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let word_font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
     let quiet_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet) })
     let word_st = v.style(ui.Style { font: word_font, color: .Some(ink_title) })
-    let badge_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
-    let badge_st = v.style(ui.Style { font: badge_font, color: .Some(white(0.58)) })
-    let badge_on_st = v.style(ui.Style { font: badge_font, color: .Some(ink) })
-    let badge_bg = v.style(ui.Style { bg: .Some(wash(0.095)), radius: 5.0, corners: .Squircle })
-    let badge_on_bg = v.style(ui.Style { bg: .Some(wash(0.21)), radius: 5.0, corners: .Squircle })
-    let shortcut_st = v.style(ui.Style { bg: .Some(wash(0.075)), border: .Some(white(0.035)), border_w: 0.5, radius: 5.0, corners: .Squircle })
+    let alias_font = ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+    let alias_ink = v.style(ui.Style { font: alias_font, color: .Some(ink_soft) })
+    let alias_bg = v.style(ui.Style { bg: .Some(wash(0.095)), radius: 5.0, corners: .Squircle })
     let command_st = v.style(ui.Style { font: quiet_font, color: .Some(ink_soft), pad: ui.Insets { left: 4.0 } })
     // Behind an open menu everything but the row it is about steps back.
     let faded: f32 = if menu { 0.45 } else { 1.0 }
@@ -705,21 +713,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     v.text("title", fit_title(mut v, item, title_font, room - KEY_ROOM), if on { title_sel_st } else { title_st })
                                     v.space()
                                 } else {
-                                    let slots = row_decorations(s, item.key)
-                                    let badge = fit(mut v, slots.after_title_badge, badge_font, 90.0)
-                                    let badge_w = if badge.len() > 0u64 { std.f32.ceil(v.measure_text(badge, badge_font)) + 20.0 } else { 0.0 }
-                                    let caps_w: f32 = 0.0
-                                    for key in slots.trailing_keycaps {
-                                        caps_w += shortcut_width(mut v, key, word_font) + if caps_w == 0.0 { 8.0 } else { 3.0 }
-                                    }
-                                    let word = if !on && slots.status_index is .Some(_) { "" } else { row_word(mut v, s, item, on, word_font) }
-                                    // Reserve the same space before and after selection, even for the command preview.
-                                    let decorated = badge_w > 0.0 || caps_w > 0.0
-                                    let action = if !on && decorated { row_word(mut v, s, item, true, word_font) } else { word }
+                                    let slots = row_slots(s, item)
+                                    let alias = fit(mut v, slots.alias, alias_font, 90.0)
+                                    let alias_w = if alias.len() > 0u64 { std.f32.ceil(v.measure_text(alias, alias_font)) + 12.0 } else { 0.0 }
+                                    let keys = move slots.shortcut
+                                    let decorated = alias_w > 0.0 || keys.len() > 0u64 || slots.status.len() > 0u64
+                                    let word = row_word(mut v, s, item, on, word_font)
+                                    // Keep the hints still as the highlight brings the action and command preview.
+                                    let action = if decorated && !on { row_word(mut v, s, item, true, word_font) } else { word }
                                     let action_w = std.f32.ceil(v.measure_text(action, word_font))
-                                    let left = room - KEY_ROOM - action_w - 16.0 - badge_w - caps_w
-                                    let caps: Vec<str> = if item.kind is .MenuItem { menu_item_keys(s, item) } else { [] }
+                                    let caps = move slots.menu_keys
+                                    let left = room - KEY_ROOM - action_w - 16.0 - caps_room(mut v, keys)
+                                    if alias_w > 0.0 { left -= alias_w + 8.0 }
                                     for cap in caps { left -= cap_width(mut v, cap) + 3.0 }
+                                    if slots.status.len() > 0u64 { left -= fit_status(mut v, mut slots.status, quiet_font, left) }
                                     let command = if item.kind is .MenuItem { menu_place(s, item) } else if on || decorated { shown_command(item) } else { "" }
                                     if item.kind is .Calculator {
                                         v.col("sum", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
@@ -731,19 +738,15 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     } else {
                                         let title = fit_title(mut v, item, title_font, if command.len() > 0u64 { left / 2.0 } else { left })
                                         v.text("title", title, if on { title_sel_st } else { title_st })
-                                        if badge.len() > 0u64 {
-                                            v.row("alias", ui.Box { w: .Fixed { pt: badge_w - 8.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: if on { badge_on_bg } else { badge_bg } }) { mut v =>
-                                                v.text("label", badge, if on { badge_on_st } else { badge_st })
+                                        if alias_w > 0.0 {
+                                            v.row("alias", ui.Box { w: .Fixed { pt: alias_w }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: alias_bg }) { mut v =>
+                                                v.text("text", alias, alias_ink)
                                             }
                                         }
-                                        let rest = left - v.measure_text(title, title_font)
-                                        if (on || item.kind is .MenuItem) && command.len() > 0u64 {
-                                            v.text("command", fit(mut v, command, quiet_font, rest - 12.0), command_st)
-                                        } else if rest > 0.0 && slots.status_index is .Some(at) {
-                                            draw_status(mut v, s.accessories[at].items, rest, quiet_font, hint_st)
-                                        }
+                                        if (on || item.kind is .MenuItem) && command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
                                     }
                                     v.space()
+                                    if slots.status.len() > 0u64 { draw_status(mut v, slots.status, quiet_st) }
                                     if caps.len() > 0u64 {
                                         // They end where the Return key of the selected row starts, on every row, so that they stay put
                                         // when the highlight comes.
@@ -751,26 +754,17 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         if !on { v.spacer("keep", .Fixed { pt: 53.0 }, .Fixed { pt: 1.0 }) } else if menu { v.spacer("keep", .Fixed { pt: 24.0 }, .Fixed { pt: 1.0 }) }
                                     }
                                     if !on && !menu && word.len() > 0u64 {
-                                        let clear_of = note_shown(sel_y + sel_h / 2.0, top + head + (tall - ROW_GAP) / 2.0)
                                         let spare = if decorated { left - v.measure_text(item.title, title_font) - 8.0 } else { WORD_ROOM }
                                         if spare > 16.0 {
-                                            v.text("note", fit(mut v, word, quiet_font, spare), if clear_of < 1.0 { v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet), opacity: clear_of }) } else { quiet_st })
+                                            let clear_of = note_shown(sel_y + sel_h / 2.0, top + head + (tall - ROW_GAP) / 2.0)
+                                            v.text("note", if decorated { fit(mut v, word, quiet_font, spare) } else { word }, if clear_of < 1.0 { v.style(ui.Style { font: quiet_font, color: .Some(ink_quiet), opacity: clear_of }) } else { quiet_st })
                                         }
                                     }
-                                    if slots.trailing_keycaps.len() > 0u64 {
-                                        v.row("shortcut", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 3.0 }) { mut v =>
-                                            for k in 0..slots.trailing_keycaps.len() {
-                                                let width = shortcut_width(mut v, slots.trailing_keycaps[k], word_font)
-                                                v.row_ix(k, ui.Box { w: .Fixed { pt: width }, h: .Fill, align: .Center, justify: .Center, style: shortcut_st }) { mut v =>
-                                                    v.text("key", slots.trailing_keycaps[k], word_st)
-                                                }
-                                            }
-                                        }
-                                    }
+                                    if keys.len() > 0u64 { keycaps(mut v, "shortcut", keys, cap_st, cap_ink) }
                                     // The highlight carries the action and key over this space.
                                     if on && !menu && word.len() > 0u64 {
                                         v.spacer("word", .Fixed { pt: action_w }, .Fixed { pt: 1.0 })
-                                    } else if caps_w > 0.0 {
+                                    } else if keys.len() > 0u64 {
                                         let reserve = action_w + 8.0 + 24.0 + if on { 0.0 } else { MORE_W + 8.0 - 11.0 }
                                         v.spacer("action_room", .Fixed { pt: reserve }, .Fixed { pt: 1.0 })
                                     }

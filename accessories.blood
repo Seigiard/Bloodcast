@@ -1,15 +1,6 @@
 /// Decorations have no actions or ranking of their own.
 namespace bloodcast
 
-@derive(Copy)
-pub enum AccessoryKind { Text, Badge, Counter, Icon }
-
-pub struct Accessory {
-    pub kind: AccessoryKind
-    pub text: str
-    pub priority: i64 = 0
-}
-
 pub struct RowAccessories {
     pub key: str
     pub items: Vec<Accessory>
@@ -32,33 +23,4 @@ pub struct RowDecorators {
     pub live_status: bool = false
     pub binding_alias: bool = false
     pub binding_shortcut: bool = false
-}
-
-struct RowDecorations {
-    after_title_badge: str = ""
-    trailing_keycaps: Vec<str> = []
-    status_index: Option<u64> = .None
-}
-
-fn row_decorations(s: State, key: str) -> RowDecorations {
-    let row = RowDecorations {}
-    if key.len() == 0u64 { return row }
-    row.status_index = s.accessories.find_index(|r| r.key == key)
-    // The first alias and first usable shortcut can come from different lines of bindings.tsv.
-    let badge = s.decorators.binding_alias
-    let caps = s.decorators.binding_shortcut
-    if !badge && !caps { return row }
-    for b in s.bindings {
-        if b.target != key { continue }
-        if badge && b.alias.len() > 0u64 {
-            row.after_title_badge = b.alias.clone()
-            badge = false
-        }
-        if caps && b.shortcut.len() > 0u64 && !b.refused {
-            row.trailing_keycaps = hotkey_caps(b.shortcut)
-            caps = false
-        }
-        if !badge && !caps { break }
-    }
-    row
 }
