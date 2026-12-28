@@ -114,7 +114,7 @@ static BOOL bc_still_approved(BCPlugin *plugin) {
     return !bc_paused(plugin.root,plugin.name)
         && bc_dir(plugin.dir.stringByDeletingLastPathComponent)
         && [plugin.approval isEqual:bc_read_approval(plugin.root,plugin.name)]
-        && [digest isEqual:bc_package(plugin.dir,NULL)];
+        && [digest isEqual:bc_scan_package(plugin.dir,NULL)];
 }
 
 #include "plugin_preferences.inc"

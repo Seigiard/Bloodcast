@@ -232,7 +232,7 @@ static NSString *bc_digest(NSData *bytes) {
     return hex;
 }
 
-static NSString *bc_package(NSString *dir, NSDictionary **manifest) {
+static NSString *bc_scan_package(NSString *dir, NSDictionary **manifest) {
     if (!bc_dir(dir)) return nil;
     NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
     if (!bc_list(files,1,32)) return nil;
@@ -247,15 +247,24 @@ static NSString *bc_package(NSString *dir, NSDictionary **manifest) {
         NSData *bytes = [NSData dataWithContentsOfFile:item];
         if (!bytes || bytes.length > remaining) return nil;
         remaining -= bytes.length;
-        if ([file isEqual:@"plugin.json"]) m = bc_json(bytes);
+        if (manifest && [file isEqual:@"plugin.json"]) m = bc_json(bytes);
         NSString *line = [NSString stringWithFormat:@"%@\n%@\n",file,bc_digest(bytes)];
         [index appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
     }
+    // A running plugin already has a validated manifest. Recheck every byte against its approved digest.
+    if (!manifest) return bc_digest(index);
     if (!bc_manifest(m,dir.lastPathComponent)) return nil;
     NSString *exe = m[@"run"][0];
     if ([exe hasPrefix:@"./"] && ![files containsObject:[exe substringFromIndex:2]]) return nil;
-    if (manifest) *manifest = m;
+    *manifest = m;
     return bc_digest(index);
+}
+
+static NSString *bc_package(NSString *dir, NSDictionary **manifest) {
+    NSDictionary *checked = nil;
+    NSString *digest = bc_scan_package(dir,&checked);
+    if (manifest) *manifest = checked;
+    return digest;
 }
 
 static NSString *bc_receipt(NSString *root, NSString *name) {
@@ -283,21 +292,30 @@ static NSArray *bc_installed(NSString *root) {
     NSString *dir = [root stringByAppendingPathComponent:@"plugins"];
     if (!bc_dir(dir)) return nil;
     NSArray *names = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    if (!names) return nil;
     NSMutableArray *packages = [NSMutableArray array];
     for (NSString *name in [names sortedArrayUsingSelector:@selector(compare:)]) {
-        if (!bc_name(name)) continue;
-        NSString *folder = [dir stringByAppendingPathComponent:name];
-        NSDictionary *manifest = nil;
-        NSString *digest = bc_package(folder,&manifest);
-        NSString *approval = bc_read_approval(root,name);
-        NSArray *tokens = [approval componentsSeparatedByString:@" "];
-        NSString *state = !digest ? @"invalid" : !approval ? @"disabled" :
-            ![digest isEqual:tokens.firstObject] ? @"changed" :
-            bc_paused(root,name) ? @"paused" : @"enabled";
-        [packages addObject:@{@"id":name,@"dir":folder,@"state":state,
-            @"manifest":manifest ?: @{},@"approval":approval ?: @"",@"tokens":tokens ?: @[]}];
+        if (bc_name(name)) [packages addObject:name];
     }
-    return names ? packages : nil;
+    // Keep discovery order stable even if a later package finishes first.
+    NSArray *ordered = [packages copy];
+    dispatch_apply(ordered.count, DISPATCH_APPLY_AUTO, ^(size_t i) {
+        @autoreleasepool {
+            NSString *name = ordered[i];
+            NSString *folder = [dir stringByAppendingPathComponent:name];
+            NSDictionary *manifest = nil;
+            NSString *digest = bc_package(folder,&manifest);
+            NSString *approval = bc_read_approval(root,name);
+            NSArray *tokens = [approval componentsSeparatedByString:@" "];
+            NSString *state = !digest ? @"invalid" : !approval ? @"disabled" :
+                ![digest isEqual:tokens.firstObject] ? @"changed" :
+                bc_paused(root,name) ? @"paused" : @"enabled";
+            NSDictionary *item = @{@"id":name,@"dir":folder,@"state":state,
+                @"manifest":manifest ?: @{},@"approval":approval ?: @"",@"tokens":tokens ?: @[]};
+            @synchronized (packages) { packages[i] = item; }
+        }
+    });
+    return packages;
 }
 
 static BOOL bc_switch(NSString *root, NSString *key, BOOL enabled) {

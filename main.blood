@@ -330,7 +330,6 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
     }
     show_names(mut state.apps, [], state.home)
     state.news.own = app_version()
-    rebuild(mut state)
     state.scanned_at = state.now
     if renewed {
         let _ = unpack(mut state, carried())
