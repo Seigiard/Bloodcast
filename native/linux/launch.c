@@ -632,6 +632,17 @@ static char *usual_shell(void) {
     return access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh";
 }
 
+// Automatic refresh targets macOS bundle identifiers.
+uint64_t bloodcast_refresh_target(const uint8_t *file, size_t n, const uint8_t *bundle, size_t bn, uint8_t *out, size_t cap) {
+    (void)file; (void)n; (void)bundle; (void)bn; (void)out; (void)cap;
+    return 0;
+}
+
+uint64_t bloodcast_refresh(const uint8_t *file, size_t n, const uint8_t *bundle, size_t bn, const uint8_t *app, size_t an) {
+    (void)file; (void)n; (void)bundle; (void)bn; (void)app; (void)an;
+    return 0;
+}
+
 // Runs `command` in the user's shell as if they had logged in, so that it finds their programs. What it prints
 // goes nowhere, or is kept for `bloodcast_run_read`: with `keep` 1 its output, with 2 its error messages too. Returns its
 // run number, or 0 when it did not start. Linux has no rights of our own a command could use, so `own_rights` changes

@@ -1,0 +1,29 @@
+namespace bloodcast
+
+test "only a visible matching app can start a refresh and runs never overlap" {
+    let path = "/Applications/Player.app"
+    let r = Refresh { app: path.clone(), file: "now.sh", bundle: "example.player", interval: 5u64, due: 10u64 }
+    assert refresh_step(r, [], 10u64) == .Clear
+    assert refresh_step(r, ["/Applications/Other.app"], 10u64) == .Clear
+    assert refresh_step(r, [path.clone()], 9u64) == .Wait
+    assert refresh_step(r, [path.clone()], 10u64) == .Start
+    r.run = 8u64
+    r.deadline = 14u64
+    assert refresh_step(r, [path.clone()], 12u64) == .Wait
+    assert refresh_step(r, [], 12u64) == .Clear
+    assert refresh_step(r, [path.clone()], 14u64) == .Clear
+}
+
+test "automatic output only decorates the matching app without changing its action" {
+    let path = "/Applications/Player.app"
+    let s = State { apps: [AppEntry { name: "Player", path: path.clone() }, AppEntry { name: "Player Two", path: "/Applications/Two.app" }] }
+    update(mut s, .SetQuery("Player"))
+    let action = s.results[0].action.clone()
+    s.refreshes = [Refresh { file: "now.sh", bundle: "example.player", app: path, interval: 5u64, run: 2u64 }]
+    finish_refresh(mut s, 0u64, "first\nPlaying · Title\n")
+    assert spoken(s).contains("Playing · Title") && !spoken(s).contains("first")
+    assert row_slots(s, s.results[1]).status.len() == 0u64
+    assert s.results[0].action == action && s.sel == 0u64 && s.told == ""
+    finish_refresh(mut s, 0u64, "")
+    assert row_slots(s, s.results[0]).status.len() == 0u64 && s.refreshes[0].run == 0u64
+}

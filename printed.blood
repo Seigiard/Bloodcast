@@ -9,7 +9,35 @@ pub enum Printed {
     Copied
     /// Its last line is told once it ends.
     Told
-    Inline
+    /// Its last line stands in its row.
+    InRow
+}
+
+/// What a command left in its row when it ran last.
+pub struct RowLine {
+    pub command: str
+    pub run: u64
+    /// Empty while it runs.
+    pub line: str = ""
+}
+
+/// Give `command` a new line in its row, now that it has started as `run`. What an earlier run prints doesn't count.
+pub fn begin_line(mut s: State, command: str, run: u64) {
+    s.row_lines.retain(|l| l.command != command)
+    s.row_lines.push(RowLine { command: command.clone(), run })
+    s.dirty = true
+}
+
+/// What stands in the row of `item` from its last run, or `""`.
+pub fn row_line(s: State, item: ResultItem) -> str {
+    if s.row_lines.len() == 0u64 { return "" }
+    let command = match item.action {
+        .RunShell(sh) => if sh.printed is .InRow { sh.command.clone() } else { return "" }
+        .Ask(a) => if a.what.printed is .InRow { a.what.text.clone() } else { return "" }
+        _ => return ""
+    }
+    for l in s.row_lines { if l.command == command { return if l.line.len() > 0u64 { l.line.clone() } else { "Running…" } } }
+    ""
 }
 
 fn shell_started(mut s: State, cmd: Shell, run: u64) {
@@ -18,18 +46,21 @@ fn shell_started(mut s: State, cmd: Shell, run: u64) {
             .Shown => Doing.Showing
             .Copied => .Copying
             .Told => .Telling
-            .Inline => .Inline
+            .InRow => .Lining
             .Dropped => if runs_shortcut(cmd) { .Shortcut } else if cmd.users { .Users } else { .BuiltIn }
         }
         started(mut s, run, cmd.name, doing)
     }
-    if !(cmd.printed is .Inline) { return }
-    if run > 0u64 && is_asking(s) {
+    if run == 0u64 || !(cmd.printed is .InRow) { return }
+    // Key the row by the script command before answers were appended.
+    if cmd.script_file.len() > 0u64 {
+        let .Some(i) = s.scripts.find_index(|c| c.file == cmd.script_file) else { return }
+        let command = s.scripts[i].command.clone()
+        begin_line(mut s, command, run)
+    } else { begin_line(mut s, cmd.command, run) }
+    if is_asking(s) {
         update(mut s, .SetMode(.All))
         update(mut s, .SetQuery(cmd.name.clone()))
-    }
-    if s.scripts.find_index(|c| c.file == cmd.script_file) is .Some(at) {
-        set_inline(mut s, at, run, "")
     }
 }
 
@@ -228,7 +259,7 @@ pub fn take_text(mut s: State, text: str, size: u64, code: Option<u64>) {
 }
 
 /// Whether what `run` prints goes to the clipboard.
-pub fn is_copying(s: State, run: u64) -> bool { s.runs.any(|r| r.run == run && r.doing is .Copying | .Reading | .Telling | .Inline) }
+pub fn is_copying(s: State, run: u64) -> bool { s.runs.any(|r| r.run == run && r.doing is .Copying | .Reading | .Telling | .Lining) }
 
 /// What is said when the text in a picture could not be read.
 pub const NOT_READ: str = "Could not read that image"
@@ -240,7 +271,7 @@ pub fn is_picture(path: str) -> bool {
 }
 
 /// The last line of `text` that has something on it, no longer than a message can be.
-priv fn end_of_it(text: str) -> str {
+fn end_of_it(text: str) -> str {
     let lines = text.split("\n")
     let i = lines.len()
     while i > 0u64 {
@@ -256,21 +287,16 @@ pub fn take_copied(mut s: State, visible: bool, run: u64, code: u64, text: str) 
     let .Some(at) = s.runs.find_index(|r| r.run == run) else { return "" }
     let name = s.runs[at].name.clone()
     let reads = s.runs[at].doing is .Reading
-    if s.runs[at].doing is .Inline {
-        let .Some(i) = s.scripts.find_index(|c| c.inline_run == run) else {
-            s.runs.retain(|r| r.run != run)
-            return ""
-        }
-        set_inline(mut s, i, 0u64, if code == 0u64 { end_of_it(text) } else { "" })
-        if code == 0u64 {
-            s.runs.retain(|r| r.run != run)
-            return ""
-        }
+    let lines = s.runs[at].doing is .Lining
+    if lines && !s.row_lines.any(|l| l.run == run) {
+        s.runs.retain(|r| r.run != run)
+        return ""
     }
-    let tells = s.runs[at].doing is .Telling
+    let tells = lines || s.runs[at].doing is .Telling
     let whole = text.trim_end()
     s.dirty = true
     let last = if tells { end_of_it(whole) } else { "" }
+    if lines && code != 0u64 { s.row_lines.retain(|l| l.run != run) }
     if code != 0u64 && last.len() > 0u64 {
         s.runs.retain(|r| r.run != run)
         let why = "“$name” failed: $last"
@@ -284,6 +310,10 @@ pub fn take_copied(mut s: State, visible: bool, run: u64, code: u64, text: str) 
     }
     s.runs.retain(|r| r.run != run)
     if tells {
+        if s.row_lines.find_index(|l| l.run == run) is .Some(i) {
+            s.row_lines[i].line = if last.len() > 0u64 { last.clone() } else { "Done" }
+            if visible { return "" }
+        }
         s.told = if last.len() > 0u64 { last } else { "“$name” is done" }
         return ""
     }

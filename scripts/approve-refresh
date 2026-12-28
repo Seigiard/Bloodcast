@@ -1,0 +1,41 @@
+#!/usr/bin/ruby
+require 'digest'
+require 'tempfile'
+
+file, action, expected = ARGV
+unless file && (ARGV.size == 1 || (ARGV.size == 2 && action == '--disable') ||
+         (ARGV.size == 3 && action == '--enable'))
+  abort 'Usage: scripts/approve-refresh relative/script.sh [--enable SHA256 | --disable]'
+end
+parts = file.split('/', -1)
+abort 'Expected a relative .sh path inside the scripts folder' unless file.end_with?('.sh') &&
+  parts.none? { |part| part.empty? || part.start_with?('.') || part.match?(/[[:cntrl:]]/) }
+root = File.join(File.realpath(ENV.fetch('HOME')), '.bloodcast')
+grants = File.join(root, 'approved-refresh')
+abort 'Symlinks are not supported for automatic refresh' if File.symlink?(root) || File.symlink?(grants)
+grant = File.join(grants, Digest::SHA256.hexdigest(file))
+if action == '--disable'
+  File.unlink(grant) if File.file?(grant)
+  puts "Disabled automatic refresh for #{file}"
+  exit
+end
+
+script = File.join(root, 'scripts', file)
+abort 'Expected a regular file without symlinks' unless File.file?(script) && File.realpath(script) == script
+bytes = File.binread(script, 65_537).to_s.force_encoding('UTF-8')
+abort 'Expected a nonempty UTF-8 shell script up to 64 KiB' if bytes.empty? || bytes.bytesize > 65_536 ||
+  !bytes.valid_encoding? || bytes.include?("\0") || bytes.lines.first.chomp != '#!/bin/sh'
+sha = Digest::SHA256.hexdigest(bytes)
+unless action
+  puts "Review #{script} before allowing automatic execution while its target app is visible."
+  puts "SHA256: #{sha}"
+  exit
+end
+abort 'Script changed or digest incorrect. Review it again.' unless sha == expected
+Dir.mkdir(grants, 0700) unless Dir.exist?(grants)
+Tempfile.create('grant-', grants) do |tmp|
+  tmp.write(sha)
+  tmp.close
+  File.rename(tmp.path, grant)
+end
+puts "Enabled automatic refresh for #{file}"

@@ -262,6 +262,8 @@ priv fn spoken_selection(s: State) -> str {
     if s.results.get_view(s.sel) is .Some(item) {
         let kind = if item.kind is .Calculator { if item.note.len() > 0u64 { item.note.clone() } else { "answer" } } else if item.kind is .MenuItem { spoken_menu_item(s, item) } else if item.kind is .Timer { spoken_left(s, item) } else if is_watch(item) && s.watch is .Some(_) { spoken_watch(s) } else if item.kind is .Meaning { item.section.clone() } else { row_note(item) }
         let about = if kind.len() > 0u64 { ", $kind" } else { "" }
+        let line = row_line(s, item)
+        if line.len() > 0u64 { about.push(", $line") }
         let slots = row_slots(s, item)
         if slots.alias.len() > 0u64 { about = "$about, alias ${slots.alias}" }
         for a in slots.status { about = "$about, ${a.text}" }
@@ -793,7 +795,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     if alias_w > 0.0 { left -= alias_w + 8.0 }
                                     for cap in caps { left -= cap_width(mut v, cap) + 3.0 }
                                     if slots.status.len() > 0u64 { left -= fit_status(mut v, mut slots.status, quiet_font, left) }
-                                    let command = if item.kind is .MenuItem { menu_place(s, item) } else if on || decorated { shown_command(item) } else { "" }
+                                    let line = row_line(s, item)
+                                    let command = if item.kind is .MenuItem { menu_place(s, item) } else if line.len() > 0u64 { line.clone() } else if on || decorated { shown_command(item) } else { "" }
                                     if item.kind is .Calculator {
                                         v.col("sum", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
                                             v.text("asked", fit(mut v, asked_line(s.query.trim(), item.note), sum_font, left), sum_st)
@@ -810,7 +813,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         let title = fit_title(mut v, item, title_font, if command.len() > 0u64 { left / 2.0 } else { left })
                                         v.text("title", title, if on { title_sel_st } else { title_st })
                                         if alias.len() > 0u64 { keycaps(mut v, "alias", [alias], cap_st, cap_ink) }
-                                        if (on || item.kind is .MenuItem) && command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
+                                        if (on || item.kind is .MenuItem || line.len() > 0u64) && command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
                                     }
                                     v.space()
                                     if slots.status.len() > 0u64 { draw_status(mut v, slots.status, quiet_st) }

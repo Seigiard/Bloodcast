@@ -662,7 +662,10 @@ fn run() -> u8 needs { ui.WindowHost, Native, PluginHost, std.sys.Clock, std.sys
             show_names(mut apps, state.apps, state.home)
             take_apps(mut state, move apps)
         }
-        if !state.sandbox { poll_plugins(mut state, p.visible, mut plugin_bytes) }
+        if !state.sandbox {
+            poll_plugins(mut state, p.visible, mut plugin_bytes)
+            poll_refresh(mut state, p.visible, std.sys.Clock.now())
+        }
         if (p.visible || state.pane.open) && !state.sandbox && std.sys.Clock.now() - p.shown_at >= RESCAN_AFTER_NS { poll_shortcuts(mut state, wall_seconds()) }
         let soon = !state.sandbox && poll_clipboard(mut state)
         let rest = turn_ms(state, p.visible)

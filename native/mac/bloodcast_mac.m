@@ -552,6 +552,8 @@ static uint64_t spawn(const char *program, char *const argv[], bool own_rights, 
     return run;
 }
 
+#include "refresh.inc"
+
 uint64_t bloodcast_spawn_kept(const char *program, char *const argv[], int in) { return spawn(program, argv, false, 1, in); }
 
 // Runs `command` through `zsh -lc`, in its own session and without input. What it prints goes nowhere, or is

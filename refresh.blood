@@ -1,0 +1,31 @@
+/// Automatic output belongs to the target app. Manual runs keep their own script row.
+namespace bloodcast
+
+pub struct Refresh {
+    pub file: str
+    pub bundle: str
+    pub app: str
+    pub interval: u64
+    pub due: u64 = 0
+    pub run: u64 = 0
+    pub deadline: u64 = 0
+    pub text: str = ""
+}
+
+fn finish_refresh(mut s: State, i: u64, output: str) {
+    s.refreshes[i].run = 0u64
+    let text = end_of_it(output)
+    if s.refreshes[i].text != text {
+        s.refreshes[i].text = text
+        s.dirty = true
+    }
+}
+
+@derive(Copy, Eq)
+enum RefreshStep { Clear, Wait, Start }
+
+fn refresh_step(r: Refresh, paths: Vec<str>, now: u64) -> RefreshStep {
+    if !paths.any(|app| app == r.app) { return .Clear }
+    if r.run != 0u64 { return if now >= r.deadline { .Clear } else { .Wait } }
+    if now >= r.due { .Start } else { .Wait }
+}

@@ -31,9 +31,9 @@ pub struct Script {
     /// An emoji, a path of a picture, or `""`.
     pub icon: str = ""
     pub printed: Printed = .Shown
-    /// Replacing the script catalog also forgets pending runs and their output.
-    pub inline_run: u64 = 0
-    pub inline_text: str = ""
+    /// A request only. The host checks approval before each automatic run.
+    pub refresh_seconds: u64 = 0
+    pub target_bundle: str = ""
     pub confirm: bool = false
     pub asks: Vec<ScriptAsk> = []
     /// The command that runs it, without what it asks for.
@@ -52,7 +52,7 @@ priv fn comment_in(line: str) -> str {
     ""
 }
 
-/// What stands behind `@raycast.` in the comments of `text`, as name and value.
+/// Keep metadata names qualified so that only `@bloodcast.target` can name an app.
 priv fn told_at_top(text: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     let n: u64 = 0
@@ -60,17 +60,62 @@ priv fn told_at_top(text: str) -> Vec<(str, str)> {
         n += 1u64
         if n > HEAD_LINES { break }
         let c = comment_in(line)
-        if !c.starts_with("@raycast.") { continue }
-        let rest = c["@raycast.".len()..].trim()
+        let raycast = c.starts_with("@raycast.")
+        if !raycast && !c.starts_with("@bloodcast.target") { continue }
+        let rest = if raycast { c["@raycast.".len()..].trim() } else { c.clone() }
         let end: u64 = 0
         while end < rest.len() && rest.byte(end) != 32u8 && rest.byte(end) != 9u8 { end += 1u64 }
         if end == 0u64 || end == rest.len() { continue }
-        out.push((rest[0u64..end].clone(), rest[end..].trim()))
+        let key = rest[0u64..end].clone()
+        if raycast { out.push(("@raycast.$key", rest[end..].trim())) }
+        else if key == "@bloodcast.target" { out.push((key, rest[end..].trim())) }
     }
     out
 }
 
 priv fn said_of(told: Vec<(str, str)>, key: str) -> str { if told.find_index(|t| t.0 == key) is .Some(at) { told[at].1.clone() } else { "" } }
+
+priv fn refresh_period(value: str) -> u64 {
+    let unit = if value.ends_with("s") { 1u64 } else if value.ends_with("m") { 60u64 } else if value.ends_with("h") { 3600u64 } else { return 0u64 }
+    let digits = value[0u64..value.len() - 1u64]
+    if !all_digits(digits) { return 0u64 }
+    let n = (try std.num.parse_u64(digits)).ok() ?? 0u64
+    if n > 86400u64 / unit || n * unit < 5u64 { return 0u64 }
+    n * unit
+}
+
+priv fn app_target(bundle: str) -> bool {
+    if !bundle.contains(".") || bundle.starts_with(".") || bundle.ends_with(".") || bundle.contains("..") { return false }
+    for i in 0..bundle.len() {
+        let b = bundle.byte(i)
+        if !(is_letter_or_digit(b) || b == 45u8 || b == 46u8) { return false }
+    }
+    true
+}
+
+priv fn request_refresh(mut out: Script, told: Vec<(str, str)>) {
+    if !(out.printed is .InRow) || out.confirm { return }
+    let period = 0u64
+    let bundle = ""
+    for (key, value) in told {
+        // Even a malformed or out-of-order argument requires manual interaction.
+        if key.starts_with("@raycast.argument") { return }
+        if key == "@raycast.needsConfirmation" && !eq_ci(value, "false") { return }
+        if key == "@raycast.refreshTime" {
+            if period != 0u64 { return }
+            period = refresh_period(value)
+            if period == 0u64 { return }
+        }
+        if key == "@bloodcast.target" {
+            if bundle.len() > 0u64 || !app_target(value) { return }
+            bundle = value.clone()
+        }
+    }
+    if period > 0u64 && bundle.len() > 0u64 {
+        out.refresh_seconds = period
+        out.target_bundle = bundle
+    }
+}
 
 /// The interpreter that a script without the right to run is run by, or `None` when the file is no script.
 priv fn runner_of(name: str, text: str, told: bool) -> Option<str> {
@@ -135,22 +180,22 @@ pub fn read_script(folder: str, file: str, text: str, runs: bool, home: str, mut
     let name = file_name(file)
     let path = std.path.join(folder, file)
     let told = told_at_top(text)
-    if eq_ci(said_of(told, "platform"), "windows") { return .None }
-    let by = runner_of(name, text, told.len() > 0u64)
+    if eq_ci(said_of(told, "@raycast.platform"), "windows") { return .None }
+    let by = runner_of(name, text, told.any(|t| t.0.starts_with("@raycast.")))
     // On some disks everything may run, also a picture.
     if by is .None && !(runs && !name.contains(".")) { return .None }
-    let out = Script { name: one_line(said_of(told, "title"), 200u64), file: file.clone(), about: one_line(said_of(told, "description"), 400u64), icon: said_of(told, "icon"), confirm: eq_ci(said_of(told, "needsConfirmation"), "true") }
+    let out = Script { name: one_line(said_of(told, "@raycast.title"), 200u64), file: file.clone(), about: one_line(said_of(told, "@raycast.description"), 400u64), icon: said_of(told, "@raycast.icon"), confirm: eq_ci(said_of(told, "@raycast.needsConfirmation"), "true") }
     if out.name.len() == 0u64 { out.name = title_of(file) }
-    out.note = one_line(said_of(told, "packageName"), 60u64)
+    out.note = one_line(said_of(told, "@raycast.packageName"), 60u64)
     if out.note.len() == 0u64 { out.note = if file.contains("/") { folder_name("/$file") } else { "Script" } }
-    let mode = std.text.ascii_lower_str(said_of(told, "mode"))
-    out.printed = if mode == "inline" { .Inline } else if mode == "silent" || mode == "compact" { .Told } else { .Shown }
+    let mode = std.text.ascii_lower_str(said_of(told, "@raycast.mode"))
+    out.printed = if mode == "silent" || mode == "compact" { .Told } else if mode == "inline" { .InRow } else { .Shown }
     let at = std.path.join(folder, file)[0u64..path.len() - name.len() - 1u64].clone()
     if out.icon.contains(".") && !out.icon.starts_with("/") && !out.icon.contains("://") { out.icon = place_of(at, out.icon, home) }
     // Nothing is fetched for an icon, and a word is none.
     if out.icon.contains("://") || (!out.icon.starts_with("/") && out.icon.len() > 0u64 && out.icon.byte(0u64) < 128u8) { out.icon = "" }
     for i in 1..4 {
-        let ask = said_of(told, "argument$i")
+        let ask = said_of(told, "@raycast.argument$i")
         if ask.len() == 0u64 { break }
         if read_ask(ask) is .Some(a) {
             if a.name.len() == 0u64 { a.name = "argument $i" }
@@ -160,7 +205,8 @@ pub fn read_script(folder: str, file: str, text: str, runs: bool, home: str, mut
             break
         }
     }
-    out.command = "cd ${shell_quoted(place_of(at, said_of(told, "currentDirectoryPath"), home))} && exec ${if runs { "" } else { "${by ?? "/bin/sh"} " }}${shell_quoted(path)}"
+    request_refresh(mut out, told)
+    out.command = "cd ${shell_quoted(place_of(at, said_of(told, "@raycast.currentDirectoryPath"), home))} && exec ${if runs { "" } else { "${by ?? "/bin/sh"} " }}${shell_quoted(path)}"
     .Some(out)
 }
 
@@ -199,25 +245,9 @@ pub fn add_scripts(mut out: Vec<ResultItem>, s: State, f: Search) {
         add(mut out, ResultItem {
             kind: .Command, title: c.name.clone(), note: c.note.clone(), payload: if c.icon.len() > 0u64 { c.icon.clone() } else { "terminal" }
             // What has to be asked comes first. Then the last answer needs confirming.
-            accessories: inline_items(c.inline_text)
             confirm: c.confirm && !(action is .Ask(_)), action, score, key, section: "Commands"
         })
     }
-}
-
-priv fn inline_items(text: str) -> Vec<Accessory> {
-    if text.len() == 0u64 { [] } else { [Accessory { kind: .Text, text: text.clone() }] }
-}
-
-/// Update only the matching row. Rebuilding the search could move the selection.
-fn set_inline(mut s: State, at: u64, run: u64, text: str) {
-    s.scripts[at].inline_run = run
-    s.scripts[at].inline_text = text.clone()
-    let key = "$SCRIPT_KEY${s.scripts[at].file}"
-    if s.results.find_index(|r| r.key == key) is .Some(i) {
-        s.results[i].accessories = inline_items(text)
-    }
-    s.dirty = true
 }
 
 /// What more there is to do with a script: the row itself says what Return does.
