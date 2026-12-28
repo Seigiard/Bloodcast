@@ -225,7 +225,7 @@ Every script in `scripts/` is in the search, in whatever language it is. Raycast
 | Comment | Says |
 |---|---|
 | `title`, `packageName`, `description` | What it is found by. Without a title, the name of its file |
-| `mode` | `fullOutput` shows what it prints. `compact`, `silent` and `inline` tell the last line in a message |
+| `mode` | `fullOutput` shows what it prints. `compact` and `silent` tell the last line in a message. `inline` keeps the search open and displays the last nonempty line beside the script after you run it. Running it again or reloading scripts clears the previous result. Bloodcast ignores `refreshTime` and never runs scripts just to show a row |
 | `icon` | An emoji, or the path of an image |
 | `argument1` to `argument3` | What to ask for: `text`, or a `dropdown` with its `data`. Also `optional` and `percentEncoded` |
 | `needsConfirmation` | `true` asks before it runs |

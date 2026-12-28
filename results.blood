@@ -40,6 +40,7 @@ pub struct Shell {
     /// Whether it comes from the user's file. It then runs without Bloodcast's own macOS permissions.
     pub users: bool
     pub printed: Printed = .Dropped
+    pub script_file: str = ""
     /// Whether it was typed into the search, where it goes back to.
     pub typed: bool = false
 }

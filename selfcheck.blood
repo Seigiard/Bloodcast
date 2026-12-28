@@ -211,6 +211,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         120 => Native.hide_app(OTHER_APP) == 0u64
         118 => s.showing.over
         117 => s.listing == 0u64
+        122 => spoken(s).contains("All checks passed")
         _ => true
     }
     if !there && now < c.due + (if c.step > 107u64 { 30000000000u64 } else { 5000000000u64 }) { return }
@@ -958,10 +959,19 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             std.sys.Stdio.eprintln("[verify] NOTE ${if !s.showing.over { "macOS is still reading" } else { "macOS read, with exit code ${s.showing.code}: ${std.text.join([r.title.clone() for r in s.results], " | ")}" }}")
             save_palette(mut c, s, p, "57-read")
             if s.headless {
-                end_check(mut c, p)
-                return
+                update(mut s, .SetMode(.All))
+                s.scripts = [Script { name: "Build status", file: "build.sh", command: "printf 'Checking…\\nAll checks passed\\n'", printed: .Inline }]
+                s.bindings = [Binding { target: "script:build.sh", alias: "bs", shortcut: "shift+cmd+b" }]
+                update(mut s, .SetQuery("Build status"))
+                if s.results[0].action.clone() is .RunShell(sh) {
+                    let run = Native.run(1u64, 1u64, sh.command)
+                    expect(mut c, "the inline script starts", run > 0u64)
+                    shell_started(mut s, sh, run)
+                }
+                c.step = 121u64
+            } else {
+                expect(mut c, "another app opens", Native.open(0u64, OTHER_APP) > 0u64)
             }
-            expect(mut c, "another app opens", Native.open(0u64, OTHER_APP) > 0u64)
         }
         119 => expect(mut c, "an app that runs is hidden", there),
         120 => {
@@ -971,6 +981,12 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         121 => {
             expect(mut c, "it is there again after the restart", there)
             let _ = Native.quit_app(OTHER_APP)
+            end_check(mut c, p)
+            return
+        }
+        122 => {
+            expect(mut c, "the inline result is visible beside its script", there && p.w.rect_of(list_id().index(0u64).child("accessories")) is .Some(_))
+            save_palette(mut c, s, p, "63-inline")
             end_check(mut c, p)
             return
         }
