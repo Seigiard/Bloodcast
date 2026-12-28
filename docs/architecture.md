@@ -30,7 +30,8 @@ See the [local plugin protocol](plugins/README.md) for commands, inline search r
 | `emoji.blood`, `emoji_data.blood` | Emoji and symbols: the grid, the search, skin tones, and the list that `scripts/fetch-emoji.py` writes |
 | `menusearch.blood`, `native/mac/menusearch.m` | The menus of the app in front: reading them, finding an item, choosing it |
 | `updates.blood` | Asking GitHub for the latest version, and telling of a newer one |
-| `plugins.blood`, `accessories.blood` | Plugin command targets, query results, visible rows and status layout |
+| `plugins.blood`, `accessories.blood` | Plugin command targets, query results, visible rows and live status by key |
+| `row_slots.blood` | Alias, shortcut, menu keys and status shared by drawing and speech |
 | `plugin_host.blood` | Native service, request encoding and decoding of catalogue entries, events and query replies |
 | `command_feedback.blood` | Palette feedback, selection review, progress, result state and permitted actions |
 | `native/plugin_platform.h` | Platform operations available to the runtime |
@@ -75,9 +76,18 @@ each requested source once per catalogue. Bloodcast resolves the current binding
 and draws the alias after the title or the shortcut at the trailing edge. The package receives no
 binding data. Reloading replaces the set of sources without changing search or shortcut registration.
 
-Live app status follows a separate path. The runtime schedules approved decorators for visible apps
-and combines their replies by app. The palette fits this status into the space left by the title,
-binding hints and actions.
+A result source can include status in `ResultItem.accessories`. This data lasts until the
+next rebuild. Live replies from approved plugins instead stay in `State.accessories`,
+keyed by application. Searching again can replace a result without losing the current track.
+A status event replaces only the live data for its key. An empty event clears that data.
+Reloading the catalogue clears all live status.
+
+`row_slots` combines both sources in descending priority order and resolves current bindings
+and application menu keys. Full-width rows reserve space for actions, shortcuts and the alias.
+Status items can use up to half of the remaining width. Text can shorten. A badge, counter
+or icon must fit whole. Only the local copy changes during fitting, so the selection
+announcement can still read the complete status. Grid tiles and split previews keep their
+own layouts.
 
 ## Command flow
 
