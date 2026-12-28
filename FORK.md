@@ -72,7 +72,8 @@ and registrations. Keep declined or pending features on next.
 | --- | --- | --- |
 | [#2](https://github.com/Seigiard/Bloodcast/pull/2) | Offscreen checks, integrated in [2e1dacc](https://github.com/Seigiard/Bloodcast/commit/2e1dacc) | [PR #16](https://github.com/ChloeVPin/Bloodcast/pull/16) |
 | [#3](https://github.com/Seigiard/Bloodcast/pull/3) | Catalogue ownership | Local |
-| [#4](https://github.com/Seigiard/Bloodcast/pull/4) | Result row slots | Local |
+| [#4](https://github.com/Seigiard/Bloodcast/pull/4) | Superseded by #28. Keep `series/slots` as the base for #5. | Historical |
+| [#28](https://github.com/Seigiard/Bloodcast/pull/28) | Shared result slots, [plugin integration](https://github.com/Seigiard/Bloodcast/commit/4e4f225) | [Issue #23](https://github.com/ChloeVPin/Bloodcast/issues/23) |
 | [#5](https://github.com/Seigiard/Bloodcast/pull/5) | Protocol and approvals | Local |
 | [#6](https://github.com/Seigiard/Bloodcast/pull/6) | Runtime and platform operations | Local |
 | [#7](https://github.com/Seigiard/Bloodcast/pull/7) | Host and settings | Local |
