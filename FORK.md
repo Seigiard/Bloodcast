@@ -146,12 +146,6 @@ the target hardware. Hosted runners may lack Metal. Use the
 
 ## Choose a command type
 
-Use Script Commands for a file the user runs on demand. Bloodcast already
-handles search, arguments, confirmation and process output. Inline output
-belongs to that script's row. Searching does not execute the script.
+Use Script Commands for on-demand tasks. Bloodcast handles search, arguments, confirmation and output. A separately approved inline script can decorate a running application while its row is visible on macOS. See the [Spotify example](plugins/README.md#spotify).
 
-Use a plugin when a command needs an approved host action such as replacing
-selected text, writing a secret to the clipboard, or decorating another
-application's row. For example, Spotify updates the Spotify app row without
-requiring the user to run a script first. Both paths give the palette data
-for the same status slots. The palette owns rendering and VoiceOver.
+Use a plugin when a command needs an approved host action such as replacing selected text or writing a secret to the clipboard. Both paths give the palette data for the same status slots. The palette owns rendering and VoiceOver.

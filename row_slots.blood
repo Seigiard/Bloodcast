@@ -27,6 +27,13 @@ fn row_slots(s: State, item: ResultItem) -> RowSlots {
     if item.key.len() > 0u64 && s.accessories.find_index(|r| r.key == item.key) is .Some(at) {
         slots.status = s.accessories[at].items.clone()
     }
+    if item.kind is .App {
+        for r in s.refreshes {
+            if r.app == item.payload && r.text.len() > 0u64 {
+                slots.status.push(Accessory { kind: .Text, text: r.text.clone() })
+            }
+        }
+    }
     if item.accessories.len() == 0u64 { return slots }
     for a in item.accessories {
         let text = one_line(a.text, 256u64)

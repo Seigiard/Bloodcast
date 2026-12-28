@@ -172,6 +172,8 @@ fn make_script(mut s: State, name: str) needs { Native, std.sys.Fs, std.sys.Env 
     }
     let problems: Vec<str> = []
     s.scripts = load_scripts(mut problems)
+    s.row_lines = []
+    s.refresh_reload = true
     s.edited = true
     open_thing(mut s, own_path("scripts/$file"), true)
 }
@@ -315,9 +317,9 @@ fn execute_action(mut s: State, mut sh: ui.Window, visible: bool, move act: Acti
         }
         .RunShell(cmd) => {
             // Copied is what it says, and not what it complains of.
-            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied | .Told | .Inline => 1u64, .Shown => 2u64 }, cmd.command)
+            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied | .Told | .InRow => 1u64, .Shown => 2u64 }, cmd.command)
             shell_started(mut s, cmd, run)
-            if cmd.printed is .Inline {
+            if cmd.printed is .InRow {
                 if run == 0u64 { finish(mut s, false, "Could not run the command") }
                 return
             }
@@ -398,12 +400,19 @@ const QUICK_NS: u64 = 300000000
 /// Take what commands print since the last turn, and see which have ended.
 fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
     // Looking at how much it is keeps what prints without end from filling the disk.
-    for r in s.runs { if r.doing is .Showing | .Copying | .Telling | .Inline { let _ = Native.run_size(r.run) } }
+    for r in s.runs { if r.doing is .Showing | .Copying | .Telling | .Lining { let _ = Native.run_size(r.run) } }
+    for r in s.refreshes { if r.run != 0u64 { let _ = Native.run_size(r.run) } }
     if s.jobs.len() > 0u64 { for run in forget_jobs(mut s, wall_seconds()) { Native.run_drop(run) } }
     loop {
         let over = Native.run_over()
         if over == 0u64 { break }
         let run = over / 256u64
+        if s.refreshes.find_index(|r| r.run == run) is .Some(i) {
+            let text = if visible && !s.refresh_reload && over % 256u64 == 0u64 { printed_by(run).0 } else { "" }
+            finish_refresh(mut s, i, text)
+            Native.run_drop(run)
+            continue
+        }
         if s.listing == run {
             take_shortcuts(mut s, printed_by(run).0, over % 256u64 != 0u64)
             Native.run_drop(run)
@@ -620,4 +629,39 @@ fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
         pane_note(mut s, "Shortcut changed to $caps. If another app opens too, it has the same one", false)
     }
     apply_hotkeys(mut s, mut sh)
+}
+
+fn poll_refresh(mut s: State, visible: bool, now: u64) needs { Native } {
+    if s.refresh_reload {
+        for r in s.refreshes { if r.run != 0u64 { let _ = Native.run_stop(r.run, 1u64) } }
+        s.refreshes.clear()
+        s.refresh_reload = false
+        if s.os is .Mac {
+            for c in s.scripts {
+                if c.refresh_seconds == 0u64 { continue }
+                let file = std.path.join(s.own_dir, "scripts/${c.file}")
+                let app = text_from(4096u64) { mut out => Native.refresh_target(file, c.target_bundle, mut out) }
+                if app.len() > 0u64 {
+                    s.refreshes.push(Refresh { file, bundle: c.target_bundle.clone(), app, interval: c.refresh_seconds * 1000000000u64 })
+                }
+            }
+        }
+    }
+    if s.refreshes.len() == 0u64 { return }
+    let paths: Vec<str> = if visible { plugin_paths(s).split("\n") } else { [] }
+    for i in 0..s.refreshes.len() {
+        let r = s.refreshes[i]
+        let step = refresh_step(r, paths, now)
+        if step is .Clear {
+            if r.run != 0u64 { let _ = Native.run_stop(r.run, 1u64) }
+            if r.run != 0u64 || r.text.len() > 0u64 { finish_refresh(mut s, i, "") }
+            continue
+        }
+        if step is .Wait { continue }
+        let run = Native.refresh(r.file, r.bundle, r.app)
+        s.refreshes[i].due = now + r.interval
+        s.refreshes[i].deadline = now + 4000000000u64
+        s.refreshes[i].run = run
+        if run == 0u64 { finish_refresh(mut s, i, "") }
+    }
 }

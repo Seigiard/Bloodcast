@@ -225,13 +225,26 @@ Every script in `scripts/` is in the search, in whatever language it is. Raycast
 | Comment | Says |
 |---|---|
 | `title`, `packageName`, `description` | What it is found by. Without a title, the name of its file |
-| `mode` | `fullOutput` shows what it prints. `compact` and `silent` tell the last line in a message. `inline` keeps the search open and displays the last nonempty line beside the script after you run it. Running it again or reloading scripts clears the previous result. Bloodcast ignores `refreshTime` and never runs scripts just to show a row |
+| `mode` | `fullOutput` shows what it prints. `compact` and `silent` tell the last line in a message. `inline` keeps the search open and displays the last nonempty line beside the script after you run it. The row shows `Running…` while the script runs and `Done` if it succeeds without output. Reloading scripts clears previous results. |
 | `icon` | An emoji, or the path of an image |
 | `argument1` to `argument3` | What to ask for: `text`, or a `dropdown` with its `data`. Also `optional` and `percentEncoded` |
 | `needsConfirmation` | `true` asks before it runs |
 | `currentDirectoryPath` | The folder it runs in, otherwise its own |
 
-`refreshTime` and icons from the web do nothing, and what you type for a `password` can be seen.
+Icons from the web do nothing. What you type for a `password` can be seen.
+
+On macOS an inline shell script can also supply a status for a visible, running application. For example, the [Spotify commands](../plugins/README.md#live-track-on-the-spotify-application-row) use these headers.
+
+```sh
+#!/bin/sh
+# @raycast.mode inline
+# @raycast.refreshTime 5s
+# @bloodcast.target com.spotify.client
+```
+
+Both headers and explicit approval are required. Use a self-contained UTF-8 `.sh` file up to 64 KiB, without arguments or confirmation. The interval accepts whole seconds, minutes or hours from 5s through 24h. Approval covers the relative path and exact file contents. Review any external programs the script calls separately.
+
+Automatic runs use `/bin/sh` in the script directory with `BLOODCAST_REFRESH=1`. They stop after four seconds or when the row leaves view. Only the last nonempty line of a successful run is shown. Returning no output clears the status. Manual execution still uses the command’s own row.
 
 ## Placeholders
 

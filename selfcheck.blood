@@ -211,6 +211,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         117 => s.listing == 0u64
         122 => spoken(s).contains("All checks passed")
         123 => spoken(s).contains("Playing · Midnight City · M83")
+        124 => spoken(s).contains("Playing · Sample Track")
         _ => true
     }
     if !there && now < c.due + (if c.step > 107u64 { 30000000000u64 } else { 5000000000u64 }) { return }
@@ -959,7 +960,7 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             save_palette(mut c, s, p, "57-read")
             if s.headless {
                 update(mut s, .SetMode(.All))
-                s.scripts = [Script { name: "Build status", file: "build.sh", command: "printf 'Checking…\\nAll checks passed\\n'", printed: .Inline }]
+                s.scripts = [Script { name: "Build status", file: "build.sh", command: "printf 'Checking…\\nAll checks passed\\n'", printed: .InRow }]
                 s.bindings = [Binding { target: "script:build.sh", alias: "bs", shortcut: "shift+cmd+b" }]
                 update(mut s, .SetQuery("Build status"))
                 if s.results[0].action.clone() is .RunShell(sh) {
@@ -984,10 +985,10 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
             return
         }
         122 => {
-            expect(mut c, "the inline result is visible beside its script", there && p.w.rect_of(list_id().index(0u64).child("accessories")) is .Some(_))
+            expect(mut c, "the inline result is visible beside its script", there && p.w.rect_of(list_id().index(0u64).child("command")) is .Some(_))
             save_palette(mut c, s, p, "63-inline")
             // A fixed response exercises the row without opening or controlling a music player.
-            s.scripts = [Script { name: "Now Playing", note: "Spotify", file: "spotify/now.sh", icon: "🎵", command: "printf 'Playing · Midnight City · M83'", printed: .Inline }]
+            s.scripts = [Script { name: "Now Playing", note: "Spotify", file: "spotify/now.sh", icon: "🎵", command: "printf 'Playing · Midnight City · M83'", printed: .InRow }]
             s.bindings = [Binding { target: "script:spotify/now.sh", alias: "np" }]
             plugin_catalog(mut s, "")
             update(mut s, .SetQuery("np"))
@@ -1000,8 +1001,20 @@ fn selfcheck_tick(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.W
         }
         123 => {
             let row = list_id().index(0u64)
-            expect(mut c, "the alias and track render without plugins", there && p.w.rect_of(row.child("alias")) is .Some(_) && p.w.rect_of(row.child("accessories")) is .Some(_))
+            expect(mut c, "the alias and track render without plugins", there && p.w.rect_of(row.child("alias")) is .Some(_) && p.w.rect_of(row.child("command")) is .Some(_))
             save_palette(mut c, s, p, "64-now-playing")
+            let app = "/Applications/Spotify.app"
+            s.apps = [AppEntry { name: "Spotify", path: app.clone() }]
+            update(mut s, .SetQuery("Spotify"))
+            let run = Native.run(1u64, 1u64, "printf 'Playing · Sample Track'")
+            expect(mut c, "the sample refresh starts", run > 0u64)
+            s.refresh_reload = false
+            s.refreshes = [Refresh { file: "now.sh", bundle: "com.spotify.client", app, interval: 5000000000u64, run }]
+        }
+        124 => {
+            let row = list_id().index(0u64)
+            expect(mut c, "the refresh decorates the app without replacing it", there && s.results[0].kind is .App && p.w.rect_of(row.child("accessories")) is .Some(_))
+            save_palette(mut c, s, p, "65-refresh")
             end_check(mut c, p)
             return
         }
