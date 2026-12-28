@@ -302,8 +302,12 @@ fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.
         }
         .RunShell(cmd) => {
             // Copied is what it says, and not what it complains of.
-            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied | .Told => 1u64, .Shown => 2u64 }, cmd.command)
-            if run > 0u64 { started(mut s, run, cmd.name, match cmd.printed { .Shown => Doing.Showing, .Copied => .Copying, .Told => .Telling, .Dropped => if runs_shortcut(cmd) { .Shortcut } else if cmd.users { .Users } else { .BuiltIn } }) }
+            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied | .Told | .Inline => 1u64, .Shown => 2u64 }, cmd.command)
+            shell_started(mut s, cmd, run)
+            if cmd.printed is .Inline {
+                if run == 0u64 { finish(mut s, false, "Could not run the command") }
+                return
+            }
             if run > 0u64 && cmd.printed is .Shown {
                 show_printed(mut s, cmd, run)
                 s.showing.since = std.sys.Clock.now()
@@ -381,7 +385,7 @@ const QUICK_NS: u64 = 300000000
 /// Take what commands print since the last turn, and see which have ended.
 fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
     // Looking at how much it is keeps what prints without end from filling the disk.
-    for r in s.runs { if r.doing is .Showing | .Copying | .Telling { let _ = Native.run_size(r.run) } }
+    for r in s.runs { if r.doing is .Showing | .Copying | .Telling | .Inline { let _ = Native.run_size(r.run) } }
     if s.jobs.len() > 0u64 { for run in forget_jobs(mut s, wall_seconds()) { Native.run_drop(run) } }
     loop {
         let over = Native.run_over()

@@ -32,6 +32,7 @@ pub struct Template {
     pub answers: Vec<(str, str)> = []
     /// For a command: what becomes of what it prints, and whether to ask before it runs.
     pub printed: Printed = .Dropped
+    pub script_file: str = ""
     pub confirm: bool = false
     /// For a script: what it asks for, which goes behind `text` instead of into it.
     pub asks: Vec<ScriptAsk> = []
@@ -69,7 +70,7 @@ pub fn conclude(t: Template, snippets: Vec<SnippetEntry>, home: str) -> Action {
     if t.then is .SaveNote { return .SaveNote { text: told(t, "text"), to: t.text.clone(), stay: true } }
     if t.then is .Rename { return filing_of(t.then, t.text, told(t, "name")) }
     if t.then is .MoveTo | .CopyTo { return filing_of(t.then, t.text, told(t, "folder")) }
-    if t.asks.len() > 0u64 { return .RunShell(Shell { name: t.name.clone(), command: with_answers(t.text, t.asks, t.answers), users: true, printed: t.printed }) }
+    if t.asks.len() > 0u64 { return .RunShell(Shell { name: t.name.clone(), command: with_answers(t.text, t.asks, t.answers), users: true, printed: t.printed, script_file: t.script_file.clone() }) }
     if t.then is .MakeScript { return .MakeScript(told(t, "name")) }
     let pieces = pieces_of(t.text, snippets)
     if needs_now(pieces) { return .Fill(t.clone()) }
@@ -82,7 +83,7 @@ pub fn use_filled(t: Template, text: str, home: str) -> Action {
         .Open => .Open(open_target(text, home))
         .Paste => .Paste(text.clone())
         .Copy => .Copy(if t.into is .Link | .Path { open_target(text, home) } else { text.clone() })
-        .Run => .RunShell(Shell { name: t.name.clone(), command: text.clone(), users: true, printed: t.printed })
+        .Run => .RunShell(Shell { name: t.name.clone(), command: text.clone(), users: true, printed: t.printed, script_file: t.script_file.clone() })
         .Save | .SaveLink | .SaveCommand | .MakeScript | .SaveNote | .Rename | .MoveTo | .CopyTo => .None
     }
 }

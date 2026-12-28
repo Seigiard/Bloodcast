@@ -15,7 +15,7 @@ test "the comments at the top of a script say what it is" {
     for sign in ["// ", "-- ", "#", "; ", "* ", "## "] { assert script("${sign}@raycast.title Hi\n").name == "Hi" }
     // Only comments count.
     assert script("echo @raycast.title Hi\n").name == "Do it" && script("print('# @raycast.title Hi')").name == "Do it"
-    for (mode, printed) in [("fullOutput", Printed.Shown), ("silent", .Told), ("inline", .Told), ("compact", .Told), ("odd", .Shown)] { assert script("# @raycast.mode $mode\n").printed == printed }
+    for (mode, printed) in [("fullOutput", Printed.Shown), ("silent", .Told), ("inline", .Inline), ("compact", .Told), ("odd", .Shown)] { assert script("# @raycast.mode $mode\n").printed == printed }
 }
 
 test "a script without comments has the name of its file" {
@@ -167,4 +167,57 @@ test "everything that can have a shortcut keeps it" {
         let bad: Vec<str> = []
         assert parse_bindings("${r.key}\tzz\t\n", "", mut bad).len() == 1u64 && bad.len() == 0u64
     }
+}
+
+test "inline displays the last line on its own row" {
+    let s = script_desk("# @raycast.title Build status\n# @raycast.mode inline\n# @raycast.refreshTime 1m\n")
+    assert s.runs.len() == 0u64
+    update(mut s, .ActivateSelected)
+    let .RunShell(sh) = s.action.clone() else { assert false; return }
+    assert sh.printed is .Inline
+    shell_started(mut s, sh, 91u64)
+    assert take_copied(mut s, 91u64, 0u64, "progress\nready\n") == ""
+    assert spoken(s).contains("ready") && s.told == ""
+}
+
+test "inline drops stale output, even across a reload or a change of search" {
+    let source = "# @raycast.title Build status\n# @raycast.mode inline\n"
+    let s = script_desk(source)
+    let other = script(source)
+    other.file = "other.sh"
+    s.scripts.push(other)
+    let .RunShell(sh) = begin_script(s.scripts[0]) else { assert false; return }
+    shell_started(mut s, sh, 1u64)
+    shell_started(mut s, sh, 2u64)
+    update(mut s, .SetQuery("nothing matches here"))
+    assert take_copied(mut s, 2u64, 0u64, "build\n\u{1b}[32mready\u{1b}[0m\n\n") == ""
+    assert take_copied(mut s, 1u64, 0u64, "old") == ""
+    update(mut s, .SetQuery("Build status"))
+    assert s.results[0].accessories.len() + s.results[1].accessories.len() == 1u64
+    for i in 0u64..2u64 {
+        let row = s.results[i]
+        if row.key == "script:work/do-it.sh" { assert row.accessories[0].text == "ready" }
+        else { assert row.key == "script:other.sh" && row.accessories.len() == 0u64 }
+    }
+    shell_started(mut s, sh, 3u64)
+    assert !spoken(s).contains("ready")
+    assert take_copied(mut s, 3u64, 0u64, "\n") == "" && s.scripts[0].inline_text == ""
+    shell_started(mut s, sh, 4u64)
+    s.scripts = [script(source)]
+    assert take_copied(mut s, 4u64, 0u64, "late") == "" && s.scripts[0].inline_text == ""
+    shell_started(mut s, sh, 5u64)
+    assert take_copied(mut s, 5u64, 1u64, "partial") == "" && s.scripts[0].inline_text == ""
+    assert s.runs.len() == 0u64 && s.status_bad
+}
+
+test "inline returns from an argument to the script without searching for the answer" {
+    let s = script_desk("# @raycast.title Branch\n# @raycast.mode inline\n# @raycast.argument1 {\"type\":\"text\",\"placeholder\":\"Name\"}\n")
+    update(mut s, .ActivateSelected)
+    assert is_asking(s)
+    reply(mut s, "topic")
+    let .RunShell(sh) = s.action.clone() else { assert false; return }
+    assert sh.script_file == "work/do-it.sh" && sh.command.ends_with(" 'topic'")
+    shell_started(mut s, sh, 8u64)
+    assert !is_asking(s) && s.query == "Branch"
+    assert take_copied(mut s, 8u64, 0u64, "merged") == "" && spoken(s).contains("merged")
 }

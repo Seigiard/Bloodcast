@@ -31,6 +31,9 @@ pub struct Script {
     /// An emoji, a path of a picture, or `""`.
     pub icon: str = ""
     pub printed: Printed = .Shown
+    /// Replacing the script catalog also forgets pending runs and their output.
+    pub inline_run: u64 = 0
+    pub inline_text: str = ""
     pub confirm: bool = false
     pub asks: Vec<ScriptAsk> = []
     /// The command that runs it, without what it asks for.
@@ -141,7 +144,7 @@ pub fn read_script(folder: str, file: str, text: str, runs: bool, home: str, mut
     out.note = one_line(said_of(told, "packageName"), 60u64)
     if out.note.len() == 0u64 { out.note = if file.contains("/") { folder_name("/$file") } else { "Script" } }
     let mode = std.text.ascii_lower_str(said_of(told, "mode"))
-    out.printed = if mode == "silent" || mode == "compact" || mode == "inline" { .Told } else { .Shown }
+    out.printed = if mode == "inline" { .Inline } else if mode == "silent" || mode == "compact" { .Told } else { .Shown }
     let at = std.path.join(folder, file)[0u64..path.len() - name.len() - 1u64].clone()
     if out.icon.contains(".") && !out.icon.starts_with("/") && !out.icon.contains("://") { out.icon = place_of(at, out.icon, home) }
     // Nothing is fetched for an icon, and a word is none.
@@ -174,13 +177,13 @@ pub fn with_answers(command: str, asks: Vec<ScriptAsk>, answers: Vec<(str, str)>
 
 /// Run `c`, or ask first for what it wants to know.
 pub fn begin_script(c: Script) -> Action {
-    if c.asks.len() == 0u64 { return .RunShell(Shell { name: c.name.clone(), command: c.command.clone(), users: true, printed: c.printed }) }
+    if c.asks.len() == 0u64 { return .RunShell(Shell { name: c.name.clone(), command: c.command.clone(), users: true, printed: c.printed, script_file: c.file.clone() }) }
     let questions: Vec<Question> = []
     for i in 0..c.asks.len() {
         let a = c.asks[i]
         questions.push(Question { key: "${i + 1u64}", name: a.name.clone(), choices: [o.0.clone() for o in a.choices], otherwise: if a.optional { .Some("") } else { .None } })
     }
-    .Ask(Asking { what: Template { name: c.name.clone(), text: c.command.clone(), into: .Shell, then: .Run, printed: c.printed, confirm: c.confirm, asks: c.asks.clone() }, questions })
+    .Ask(Asking { what: Template { name: c.name.clone(), text: c.command.clone(), into: .Shell, then: .Run, printed: c.printed, script_file: c.file.clone(), confirm: c.confirm, asks: c.asks.clone() }, questions })
 }
 
 pub fn is_script(item: ResultItem) -> bool { item.key.starts_with(SCRIPT_KEY) }
@@ -196,9 +199,25 @@ pub fn add_scripts(mut out: Vec<ResultItem>, s: State, f: Search) {
         add(mut out, ResultItem {
             kind: .Command, title: c.name.clone(), note: c.note.clone(), payload: if c.icon.len() > 0u64 { c.icon.clone() } else { "terminal" }
             // What has to be asked comes first. Then the last answer needs confirming.
+            accessories: inline_items(c.inline_text)
             confirm: c.confirm && !(action is .Ask(_)), action, score, key, section: "Commands"
         })
     }
+}
+
+priv fn inline_items(text: str) -> Vec<Accessory> {
+    if text.len() == 0u64 { [] } else { [Accessory { kind: .Text, text: text.clone() }] }
+}
+
+/// Update only the matching row. Rebuilding the search could move the selection.
+fn set_inline(mut s: State, at: u64, run: u64, text: str) {
+    s.scripts[at].inline_run = run
+    s.scripts[at].inline_text = text.clone()
+    let key = "$SCRIPT_KEY${s.scripts[at].file}"
+    if s.results.find_index(|r| r.key == key) is .Some(i) {
+        s.results[i].accessories = inline_items(text)
+    }
+    s.dirty = true
 }
 
 /// What more there is to do with a script: the row itself says what Return does.
