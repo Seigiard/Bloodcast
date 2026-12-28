@@ -248,6 +248,7 @@ priv fn spoken_selection(s: State) -> str {
     if s.results.get_view(s.sel) is .Some(item) {
         let kind = if item.kind is .Calculator { if item.note.len() > 0u64 { item.note.clone() } else { "answer" } } else if item.kind is .MenuItem { spoken_menu_item(s, item) } else if item.kind is .Timer { spoken_left(s, item) } else if is_watch(item) && s.watch is .Some(_) { spoken_watch(s) } else if item.kind is .Meaning { item.section.clone() } else { row_note(item) }
         let about = if kind.len() > 0u64 { ", $kind" } else { "" }
+        for a in row_status(item) { about = "$about, ${a.text}" }
         // What Up put back into the search is news too.
         let back = if s.sel == 0u64 && is_recalled(s) { "${s.query}. " } else { "" }
         return "$back${item.title}$about${spoken_binding(s, item)}, ${s.sel + 1u64} of ${s.results.len()}, ${primary_label(s, item)}"
@@ -366,6 +367,42 @@ fn caps_room(mut v: ui.View<Msg>, caps: Vec<str>) -> f32 {
     let room: f32 = if caps.len() > 0u64 { 5.0 } else { 0.0 }
     for c in caps { room += cap_width(mut v, c) + 3.0 }
     room
+}
+
+/// Keep at least half of the remaining space for the title and command.
+/// A badge, count or icon loses its meaning when truncated.
+fn fit_status(mut v: ui.View<Msg>, mut items: Vec<Accessory>, font: ui.Font, room: f32) -> f32 {
+    let used = 0.0
+    let visible: u64 = 0
+    for i in 0u64..items.len() {
+        let pad = if items[i].kind is .Badge | .Counter { 12.0 } else { 0.0 }
+        let budget = room / 2.0 - used - pad - 8.0
+        if budget < 12.0 { continue }
+        if items[i].kind is .Text {
+            items[i].text = fit(mut v, items[i].text, font, budget)
+        }
+        let width = v.measure_text(items[i].text, font)
+        if width > budget || width <= 0.0 || items[i].text == "…" { continue }
+        if visible != i { items.swap(visible, i) }
+        visible += 1u64
+        used += std.f32.ceil(width) + pad + 8.0
+    }
+    items.truncate(visible)
+    used
+}
+
+fn draw_status(mut v: ui.View<Msg>, items: Vec<Accessory>, ink: ui.StyleId) {
+    v.row("accessories", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        for i in 0u64..items.len() {
+            let item = items[i]
+            let style = if item.kind is .Badge | .Counter {
+                ui.Style { bg: .Some(wash(0.095)), radius: if item.kind is .Counter { 9.0 } else { 5.0 }, pad: ui.Insets.xy(6.0, 0.0) }
+            } else { ui.Style {} }
+            v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, style: v.style(style) }) { mut v =>
+                v.text("text", item.text, ink)
+            }
+        }
+    }
 }
 
 /// A shortcut as small keys.
@@ -724,6 +761,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                     for cap in caps { left -= cap_width(mut v, cap) + 3.0 }
                                     let alias = fit(mut v, alias_shown(s, item), cap_font(), ALIAS_ROOM)
                                     if alias.len() > 0u64 { left -= cap_width(mut v, alias) + 8.0 }
+                                    let status = row_status(item)
+                                    if status.len() > 0u64 { left -= fit_status(mut v, mut status, quiet_font, left) }
                                     let command = if item.kind is .MenuItem { menu_place(s, item) } else if on { shown_command(item) } else { "" }
                                     if item.kind is .Calculator {
                                         v.col("sum", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
@@ -744,6 +783,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                                         if command.len() > 0u64 { v.text("command", fit(mut v, command, quiet_font, left - v.measure_text(title, title_font) - 12.0), command_st) }
                                     }
                                     v.space()
+                                    if status.len() > 0u64 { draw_status(mut v, status, quiet_st) }
                                     // The highlight carries a word and a key over the end of the row.
                                     let clear_of = if on { 1.0 } else { note_shown(sel_y + sel_h / 2.0, top + head + (tall - ROW_GAP) / 2.0) }
                                     if caps.len() > 0u64 && item.kind is .MenuItem {

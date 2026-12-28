@@ -1,0 +1,21 @@
+/// Result sources supply data. Only the palette chooses widths, fonts and controls.
+namespace bloodcast
+
+@derive(Copy)
+pub enum AccessoryKind { Text, Badge, Counter, Icon }
+
+pub struct Accessory {
+    pub kind: AccessoryKind
+    pub text: str
+    pub priority: i64 = 0
+}
+
+fn row_status(item: ResultItem) -> Vec<Accessory> {
+    let items: Vec<Accessory> = []
+    for a in item.accessories {
+        let text = one_line(a.text, 256u64)
+        if text.len() > 0u64 { items.push(Accessory { kind: a.kind, text, priority: a.priority }) }
+    }
+    if items.len() > 1u64 { items.sort_by { a, b => b.priority.cmp(a.priority) } }
+    items
+}

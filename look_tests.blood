@@ -433,3 +433,20 @@ test "the menu of a file goes when Spotlight does not find it any more" {
     answer_with(mut s, [line("/a/new.txt", "Today")])
     assert !s.menu.open && s.sel == 0u64
 }
+
+test "row status fits between the alias and shortcut and keeps its priority" {
+    let s = State {}
+    s.commands = [CommandEntry { name: "Build status", kind: "shell", value: "true" }]
+    s.bindings = [Binding { target: "cmd:Build status", alias: "bs", shortcut: "shift+cmd+b" }]
+    update(mut s, .SetQuery("Build status"))
+    s.results[0].accessories = [Accessory { kind: .Text, text: "more details than fit in the remaining space of the selected row" }, Accessory { kind: .Badge, text: "Ready", priority: 1 }]
+    let w = shown(s)
+    let row = list_id().index(0u64)
+    let slot = row.child("accessories")
+    let a = w.rect_of(row.child("alias")) ?? ui.Rect.zero()
+    let b = w.rect_of(slot) ?? ui.Rect.zero()
+    let k = w.rect_of(row.child("caps")) ?? ui.Rect.zero()
+    assert a.w > 0.0 && b.w > 0.0 && k.w > 0.0 && a.x + a.w <= b.x && b.x + b.w <= k.x
+    assert text_at(w, slot.index(0u64).child("text")) == "Ready"
+    assert spoken(s).contains("Ready, more details")
+}

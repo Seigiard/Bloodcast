@@ -127,6 +127,7 @@ pub enum Action {
 }
 
 pub struct ResultItem {
+    pub accessories: Vec<Accessory> = []
     pub kind: Kind
     pub title: str
     /// What the title does not tell, such as where one of two apps of a name is.
